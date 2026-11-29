@@ -203,3 +203,23 @@ def test_settings_carry_the_live_late_signal_rule():
     cfg = bt.settings_from_rules({"chase_rule": "skip", "market_tolerance_pct": 0.3})
     assert cfg["chase_rule"] == "skip" and cfg["tol_pct"] == 0.3 and cfg["skip_if_tp1_passed"] is True
     assert bt.settings_from_rules({})["chase_rule"] == "limit"        # the live default
+
+
+def test_breakeven_after_tp2_and_ladder():
+    """be_after_tp = 2 keeps the original stop after TP1; the ladder moves it at every TP."""
+    s = Sig(1, int(T0.timestamp()) - 60, "BUY", "MARKET", None, 3990.0, [4005.0, 4010.0, 4020.0])
+    # fills 4000; TP1 (4005), a dip below the entry, TP2, another dip, then the stop
+    bars = _bars([(4000, 4001, 3999.8, 4000), (4000, 4006, 4000, 4005), (4005, 4005, 3999.5, 4000),
+                  (4000, 4011, 4000, 4010), (4010, 4010, 3999, 4000), (4000, 4000, 3985, 3986)])
+    at1 = replay(s, bars, be_after_tp=1)
+    assert at1.exit_reason == "breakeven stop" and at1.tps_hit == 1        # stopped at the entry after TP1
+    at2 = replay(s, bars, be_after_tp=2)
+    assert at2.tps_hit == 2 and at2.exit_reason == "breakeven stop"        # survived the dip, BE after TP2
+    off = replay(s, bars, be_after_tp=0)
+    assert off.exit_reason == "SL" and off.tps_hit == 2
+    lad = replay(s, bars, trail_ladder=True)
+    assert lad.exit_reason == "breakeven stop" and lad.tps_hit == 1        # TP1 -> BE, stopped on the dip
+    assert at2.r_split > at1.r_split and at2.r_split > off.r_split
+    cfg = bt.settings_from_rules({"be_after_tp": 2, "trail_ladder": False})
+    assert cfg["be_after_tp"] == 2 and cfg["be_after_tp1"] is False
+    assert bt.settings_from_rules({"be_after_tp": 2}, {"be_after_tp1": True})["be_after_tp"] == 1

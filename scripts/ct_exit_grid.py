@@ -1,0 +1,211 @@
+"""
+scripts/ct_exit_grid.py - the selected signal groups on the CURRENT copy rules, then exit variations.
+
+    cd /opt/algoedge/<inst>/app && PYTHONPATH=. ../venv/bin/python scripts/ct_exit_grid.py [--days 90] [--balance N]
+
+1. Prints the copy rules each enabled channel trades with now (risk, split, breakeven after TPn, ladder,
+   stop fraction, offset) and how far TP1 is from the entry compared with the stop.
+2. Replays every enabled channel on its CURRENT rules - the same replay the copy-trading backtester uses,
+   which now follows be_after_tp / trail_ladder / be_offset_pct - and runs them as one account at the
+   current risk % (compounding, each channel's max open signals).
+3. Replays exit variations (breakeven after TP1 / TP2 / TP3 / never, the ladder, stop fraction, split,
+   breakeven offset) and ranks them by return / max drawdown, with win rate, winning and losing streaks,
+   how many trades reached TP1 and then closed at breakeven, and the result on the last 30% of the
+   period (chosen on nothing - every row is shown on both halves) so a lucky setting stands out.
+4. Live: per closed copied signal, did leg 1 win and the rest close at ~0 (TP1 then breakeven)?
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import statistics as st
+import sys
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+UTC = timezone.utc
+
+
+def streaks(rs):
+    bw = bl = cw = cl = 0
+    for r in rs:
+        if r > 0.05:
+            cw, cl = cw + 1, 0
+        elif r < -0.05:
+            cl, cw = cl + 1, 0
+        else:
+            cw = cl = 0
+        bw, bl = max(bw, cw), max(bl, cl)
+    return bw, bl
+
+
+async def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--days", type=int, default=90)
+    ap.add_argument("--balance", type=float, default=0.0, help="0 = the MT5 account balance")
+    a = ap.parse_args()
+
+    import backend  # noqa: F401  (installs the MT5 bridge on Linux)
+    import MetaTrader5 as _mt5
+    from sqlalchemy import select
+
+    from backend.mt5.executor import run_mt5
+    await run_mt5(_mt5.initialize)
+    from backend.copytrade import backtest as bt
+    from backend.copytrade import mt5ops
+    from backend.copytrade.models import CopyTradeChannel, CopyTradeOrder, CopyTradeSettings
+    from backend.copytrade.replay import replay, summarise
+    from backend.copytrade.rules import merge_rules, resolve_symbol
+    from backend.data.database import async_session
+
+    async with async_session() as s:
+        users = (await s.execute(select(CopyTradeSettings))).scalars().all()
+        chans = (await s.execute(select(CopyTradeChannel).where(CopyTradeChannel.enabled.is_(True)))).scalars().all()
+    if not chans:
+        print("no enabled channels")
+        return 0
+    names = await mt5ops.available_symbols()
+    bal = a.balance
+    if not bal:
+        acct = await mt5ops.account_summary() or {}
+        bal = float(acct.get("balance") or 10000.0)
+    start = datetime.now(UTC) - timedelta(days=a.days + 1)
+    bars, spreads = {}, {}
+
+    data = []   # (title, rules, cfg, [(sig, bars, spread)])
+    for ch in chans:
+        st_ = next((u for u in users if u.user_id == ch.user_id), None)
+        rules = merge_rules(st_.rules if st_ else None, ch.rules)
+        cfg = bt.settings_from_rules(rules)
+        h = await bt.channel_history(ch.user_id, ch.chat_id, a.days)
+        sigs = bt.messages_to_signals(h["messages"], cfg["only_admins"], cfg["follow"])
+        items = []
+        for x in sigs:
+            sym = resolve_symbol(str(x.symbol).upper(), names, rules) or None
+            if sym and sym not in bars:
+                bars[sym] = await bt.load_m1(sym, start)
+                spreads[sym] = await bt.spread_price(sym) if bars[sym] else 0.0
+            if sym and bars.get(sym):
+                items.append((x, bars[sym], spreads[sym]))
+        data.append((ch.title or str(ch.chat_id), rules, cfg, items, ch))
+
+    risk_pct = float(data[0][1].get("risk_pct") or 1.0)
+    print(f"== CURRENT COPY RULES (account balance {bal:,.2f}, last {a.days} days)")
+    for title, rules, cfg, items, _ in data:
+        print(f"  {title[:34]:34s} risk {rules.get('risk_mode')} {rules.get('risk_pct')}% | split {rules.get('split_weights') or 'equal'}"
+              f" | BE after TP{cfg['be_after_tp'] or '-'} | ladder {cfg['trail_ladder']} | stop x{cfg['sl_fraction']}"
+              f" | BE offset {cfg['be_offset_pct']}% / min ${rules.get('be_min_profit_usd')} | stack@TP1 {rules.get('stack_at_tp1')}"
+              f" | min-lot floor {rules.get('min_lot_floor')} | signals {len(items)}")
+        ratios = []
+        for x, b, _ in items:
+            e = x.entry if x.entry is not None else None
+            if e is None or not x.tps or abs(e - x.sl) <= 0:
+                continue
+            ratios.append(abs(x.tps[0] - e) / abs(e - x.sl))
+        if ratios:
+            ratios.sort()
+            print(f"      TP1 distance / stop distance: median {st.median(ratios):.2f}R, "
+                  f"{sum(r < 0.5 for r in ratios) / len(ratios):.0%} under 0.5R, {sum(r < 0.3 for r in ratios) / len(ratios):.0%} under 0.3R")
+
+    def run(over: dict):
+        rows, per = [], {}
+        rs_all = []
+        for title, rules, cfg0, items, ch in data:
+            cfg = bt.settings_from_rules(rules, over)
+            pairs = []
+            for x, b, sp in items:
+                r = replay(x, b, cfg["sl_fraction"], cfg["scheme"], cfg["be_after_tp1"], sp, cfg["chase_rule"],
+                           cfg["tol_pct"], cfg["skip_if_tp1_passed"], **bt._exit_kw(cfg))
+                pairs.append((x, r))
+                rows.append(bt.trade_row(title, x, r, b))
+            per[title] = summarise(pairs)
+            rs_all += [(r.exit_t or 0, r.r_split) for _, r in pairs if r.status == "FILLED"]
+        rows.sort(key=lambda r: r.get("_entry_t") or 0)
+        caps = {t: c["max_open"] for t, _, c, _, _ in data}
+        pf = bt.simulate_portfolio(rows, bal, risk_pct, True, caps)
+        rs_all.sort()
+        rs = [r for _, r in rs_all]
+        cut = int(len(rs) * 0.7)
+        w, l = sum(r > 0.05 for r in rs), sum(r < -0.05 for r in rs)
+        sw, sl_ = streaks(rs)
+        return {
+            "ret": pf.get("return_pct") or 0.0, "dd": pf.get("max_dd_pct") or 0.0, "n": len(rs),
+            "wr": w / max(1, w + l), "net_r": sum(rs), "pf": (sum(r for r in rs if r > 0) / -sum(r for r in rs if r < 0)) if l else 0,
+            "win_streak": sw, "loss_streak": sl_, "late30_r": sum(rs[cut:]), "early70_r": sum(rs[:cut]),
+            "tp1_be": sum(p.get("tp1_then_breakeven", 0) for p in per.values()),
+            "tp1_hit": sum(round((p.get("tp1_hit_rate") or 0) * (p.get("filled") or 0)) for p in per.values()),
+            "per": per,
+        }
+
+    def line(name, x):
+        calmar = x["ret"] / x["dd"] if x["dd"] else 0
+        return (f"  {name:44s} ret {x['ret']:+8.1f}%  DD {x['dd']:5.1f}%  ret/DD {calmar:5.2f}  WR {x['wr']:4.0%}  PF {x['pf']:4.2f}"
+                f"  netR {x['net_r']:+6.1f}  W-streak {x['win_streak']:2d}  L-streak {x['loss_streak']:2d}"
+                f"  TP1->BE {x['tp1_be']:3d}/{x['tp1_hit']:3d}  first70% {x['early70_r']:+6.1f}R  last30% {x['late30_r']:+6.1f}R")
+
+    cur = run({})
+    print(f"\n== CURRENT SETTINGS as one account at {risk_pct}% risk per signal, compounding")
+    print(line("CURRENT", cur))
+    for t, p in cur["per"].items():
+        print(f"      {t[:40]:40s} filled {p.get('filled', 0):3d}  WR {p.get('split_win_rate') or 0:4.0%}  netR {p.get('net_r_split') or 0:+6.1f}"
+              f"  PF {p.get('profit_factor_split') or 0}  DD {p.get('max_dd_r') or 0}R  TP1->BE {p.get('tp1_then_breakeven', 0)}")
+
+    grid = []
+    exits = [("BE after TP1", {"be_after_tp": 1, "trail_ladder": False}),
+             ("BE after TP2", {"be_after_tp": 2, "trail_ladder": False}),
+             ("BE after TP3", {"be_after_tp": 3, "trail_ladder": False}),
+             ("no auto BE", {"be_after_tp": 0, "trail_ladder": False}),
+             ("ladder (TP1->BE, TPn->TPn-1)", {"be_after_tp": 0, "trail_ladder": True})]
+    for en, eo in exits:
+        for slf in (0.6, 0.75, 1.0):
+            for sc in (None, "equal", "front", "back", "tp1"):
+                o = {**eo, "sl_fraction": slf}
+                if sc:
+                    o["scheme"] = sc
+                name = f"{en}, stop x{slf}, split {sc or 'current'}"
+                grid.append((name, o, run(o)))
+    grid.sort(key=lambda g: -(g[2]["ret"] / g[2]["dd"] if g[2]["dd"] else 0))
+    print("\n== VARIATIONS, best return/drawdown first (top 15)")
+    for name, o, x in grid[:15]:
+        print(line(name, x))
+    print("\n== the same exits on the CURRENT split and stop, side by side")
+    for en, eo in exits:
+        x = run(eo)
+        print(line(en, x))
+    top = grid[0]
+    for off in (0.02, 0.05):
+        x = run({**top[1], "be_offset_pct": off})
+        print(line(f"best + BE offset {off}%", x))
+
+    # 4. live: TP1 won, the rest closed at about zero
+    print("\n== LIVE copied signals on this account (closed)")
+    async with async_session() as s:
+        orders = (await s.execute(select(CopyTradeOrder).where(CopyTradeOrder.status == "CLOSED")
+                                  .order_by(CopyTradeOrder.created_at.desc()).limit(400))).scalars().all()
+    by = defaultdict(list)
+    for o in orders:
+        by[o.signal_id].append(o)
+    n = tp1_be = tp1_any = 0
+    for sid, legs in by.items():
+        legs.sort(key=lambda o: o.leg)
+        nets = []
+        for o in legs:
+            c = await mt5ops.closed_deal(o.ticket) if o.ticket else None
+            nets.append(c["net"] if c and c.get("net") is not None else None)
+        if len(legs) < 2 or nets[0] is None:
+            continue
+        n += 1
+        if nets[0] > 0:
+            tp1_any += 1
+            rest = [x for x in nets[1:] if x is not None]
+            if rest and all(abs(x) <= max(2.0, 0.15 * abs(nets[0])) for x in rest):
+                tp1_be += 1
+    print(f"  signals with 2+ closed legs: {n}; leg 1 won: {tp1_any}; leg 1 won and every other leg closed at ~0: {tp1_be}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

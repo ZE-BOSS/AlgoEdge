@@ -87,6 +87,10 @@ def settings_from_rules(rules: dict, override: dict | None = None) -> dict:
         "sl_fraction": float(rules.get("sl_fraction") or 1.0),
         "scheme": w or "equal",
         "be_after_tp1": int(rules.get("be_after_tp") or 0) == 1,
+        # the live rules as they are: breakeven after TPn (0 = off), the ladder, the offset
+        "be_after_tp": int(rules.get("be_after_tp") or 0),
+        "trail_ladder": bool(rules.get("trail_ladder", False)),
+        "be_offset_pct": float(rules.get("be_offset_pct") or 0.0),
         "follow": {"BREAKEVEN": bool(rules.get("follow_breakeven", True)), "MOVE_SL": bool(rules.get("follow_move_sl", True)),
                    "CLOSE": bool(rules.get("follow_close", True)), "CANCEL": bool(rules.get("follow_cancel", True))},
         "max_open": int(rules.get("max_open_signals") or 0),
@@ -95,14 +99,24 @@ def settings_from_rules(rules: dict, override: dict | None = None) -> dict:
         "skip_if_tp1_passed": bool(rules.get("skip_if_tp1_passed", True)),
         "only_admins": bool(rules.get("only_admins", True)),
     }
-    for k in ("sl_fraction", "be_after_tp1", "max_open", "chase_rule", "tol_pct", "skip_if_tp1_passed"):
+    if o.get("be_after_tp1") is not None and o.get("be_after_tp") is None:
+        o["be_after_tp"] = 1 if o["be_after_tp1"] else 0
+    for k in ("sl_fraction", "be_after_tp1", "be_after_tp", "trail_ladder", "be_offset_pct", "max_open",
+              "chase_rule", "tol_pct", "skip_if_tp1_passed"):
         if o.get(k) is not None:
             out[k] = o[k]
+    out["be_after_tp1"] = out["be_after_tp"] == 1
     if o.get("scheme"):
         out["scheme"] = o["scheme"] if isinstance(o["scheme"], list) else str(o["scheme"])
         if isinstance(out["scheme"], str) and out["scheme"] not in SCHEMES:
             out["scheme"] = "equal"
     return out
+
+
+def _exit_kw(cfg: dict) -> dict:
+    """The live exit rules a replay must follow (breakeven level, ladder, offset)."""
+    return {"be_after_tp": int(cfg.get("be_after_tp") or 0), "trail_ladder": bool(cfg.get("trail_ladder")),
+            "be_offset_pct": float(cfg.get("be_offset_pct") or 0.0)}
 
 
 def trade_row(source: str, s: Sig, r: Result, bars: dict | None, risk_usd: float = 100.0) -> dict:
@@ -406,7 +420,7 @@ async def run(user_id: str, channel_ids: list[int], days: int = 60, balance: flo
                 spreads[sym] = await spread_price(sym) if bars_cache[sym] else 0.0
             bars = bars_cache.get(sym) if sym else None
             r = replay(x, bars, cfg["sl_fraction"], cfg["scheme"], cfg["be_after_tp1"], spreads.get(sym, 0.0),
-                       cfg["chase_rule"], cfg["tol_pct"], cfg["skip_if_tp1_passed"]) \
+                       cfg["chase_rule"], cfg["tol_pct"], cfg["skip_if_tp1_passed"], **_exit_kw(cfg)) \
                 if bars else Result("NO_DATA", how=f"{x.symbol} is not on this account" if not sym else "no price history")
             pairs.append((x, r))
             rows.append(trade_row(title, x, r, bars))
@@ -419,7 +433,7 @@ async def run(user_id: str, channel_ids: list[int], days: int = 60, balance: flo
                     b = bars_cache.get(sym) if sym else None
                     if b:
                         pr.append((x, replay(x, b, cfg["sl_fraction"], cfg["scheme"], cfg["be_after_tp1"],
-                                             spreads.get(sym, 0.0), rule, tol, cfg["skip_if_tp1_passed"])))
+                                             spreads.get(sym, 0.0), rule, tol, cfg["skip_if_tp1_passed"], **_exit_kw(cfg))))
                 sm = summarise(pr) if pr else {}
                 summ_cmp.append({"chase_rule": rule, "tol_pct": tol, "current": rule == cfg["chase_rule"] and tol == cfg["tol_pct"],
                                  **{k: sm.get(k) for k in ("filled", "skipped_late", "no_fill", "split_win_rate", "avg_r_split",
@@ -431,7 +445,8 @@ async def run(user_id: str, channel_ids: list[int], days: int = 60, balance: flo
                 return resolve_symbol(str(x.symbol).upper(), names, rules) or None
             opt = optimise(sigs, lambda x: bars_cache.get(_sym(x)), lambda x: spreads.get(_sym(x), 0.0),
                            chase_rule=cfg["chase_rule"], tol_pct=cfg["tol_pct"],
-                           skip_if_tp1_passed=cfg["skip_if_tp1_passed"])
+                           skip_if_tp1_passed=cfg["skip_if_tp1_passed"],
+                           trail_ladder=cfg["trail_ladder"], be_offset_pct=cfg["be_offset_pct"])
         live = await _live_results(ch.chat_id, [x.msg_id for x in sigs]) if sigs else {}
         for row in rows:
             if row["msg_id"] in live:

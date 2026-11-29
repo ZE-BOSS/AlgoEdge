@@ -81,13 +81,18 @@ def _weights(scheme, n):
 
 def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: bool = True,
            spread: float = 0.0, chase_rule: str = "market", tol_pct: float = 0.15,
-           skip_if_tp1_passed: bool = False) -> Result:
+           skip_if_tp1_passed: bool = False, be_after_tp: int | None = None,
+           trail_ladder: bool = False, be_offset_pct: float = 0.0) -> Result:
     """bars: dict of lists time/open/high/low/close, M1, time ascending (UTC seconds).
 
     sl_frac   our stop as a fraction of the provider's distance (1.0 = theirs). The
               result is in R of OUR stop, i.e. a fixed $ risk with the lot resized.
     scheme    how the position is split over the provider's targets (SCHEMES)
-    be_after_tp1  move the rest to breakeven once TP1 fills
+    be_after_tp1  move the rest to breakeven once TP1 fills (kept for old callers)
+    be_after_tp   as the live rule: 0 = off, N = move the rest to breakeven once
+              TPN fills (overrides be_after_tp1 when given)
+    trail_ladder  as the live rule: TP1 -> breakeven, TP2 -> TP1, TP3 -> TP2 ...
+    be_offset_pct the breakeven stop sits this % of the entry beyond it (in profit)
     spread    one round-trip spread in price, charged to every filled trade
     chase_rule  a MARKET signal with a written entry, when price is already more
               than tol_pct % past it (a late signal) - as the live copier's rule:
@@ -141,6 +146,8 @@ def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: boo
     if (buy and s.sl >= entry) or (not buy and s.sl <= entry):
         return Result("NO_FILL", how="stop on the wrong side of the fill")
     sgn = 1 if buy else -1
+    be_level = int(be_after_tp) if be_after_tp is not None else (1 if be_after_tp1 else 0)
+    be_px = entry + sgn * entry * float(be_offset_pct or 0.0) / 100.0
     our_sl = entry - sgn * sl_frac * abs(entry - s.sl)
     risk = abs(entry - our_sl)
     if risk <= 0:
@@ -201,7 +208,8 @@ def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: boo
                     if legs_open[x]:
                         legs_open[x], leg_r[x] = False, (sl_split - entry) * sgn / risk
                 reason = ("SL" if abs(sl_split - our_sl) < 1e-9 else
-                          "breakeven stop" if abs(sl_split - entry) < 1e-9 else "moved stop")
+                          "breakeven stop" if abs(sl_split - entry) < 1e-9 or abs(sl_split - be_px) < 1e-9
+                          else "moved stop")
                 exit_px = sl_split
             else:
                 for x, tp in enumerate(tps):
@@ -211,8 +219,10 @@ def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: boo
                         reason, exit_px = f"TP{x + 1}", tp
                         if x == 0:
                             tp1_hit = True
-                            if be_after_tp1:
-                                sl_split = tighter(sl_split, entry)   # breakeven after TP1
+                        if trail_ladder:                          # TP1 -> breakeven, TPn -> TP(n-1)
+                            sl_split = tighter(sl_split, be_px if x == 0 else tps[x - 1])
+                        elif be_level and x + 1 == be_level:
+                            sl_split = tighter(sl_split, be_px)  # breakeven after TPn
         if any(legs_open) or not done_a:
             mfe, mae = max(mfe, fav), max(mae, adv)
         last = k
@@ -289,13 +299,16 @@ def summarise(rows: list[tuple[Sig, Result]]) -> dict:
         "median_stop_distance": round(st.median(abs(s.entry - s.sl) if s.entry else abs(r.entry - s.sl)
                                                 for s, r in filled), 2),
         "still_open_at_horizon": sum(r.how == "horizon" for _, r in filled),
+        # reached TP1, then the rest closed at the breakeven stop
+        "tp1_then_breakeven": sum(r.tp1_hit and r.exit_reason == "breakeven stop" for _, r in filled),
+        "max_winning_streak": streak([-x for x in b]),
     })
     return out
 
 
 GRID_SL = (0.3, 0.4, 0.5, 0.6, 0.75, 1.0)
 GRID_SCHEME = ("equal", "tp1", "front", "back")
-GRID_BE = (True, False)
+GRID_BE = (1, 2, 0)          # breakeven after TP1 / after TP2 / never
 
 
 def optimise(sigs: list, bars_for, spread_for, **replay_kw) -> dict | None:
@@ -310,7 +323,7 @@ def optimise(sigs: list, bars_for, spread_for, **replay_kw) -> dict | None:
             b = bars_for(x)
             if not b:
                 continue
-            r = replay(x, b, f, sc, be, spread_for(x), **replay_kw)
+            r = replay(x, b, f, sc, bool(be), spread_for(x), be_after_tp=be, **replay_kw)
             if r.status == "FILLED":
                 rs.append(r.r_split)
         return rs
@@ -328,7 +341,7 @@ def optimise(sigs: list, bars_for, spread_for, **replay_kw) -> dict | None:
                              "test_dd_R": round(_dd(b), 2)})
     if not rows:
         return None
-    base = next(r for r in rows if r["sl"] == 1.0 and r["split"] == "equal" and r["be"])
+    base = next((r for r in rows if r["sl"] == 1.0 and r["split"] == "equal" and r["be"] == 1), rows[0])
     best = max(rows, key=lambda r: r["train_R"])
     near = [r for r in rows if r["split"] == best["split"] and r["be"] == best["be"]
             and abs(GRID_SL.index(r["sl"]) - GRID_SL.index(best["sl"])) <= 1]

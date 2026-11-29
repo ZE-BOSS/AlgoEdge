@@ -940,7 +940,7 @@ function CopyBacktest({ channels, sel, setSel }) {
                     return (
                       <tr key={c.channel_id}>
                         <td>{c.title}</td><td className="num">{o.baseline?.test_R ?? '—'}</td>
-                        <td>stop ×{b.sl}, {b.split}, {b.be ? 'BE after TP1' : 'no auto-BE'}</td>
+                        <td>stop ×{b.sl}, {b.split}, {b.be === true || b.be === 1 ? 'BE after TP1' : b.be ? `BE after TP${b.be}` : 'no auto-BE'}</td>
                         <td className="num">{b.train_R} → <b style={{ color: tone(b.test_R - (o.baseline?.test_R ?? 0)) }}>{b.test_R}</b></td>
                         <td className="num">{o.neighbours_test_R}</td><td className="num">{o.first_test_day}</td>
                       </tr>);

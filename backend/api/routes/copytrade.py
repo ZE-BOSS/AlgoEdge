@@ -314,6 +314,9 @@ class BacktestIn(BaseModel):
     sl_fraction: float | None = None
     scheme: str | list[float] | None = None
     be_after_tp1: bool | None = None
+    be_after_tp: int | None = None         # 0 = off, N = breakeven once TPN fills (overrides be_after_tp1)
+    trail_ladder: bool | None = None
+    be_offset_pct: float | None = None
     max_open: int | None = None
     chase_rule: str | None = None          # late signals: market / limit / skip
     tol_pct: float | None = None
@@ -352,6 +355,7 @@ async def backtest_start(body: BacktestIn, user: User = Depends(get_current_user
     job = {"user_id": user.id, "status": "running", "started": datetime.utcnow().isoformat(), "result": None, "error": None}
     _bt_jobs[jid] = job
     override = {"sl_fraction": body.sl_fraction, "scheme": body.scheme, "be_after_tp1": body.be_after_tp1,
+                "be_after_tp": body.be_after_tp, "trail_ladder": body.trail_ladder, "be_offset_pct": body.be_offset_pct,
                 "max_open": body.max_open, "chase_rule": body.chase_rule, "tol_pct": body.tol_pct,
                 "skip_if_tp1_passed": body.skip_if_tp1_passed}
 
