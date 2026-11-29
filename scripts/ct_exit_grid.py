@@ -46,6 +46,10 @@ async def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=90)
     ap.add_argument("--balance", type=float, default=0.0, help="0 = the MT5 account balance")
+    ap.add_argument("--source", choices=("db", "telegram"), default="db",
+                    help="db = the messages the live copier received and stored (no Telegram login from this "
+                         "script, which could clash with the running copier's session); telegram = the "
+                         "backtester's 1-hour cache only (filled by a backtest run in the app)")
     a = ap.parse_args()
 
     import backend  # noqa: F401  (installs the MT5 bridge on Linux)
@@ -56,7 +60,7 @@ async def main() -> int:
     await run_mt5(_mt5.initialize)
     from backend.copytrade import backtest as bt
     from backend.copytrade import mt5ops
-    from backend.copytrade.models import CopyTradeChannel, CopyTradeOrder, CopyTradeSettings
+    from backend.copytrade.models import CopyTradeChannel, CopyTradeOrder, CopyTradeSettings, CopyTradeSignal
     from backend.copytrade.replay import replay, summarise
     from backend.copytrade.rules import merge_rules, resolve_symbol
     from backend.data.database import async_session
@@ -80,8 +84,24 @@ async def main() -> int:
         st_ = next((u for u in users if u.user_id == ch.user_id), None)
         rules = merge_rules(st_.rules if st_ else None, ch.rules)
         cfg = bt.settings_from_rules(rules)
-        h = await bt.channel_history(ch.user_id, ch.chat_id, a.days)
-        sigs = bt.messages_to_signals(h["messages"], cfg["only_admins"], cfg["follow"])
+        if a.source == "db":
+            since = datetime.now(UTC) - timedelta(days=a.days)
+            async with async_session() as s2:
+                ms = (await s2.execute(select(CopyTradeSignal).where(
+                    CopyTradeSignal.channel_id == ch.id, CopyTradeSignal.created_at >= since.replace(tzinfo=None))
+                    .order_by(CopyTradeSignal.msg_id))).scalars().all()
+            seen = {}
+            for m in ms:                               # an edited message is stored again: keep the last text
+                seen[m.msg_id] = {"id": int(m.msg_id), "date": m.created_at.replace(tzinfo=UTC).isoformat(),
+                                  "text": m.text or "", "reply_to": int(m.reply_to) if m.reply_to else None,
+                                  "from_admin": True}
+            msgs = sorted(seen.values(), key=lambda m: m["id"])
+        else:
+            if not bt._cache_path(ch.chat_id).exists():
+                print(f"  {ch.title}: no cached Telegram history - run a backtest in the app first")
+                continue
+            msgs = (await bt.channel_history(ch.user_id, ch.chat_id, a.days))["messages"]
+        sigs = bt.messages_to_signals(msgs, cfg["only_admins"], cfg["follow"])
         items = []
         for x in sigs:
             sym = resolve_symbol(str(x.symbol).upper(), names, rules) or None
