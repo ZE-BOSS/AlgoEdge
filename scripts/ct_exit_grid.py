@@ -114,7 +114,6 @@ async def main() -> int:
                 items.append((x, bars[sym], spreads[sym], sym))
         data.append((ch.title or str(ch.chat_id), rules, cfg, items, ch))
 
-    risk_pct = float(data[0][1].get("risk_pct") or 1.0)
     print(f"== CURRENT COPY RULES (account balance {bal:,.2f}, last {a.days} days)")
     for title, rules, cfg, items, _ in data:
         print(f"  {title[:34]:34s} risk {rules.get('risk_mode')} {rules.get('risk_pct')}% | split {rules.get('split_weights') or 'equal'}"
@@ -132,9 +131,78 @@ async def main() -> int:
             print(f"      TP1 distance / stop distance: median {st.median(ratios):.2f}R, "
                   f"{sum(r < 0.5 for r in ratios) / len(ratios):.0%} under 0.5R, {sum(r < 0.3 for r in ratios) / len(ratios):.0%} under 0.3R")
 
+    # 3b. legs x risk % x capital, with the live lot sizing (min lot, step, min-lot floor)
+    from backend.copytrade.rules import floor_split, loss_per_lot, split_volume
+
+    _memo: dict = {}
+
+    def money(over: dict, capital: float, rpct: float | None = None, floor: bool | None = None):
+        """One account, trades in time order; each trade's lots sized at its open from the equity then,
+        exactly as the copier does (budget / loss per lot, split by weight, floored to the step; legs
+        below the min lot dropped - or, with the min-lot floor, raised to the min lot)."""
+        key = repr(sorted(over.items()))
+        if key not in _memo:
+            ev0 = []
+            for title, rules, cfg0, items, ch in data:
+                cfg = bt.settings_from_rules(rules, over)
+                for x, b, sp, sym in items:
+                    r = replay(x, b, cfg["sl_fraction"], cfg["scheme"], cfg["be_after_tp1"], sp, cfg["chase_rule"],
+                               cfg["tol_pct"], cfg["skip_if_tp1_passed"], **bt._exit_kw(cfg))
+                    if r.status != "FILLED" or not r.leg_r or not specs.get(sym):
+                        continue
+                    fl0 = rules.get("min_lot_floor", True)
+                    rp0 = float(rules.get("risk_pct") or 1.0)
+                    ev0.append((r.fill_t, 1, id(r), title, r, specs[sym], fl0, sp, cfg["max_open"], rp0))
+                    ev0.append((max(r.exit_t or r.fill_t, r.fill_t), 0, id(r), title, r, specs[sym], fl0, sp, cfg["max_open"], rp0))
+            ev0.sort(key=lambda e: (e[0], e[1]))
+            _memo[key] = ev0
+        evs = [e if floor is None else (*e[:6], floor, *e[7:]) for e in _memo[key]]
+        eq = peak = capital
+        dd = 0.0
+        openp, by = {}, defaultdict(int)
+        res, skipped, over_risk, rs = [], 0, [], []
+        for t, is_open, k, title, r, spec, fl, sp, cap, rp0 in evs:
+            if is_open:
+                if cap and by[title] >= cap:
+                    continue
+                lpl = loss_per_lot(r.entry, r.entry - r.risk_px, spec)
+                if lpl <= 0:
+                    continue
+                budget = eq * (rpct if rpct is not None else rp0) / 100.0
+                n = len(r.leg_r)
+                vols = split_volume(budget / lpl, r.weights, spec)
+                if len(vols) < n:
+                    vols = floor_split(budget / lpl, r.weights, spec) if fl else []
+                if not vols or len(vols) < n:
+                    skipped += 1          # the live copier would drop legs; counted as not taken here
+                    continue
+                risk_usd = sum(vols) * lpl
+                over_risk.append(risk_usd / eq * 100)
+                pnl = sum(v * lr for v, lr in zip(vols, r.leg_r)) * lpl - sum(vols) * lpl * (sp / r.risk_px if r.risk_px else 0)
+                openp[k] = (pnl, sum(v * lr for v, lr in zip(vols, r.leg_r)) / sum(vols) - (sp / r.risk_px if r.risk_px else 0))
+                by[title] += 1
+                continue
+            if k not in openp:
+                continue
+            pnl, r_eff = openp.pop(k)
+            rs.append(r_eff)
+            by[title] -= 1
+            eq += pnl
+            res.append(pnl)
+            peak = max(peak, eq)
+            dd = max(dd, (peak - eq) / peak * 100 if peak > 0 else 0)
+        w, l = sum(p > 0 for p in res), sum(p < 0 for p in res)
+        sw, sl_ = streaks([1 if p > 0 else -1 if p < 0 else 0 for p in res])
+        cut = int(len(rs) * 0.7)
+        gains, losses_ = sum(p for p in res if p > 0), -sum(p for p in res if p < 0)
+        return {"ret": (eq / capital - 1) * 100, "dd": dd, "n": len(res), "wr": w / max(1, w + l),
+                "pf": gains / losses_ if losses_ else 0.0, "net_r": sum(rs),
+                "early70_r": sum(rs[:cut]), "late30_r": sum(rs[cut:]),
+                "win_streak": sw, "loss_streak": sl_, "skipped": skipped,
+                "risk_med": st.median(over_risk) if over_risk else 0, "risk_max": max(over_risk) if over_risk else 0}
+
     def run(over: dict):
-        rows, per = [], {}
-        rs_all = []
+        per = {}
         for title, rules, cfg0, items, ch in data:
             cfg = bt.settings_from_rules(rules, over)
             pairs = []
@@ -142,21 +210,11 @@ async def main() -> int:
                 r = replay(x, b, cfg["sl_fraction"], cfg["scheme"], cfg["be_after_tp1"], sp, cfg["chase_rule"],
                            cfg["tol_pct"], cfg["skip_if_tp1_passed"], **bt._exit_kw(cfg))
                 pairs.append((x, r))
-                rows.append(bt.trade_row(title, x, r, b))
             per[title] = summarise(pairs)
-            rs_all += [(r.exit_t or 0, r.r_split) for _, r in pairs if r.status == "FILLED"]
-        rows.sort(key=lambda r: r.get("_entry_t") or 0)
-        caps = {t: c["max_open"] for t, _, c, _, _ in data}
-        pf = bt.simulate_portfolio(rows, bal, risk_pct, True, caps)
-        rs_all.sort()
-        rs = [r for _, r in rs_all]
-        cut = int(len(rs) * 0.7)
-        w, l = sum(r > 0.05 for r in rs), sum(r < -0.05 for r in rs)
-        sw, sl_ = streaks(rs)
+        m = money(over, bal)                          # each channel's own risk %, real lot sizing
         return {
-            "ret": pf.get("return_pct") or 0.0, "dd": pf.get("max_dd_pct") or 0.0, "n": len(rs),
-            "wr": w / max(1, w + l), "net_r": sum(rs), "pf": (sum(r for r in rs if r > 0) / -sum(r for r in rs if r < 0)) if l else 0,
-            "win_streak": sw, "loss_streak": sl_, "late30_r": sum(rs[cut:]), "early70_r": sum(rs[:cut]),
+            **{k: m[k] for k in ("ret", "dd", "n", "wr", "net_r", "pf", "win_streak", "loss_streak",
+                                 "early70_r", "late30_r", "skipped", "risk_med", "risk_max")},
             "tp1_be": sum(p.get("tp1_then_breakeven", 0) for p in per.values()),
             "tp1_hit": sum(round((p.get("tp1_hit_rate") or 0) * (p.get("filled") or 0)) for p in per.values()),
             "per": per,
@@ -166,10 +224,11 @@ async def main() -> int:
         calmar = x["ret"] / x["dd"] if x["dd"] else 0
         return (f"  {name:44s} ret {x['ret']:+8.1f}%  DD {x['dd']:5.1f}%  ret/DD {calmar:5.2f}  WR {x['wr']:4.0%}  PF {x['pf']:4.2f}"
                 f"  netR {x['net_r']:+6.1f}  W-streak {x['win_streak']:2d}  L-streak {x['loss_streak']:2d}"
-                f"  TP1->BE {x['tp1_be']:3d}/{x['tp1_hit']:3d}  first70% {x['early70_r']:+6.1f}R  last30% {x['late30_r']:+6.1f}R")
+                f"  TP1->BE {x['tp1_be']:3d}/{x['tp1_hit']:3d}  first70% {x['early70_r']:+6.1f}R  last30% {x['late30_r']:+6.1f}R"
+                f"  trades {x['n']} skipped {x['skipped']} risk med/max {x['risk_med']:.1f}/{x['risk_max']:.1f}%")
 
     cur = run({})
-    print(f"\n== CURRENT SETTINGS as one account at {risk_pct}% risk per signal, compounding")
+    print(f"\n== CURRENT SETTINGS as one account: {bal:,.0f}, each channel's own risk %, real lot sizing, compounding")
     print(line("CURRENT", cur))
     for t, p in cur["per"].items():
         print(f"      {t[:40]:40s} filled {p.get('filled', 0):3d}  WR {p.get('split_win_rate') or 0:4.0%}  netR {p.get('net_r_split') or 0:+6.1f}"
@@ -202,76 +261,12 @@ async def main() -> int:
         x = run({**top[1], "be_offset_pct": off})
         print(line(f"best + BE offset {off}%", x))
 
-    # 3b. legs x risk % x capital, with the live lot sizing (min lot, step, min-lot floor)
-    from backend.copytrade.rules import floor_split, loss_per_lot, split_volume
-
-    _memo: dict = {}
-
-    def money(over: dict, capital: float, rpct: float, floor: bool | None = None):
-        """One account, trades in time order; each trade's lots sized at its open from the equity then,
-        exactly as the copier does (budget / loss per lot, split by weight, floored to the step; legs
-        below the min lot dropped - or, with the min-lot floor, raised to the min lot)."""
-        key = repr(sorted(over.items()))
-        if key not in _memo:
-            ev0 = []
-            for title, rules, cfg0, items, ch in data:
-                cfg = bt.settings_from_rules(rules, over)
-                for x, b, sp, sym in items:
-                    r = replay(x, b, cfg["sl_fraction"], cfg["scheme"], cfg["be_after_tp1"], sp, cfg["chase_rule"],
-                               cfg["tol_pct"], cfg["skip_if_tp1_passed"], **bt._exit_kw(cfg))
-                    if r.status != "FILLED" or not r.leg_r or not specs.get(sym):
-                        continue
-                    fl0 = rules.get("min_lot_floor", True)
-                    ev0.append((r.fill_t, 1, id(r), title, r, specs[sym], fl0, sp, cfg["max_open"]))
-                    ev0.append((max(r.exit_t or r.fill_t, r.fill_t), 0, id(r), title, r, specs[sym], fl0, sp, cfg["max_open"]))
-            ev0.sort(key=lambda e: (e[0], e[1]))
-            _memo[key] = ev0
-        evs = [e if floor is None else (*e[:6], floor, *e[7:]) for e in _memo[key]]
-        eq = peak = capital
-        dd = 0.0
-        openp, by = {}, defaultdict(int)
-        res, skipped, over_risk = [], 0, []
-        for t, is_open, k, title, r, spec, fl, sp, cap in evs:
-            if is_open:
-                if cap and by[title] >= cap:
-                    continue
-                lpl = loss_per_lot(r.entry, r.entry - r.risk_px, spec)
-                if lpl <= 0:
-                    continue
-                budget = eq * rpct / 100.0
-                n = len(r.leg_r)
-                vols = split_volume(budget / lpl, r.weights, spec)
-                if len(vols) < n:
-                    vols = floor_split(budget / lpl, r.weights, spec) if fl else []
-                if not vols or len(vols) < n:
-                    skipped += 1          # the live copier would drop legs; counted as not taken here
-                    continue
-                risk_usd = sum(vols) * lpl
-                over_risk.append(risk_usd / eq * 100)
-                pnl = sum(v * lr for v, lr in zip(vols, r.leg_r)) * lpl - sum(vols) * lpl * (sp / r.risk_px if r.risk_px else 0)
-                openp[k] = pnl
-                by[title] += 1
-                continue
-            if k not in openp:
-                continue
-            pnl = openp.pop(k)
-            by[title] -= 1
-            eq += pnl
-            res.append(pnl)
-            peak = max(peak, eq)
-            dd = max(dd, (peak - eq) / peak * 100 if peak > 0 else 0)
-        w, l = sum(p > 0 for p in res), sum(p < 0 for p in res)
-        sw, sl_ = streaks([1 if p > 0 else -1 if p < 0 else 0 for p in res])
-        return {"ret": (eq / capital - 1) * 100, "dd": dd, "n": len(res), "wr": w / max(1, w + l),
-                "win_streak": sw, "loss_streak": sl_, "skipped": skipped,
-                "risk_med": st.median(over_risk) if over_risk else 0, "risk_max": max(over_risk) if over_risk else 0}
-
     best_exit = grid[0][1]
     print(f"\n== LEGS x RISK % x CAPITAL with real lot sizing, exits of the best row ({grid[0][0]}) and of CURRENT")
     print("   (risk med/max = what the trades really risked, % of equity at entry: above the setting = min-lot floor)")
     for label, ex in (("CURRENT exits", {}), ("BEST exits", best_exit)):
         for legs in (1, 2, 3, 4, 0):
-            for cap_ in (500.0, 1000.0, 3000.0, 10000.0):
+            for cap_ in sorted({500.0, 1000.0, round(bal, 2), 10000.0}):
                 for rp in (1.0, 2.0, 3.0, 5.0):
                     for fl in (True, False):
                         m = money({**ex, "max_legs": legs}, cap_, rp, fl)
