@@ -223,3 +223,12 @@ def test_breakeven_after_tp2_and_ladder():
     cfg = bt.settings_from_rules({"be_after_tp": 2, "trail_ladder": False})
     assert cfg["be_after_tp"] == 2 and cfg["be_after_tp1"] is False
     assert bt.settings_from_rules({"be_after_tp": 2}, {"be_after_tp1": True})["be_after_tp"] == 1
+
+
+def test_max_legs_keeps_nearest_and_farthest_and_weights_like_live():
+    s = Sig(1, int(T0.timestamp()) - 60, "BUY", "MARKET", None, 3990.0, [4005.0, 4010.0, 4015.0, 4030.0])
+    bars = _bars([(4000, 4001, 3999.8, 4000), (4000, 4031, 4000, 4030)])
+    r = replay(s, bars, max_legs=2, scheme="equal", be_after_tp=0)
+    assert len(r.leg_r) == 2 and round(r.leg_r[0], 2) == 0.5 and round(r.leg_r[1], 2) == 3.0
+    r4 = replay(s, bars, scheme=[40.0, 30.0], be_after_tp=0)
+    assert [round(w, 3) for w in r4.weights] == [0.286, 0.214, 0.25, 0.25]   # missing legs get the average

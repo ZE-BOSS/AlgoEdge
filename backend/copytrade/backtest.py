@@ -91,6 +91,7 @@ def settings_from_rules(rules: dict, override: dict | None = None) -> dict:
         "be_after_tp": int(rules.get("be_after_tp") or 0),
         "trail_ladder": bool(rules.get("trail_ladder", False)),
         "be_offset_pct": float(rules.get("be_offset_pct") or 0.0),
+        "max_legs": int(rules.get("max_legs") or 0),
         "follow": {"BREAKEVEN": bool(rules.get("follow_breakeven", True)), "MOVE_SL": bool(rules.get("follow_move_sl", True)),
                    "CLOSE": bool(rules.get("follow_close", True)), "CANCEL": bool(rules.get("follow_cancel", True))},
         "max_open": int(rules.get("max_open_signals") or 0),
@@ -101,7 +102,7 @@ def settings_from_rules(rules: dict, override: dict | None = None) -> dict:
     }
     if o.get("be_after_tp1") is not None and o.get("be_after_tp") is None:
         o["be_after_tp"] = 1 if o["be_after_tp1"] else 0
-    for k in ("sl_fraction", "be_after_tp1", "be_after_tp", "trail_ladder", "be_offset_pct", "max_open",
+    for k in ("sl_fraction", "be_after_tp1", "be_after_tp", "trail_ladder", "be_offset_pct", "max_legs", "max_open",
               "chase_rule", "tol_pct", "skip_if_tp1_passed"):
         if o.get(k) is not None:
             out[k] = o[k]
@@ -116,7 +117,7 @@ def settings_from_rules(rules: dict, override: dict | None = None) -> dict:
 def _exit_kw(cfg: dict) -> dict:
     """The live exit rules a replay must follow (breakeven level, ladder, offset)."""
     return {"be_after_tp": int(cfg.get("be_after_tp") or 0), "trail_ladder": bool(cfg.get("trail_ladder")),
-            "be_offset_pct": float(cfg.get("be_offset_pct") or 0.0)}
+            "be_offset_pct": float(cfg.get("be_offset_pct") or 0.0), "max_legs": int(cfg.get("max_legs") or 0)}
 
 
 def trade_row(source: str, s: Sig, r: Result, bars: dict | None, risk_usd: float = 100.0) -> dict:

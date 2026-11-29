@@ -54,6 +54,9 @@ class Result:
     how: str = ""
     exit_reason: str = ""       # how the last leg closed: SL / breakeven stop / moved stop / TPn / provider close / horizon
     exit_price: float | None = None
+    leg_r: list = field(default_factory=list)      # each leg's result in R of our stop
+    weights: list = field(default_factory=list)    # each leg's share of the position
+    risk_px: float = 0.0                           # entry -> our stop, in price
 
 
 def _first_index(times, t):
@@ -71,6 +74,13 @@ SCHEMES = {"equal": None, "tp1": [1.0], "front": [0.5, 0.3, 0.2], "back": [0.2, 
 
 
 def _weights(scheme, n):
+    if isinstance(scheme, (list, tuple)) and scheme:
+        # the user's own split_weights, as the live copier reads them (rules._weights_for):
+        # fewer weights than legs -> the missing legs get the average of the given ones
+        w = [float(x) for x in scheme][:n]
+        w += [sum(w) / len(w)] * (n - len(w))
+        tot = sum(w) or 1.0
+        return [x / tot for x in w]
     w = SCHEMES.get(scheme) if isinstance(scheme, str) else scheme
     if not w:
         return [1.0 / n] * n
@@ -82,7 +92,7 @@ def _weights(scheme, n):
 def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: bool = True,
            spread: float = 0.0, chase_rule: str = "market", tol_pct: float = 0.15,
            skip_if_tp1_passed: bool = False, be_after_tp: int | None = None,
-           trail_ladder: bool = False, be_offset_pct: float = 0.0) -> Result:
+           trail_ladder: bool = False, be_offset_pct: float = 0.0, max_legs: int = 0) -> Result:
     """bars: dict of lists time/open/high/low/close, M1, time ascending (UTC seconds).
 
     sl_frac   our stop as a fraction of the provider's distance (1.0 = theirs). The
@@ -93,6 +103,8 @@ def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: boo
               TPN fills (overrides be_after_tp1 when given)
     trail_ladder  as the live rule: TP1 -> breakeven, TP2 -> TP1, TP3 -> TP2 ...
     be_offset_pct the breakeven stop sits this % of the entry beyond it (in profit)
+    max_legs  as the live rule: at most this many legs, the nearest targets, the last
+              leg on the farthest target in the signal (0 = one leg per target)
     spread    one round-trip spread in price, charged to every filled trade
     chase_rule  a MARKET signal with a written entry, when price is already more
               than tol_pct % past it (a late signal) - as the live copier's rule:
@@ -154,6 +166,9 @@ def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: boo
         return Result("NO_FILL", how="zero risk")
     tighter = (lambda a, b: max(a, b)) if buy else (lambda a, b: min(a, b))
     tps = [tp for tp in s.tps if (tp - entry) * sgn > 0]
+    if max_legs and len(tps) > max_legs:
+        far = max(tps, key=lambda t: (t - entry) * sgn)
+        tps = tps[:max_legs - 1] + [far]
     n_legs = max(1, len(tps))
     legs_open = [True] * n_legs
     leg_r = [0.0] * n_legs
@@ -240,7 +255,8 @@ def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: boo
                   tp1_hit=tp1_hit, tps_hit=hits, mfe_r=mfe, mae_r=mae, exit_t=T[last],
                   how="horizon" if any(legs_open) else "",
                   exit_reason="horizon" if any(legs_open) else reason,
-                  exit_price=px if any(legs_open) else exit_px)
+                  exit_price=px if any(legs_open) else exit_px,
+                  leg_r=list(leg_r), weights=list(weights), risk_px=risk)
 
 
 def summarise(rows: list[tuple[Sig, Result]]) -> dict:
