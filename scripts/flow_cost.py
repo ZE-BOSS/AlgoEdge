@@ -18,7 +18,7 @@ FUT = ["GC.v.0", "NQ.v.0", "YM.v.0"]
 
 
 def main() -> int:
-    import backend  # noqa: F401
+    import backend.config  # noqa: F401  (loads the instance's .env: DATABENTO_API_KEY)
     from backend.marketdata import history
     from backend.strategies.macro.calendar import events
     c = history.client()
