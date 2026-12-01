@@ -250,6 +250,24 @@ CRYPTO_REFERENCE_PRICE: dict[str, float] = {
 # Per-symbol refinements over the asset-class row. Only the keys that differ
 # from the class default need to be listed.
 SYMBOL_COST_OVERRIDES: dict[str, dict[str, float]] = {
+    # Deriv Drift Switch indices (pip = point = 0.01). Spreads seen 2026-11/12:
+    # DS10 0.63-3.52, DS20 0.67-0.90, DS30 2.12-8.91 price units - far above the
+    # 30-pip synthetic ceiling, which would have clamped DS30's real cost away.
+    # They carry a swap (-7.5/lot/day) unlike the volatility indices.
+    # Volatility 90 (1s): pip = point = 0.001; spread ~12 price units (12,138 points, 1 Dec 2026),
+    # where the 30-pip synthetic ceiling would model 0.03.
+    "VOLATILITY 90 (1S) INDEX": {"spread_pips": 12000.0, "spread_min_pips": 3000.0, "spread_max_pips": 40000.0,
+                                 "slippage_pips": 1000.0, "stops_level_pips": 22000.0,
+                                 "swap_long_per_lot_per_day": -9.0, "swap_short_per_lot_per_day": -9.0},
+    "DRIFT SWITCH INDEX 10": {"spread_pips": 150.0, "spread_min_pips": 30.0, "spread_max_pips": 500.0,
+                              "slippage_pips": 5.0, "stops_level_pips": 500.0,
+                              "swap_long_per_lot_per_day": -7.5, "swap_short_per_lot_per_day": -7.5},
+    "DRIFT SWITCH INDEX 20": {"spread_pips": 80.0, "spread_min_pips": 30.0, "spread_max_pips": 300.0,
+                              "slippage_pips": 5.0, "stops_level_pips": 500.0,
+                              "swap_long_per_lot_per_day": -7.5, "swap_short_per_lot_per_day": -7.5},
+    "DRIFT SWITCH INDEX 30": {"spread_pips": 400.0, "spread_min_pips": 100.0, "spread_max_pips": 1200.0,
+                              "slippage_pips": 10.0, "stops_level_pips": 1000.0,
+                              "swap_long_per_lot_per_day": -7.5, "swap_short_per_lot_per_day": -7.5},
     # Oil: pip = 0.01 of price. Retail WTI/Brent spread is ~3-5 cents = 3-5
     # pips; slippage ~2 cents. Both sides pay swap on oil CFDs (contango roll).
     "USOIL": {"spread_pips": 4.0, "slippage_pips": 2.0, "spread_min_pips": 1.0,

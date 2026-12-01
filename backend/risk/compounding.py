@@ -377,7 +377,80 @@ INSTRUMENT_PROFILES: dict[str, InstrumentProfile] = {
         trades_24_7=True,
     ),
 
+    # Deriv demo symbol_info, 1 Dec 2026 (these fell to the FOREX defaults before:
+    # $7/lot commission in backtests; QL_DipBuy trades Volatility 90 (1s) live).
+    "Volatility 15 (1s) Index": InstrumentProfile(
+        symbol="Volatility 15 (1s) Index", instrument_type="SYNTHETIC",
+        point_size=0.001, point_value_per_lot=0.001, lot_min=0.2, lot_max=100.0,
+        lot_step=0.01, contract_size=1, session_filter=False, news_filter=False,
+        trades_24_7=True,
+    ),
+    "Volatility 30 (1s) Index": InstrumentProfile(
+        symbol="Volatility 30 (1s) Index", instrument_type="SYNTHETIC",
+        point_size=0.001, point_value_per_lot=0.001, lot_min=0.2, lot_max=120.0,
+        lot_step=0.01, contract_size=1, session_filter=False, news_filter=False,
+        trades_24_7=True,
+    ),
+    "Volatility 90 (1s) Index": InstrumentProfile(
+        symbol="Volatility 90 (1s) Index", instrument_type="SYNTHETIC",
+        point_size=0.001, point_value_per_lot=0.001, lot_min=0.1, lot_max=20.0,
+        lot_step=0.01, contract_size=1, session_filter=False, news_filter=False,
+        trades_24_7=True,
+    ),
+    "Step Index 300": InstrumentProfile(
+        symbol="Step Index 300", instrument_type="SYNTHETIC",
+        point_size=0.1, point_value_per_lot=0.1, lot_min=0.1, lot_max=15.0,
+        lot_step=0.01, contract_size=1, session_filter=False, news_filter=False,
+        trades_24_7=True,
+    ),
+    "Step Index 400": InstrumentProfile(
+        symbol="Step Index 400", instrument_type="SYNTHETIC",
+        point_size=0.1, point_value_per_lot=0.1, lot_min=0.1, lot_max=15.0,
+        lot_step=0.01, contract_size=1, session_filter=False, news_filter=False,
+        trades_24_7=True,
+    ),
+    "Multi Step 2 Index": InstrumentProfile(
+        symbol="Multi Step 2 Index", instrument_type="SYNTHETIC",
+        point_size=0.01, point_value_per_lot=0.01, lot_min=0.1, lot_max=30.0,
+        lot_step=0.01, contract_size=1, session_filter=False, news_filter=False,
+        trades_24_7=True,
+    ),
+    "Multi Step 3 Index": InstrumentProfile(
+        symbol="Multi Step 3 Index", instrument_type="SYNTHETIC",
+        point_size=0.01, point_value_per_lot=0.01, lot_min=0.1, lot_max=30.0,
+        lot_step=0.01, contract_size=1, session_filter=False, news_filter=False,
+        trades_24_7=True,
+    ),
+    "Multi Step 4 Index": InstrumentProfile(
+        symbol="Multi Step 4 Index", instrument_type="SYNTHETIC",
+        point_size=0.01, point_value_per_lot=0.01, lot_min=0.1, lot_max=30.0,
+        lot_step=0.01, contract_size=1, session_filter=False, news_filter=False,
+        trades_24_7=True,
+    ),
+
     # ── Drift Switch Index ───────────────────────────────────────────────────
+    # Deriv demo symbol_info, 1 Dec 2026: point 0.01, tick value 0.01 per 0.01
+    # ($1 per 1.0 move per lot), lots 0.1 min / 0.01 step, max 30 / 50 / 25,
+    # stops level 500 / 500 / 1000 points. Without these rows the three fell to
+    # the FOREX defaults and a backtest charged $7/lot commission on them.
+    "Drift Switch Index 10": InstrumentProfile(
+        symbol="Drift Switch Index 10", instrument_type="SYNTHETIC",
+        point_size=0.01, point_value_per_lot=0.01, lot_min=0.1, lot_max=30.0,
+        lot_step=0.01, contract_size=1, session_filter=False, news_filter=False,
+        trades_24_7=True,
+    ),
+    "Drift Switch Index 20": InstrumentProfile(
+        symbol="Drift Switch Index 20", instrument_type="SYNTHETIC",
+        point_size=0.01, point_value_per_lot=0.01, lot_min=0.1, lot_max=50.0,
+        lot_step=0.01, contract_size=1, session_filter=False, news_filter=False,
+        trades_24_7=True,
+    ),
+    "Drift Switch Index 30": InstrumentProfile(
+        symbol="Drift Switch Index 30", instrument_type="SYNTHETIC",
+        point_size=0.01, point_value_per_lot=0.01, lot_min=0.1, lot_max=25.0,
+        lot_step=0.01, contract_size=1, session_filter=False, news_filter=False,
+        trades_24_7=True,
+    ),
 
     "DEX 600DN": InstrumentProfile(
         symbol="DEX 600DN", instrument_type="SYNTHETIC",
