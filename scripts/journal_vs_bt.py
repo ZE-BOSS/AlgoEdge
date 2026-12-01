@@ -40,7 +40,12 @@ def env_url(inst: str) -> str | None:
     try:
         for line in p.read_text().splitlines():
             if line.startswith("DATABASE_URL="):
-                return line.split("=", 1)[1].strip().strip('"').strip("'")
+                url = line.split("=", 1)[1].strip().strip('"').strip("'")
+                # a relative SQLite path is relative to THAT instance's app dir, not ours
+                m = re.match(r"^(sqlite(?:\+\w+)?:///)(?!/)(.*)$", url)
+                if m:
+                    url = m.group(1) + str((Path(f"/opt/algoedge/{inst}/app") / m.group(2)).resolve())
+                return url
     except OSError:
         return None
     return None
@@ -99,6 +104,7 @@ async def main() -> int:
     journals = {}
     for inst in [x.strip() for x in a.instances.split(",") if x.strip()]:
         url = env_url(inst)
+        print(f"{inst} journal: {(url or 'this instance').split('///')[-1]}")
         if inst == "demo" or not url:
             sm = async_session
         else:
