@@ -36,7 +36,14 @@ def norm(sym: str) -> str:
 
 
 def env_url(inst: str) -> str | None:
-    p = Path(f"/opt/algoedge/{inst}/instance.env")
+    for p in (Path(f"/opt/algoedge/{inst}/instance.env"), Path(f"/opt/algoedge/{inst}/app/.env")):
+        url = _url_in(p, inst)
+        if url:
+            return url
+    return None
+
+
+def _url_in(p: Path, inst: str) -> str | None:
     try:
         for line in p.read_text().splitlines():
             if line.startswith("DATABASE_URL="):
