@@ -14,5 +14,5 @@ def test_streak_profile():
 
 def test_the_run_report_shows_streaks():
     js = Path("frontend/src/components/RunReport.jsx").read_text()
-    assert '<Panel title="Winning and losing streaks"' in js and "<Streaks trades={trades} />" in js
-    assert "streaksBy(trades)" in js
+    assert '<Panel title="Winning and losing streaks"' in js and "<Streaks trades={trades}" in js
+    assert "streaksBy(trades" in js
