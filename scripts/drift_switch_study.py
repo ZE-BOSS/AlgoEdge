@@ -93,7 +93,7 @@ def flip(rs, risk, start=100.0, target=1000.0, bust=20.0):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bars", type=int, default=300000)
+    ap.add_argument("--bars", type=int, default=345600, help="about this many M1 bars (240 days)")
     a = ap.parse_args()
     import backend  # noqa: F401
     import MetaTrader5 as mt5
@@ -103,7 +103,23 @@ def main() -> int:
     print(f"== Drift Switch study: {syms}")
     for sym in syms:
         mt5.symbol_select(sym, True)
-        rates = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M1, 0, a.bars)
+        from datetime import datetime, timedelta, timezone
+        end = datetime.now(timezone.utc)
+        chunks = []
+        for back in range(0, int(a.bars / 1440) + 1, 20):         # 20-day windows, newest first
+            hi, lo = end - timedelta(days=back), end - timedelta(days=back + 20)
+            part = mt5.copy_rates_range(sym, mt5.TIMEFRAME_M1, lo, hi)
+            if part is None or not len(part):
+                if back and chunks:
+                    break
+                continue
+            chunks.append(part)
+        if chunks:
+            rates = np.concatenate(chunks[::-1])
+            _, idx = np.unique(rates["time"], return_index=True)
+            rates = rates[idx]
+        else:
+            rates = None
         if rates is None or len(rates) < 20000:
             print(f"{sym}: not enough M1 bars ({0 if rates is None else len(rates)})")
             continue
