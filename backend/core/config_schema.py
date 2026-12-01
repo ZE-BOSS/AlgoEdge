@@ -18,7 +18,7 @@ from backend.strategies.strategy_kronos.params import KronosStrategyParams
 from backend.strategies.strategy_zero_loss.params import ZeroLossBoomCrashParams
 from backend.strategies.strategy_roboquant.params import (
     RQNQPrecisionParams, RQNYORBParams, RQCrazyORBParams, RQTMeanReversionParams, RQCharlesMongerParams,
-    RQFlashTriggerORBParams, RQScarfaceORBParams, RQIVBParams, RQGigaORBParams, RQSigmaBreakoutParams, QLIBSParams, QLDipBuyParams, QLDriftSwitchParams, RQDailyAnchoredVWAPParams, RQFridayRevisitParams, RQM30ORBParams, RQSRSweepParams,
+    RQFlashTriggerORBParams, RQScarfaceORBParams, RQIVBParams, RQGigaORBParams, RQSigmaBreakoutParams, QLIBSParams, QLDipBuyParams, RQDailyAnchoredVWAPParams, RQFridayRevisitParams, RQM30ORBParams, RQSRSweepParams,
 )
 from backend.strategies.strategy_av import params as _av
 from backend.strategies.strategy_trend.params import TrendBreakoutParams
@@ -1315,7 +1315,6 @@ class UserConfigV2(UserConfig):
     rq_sigma_breakout: RQSigmaBreakoutParams = field(default_factory=RQSigmaBreakoutParams)
     ql_ibs: QLIBSParams = field(default_factory=QLIBSParams)
     ql_dipbuy: QLDipBuyParams = field(default_factory=QLDipBuyParams)
-    ql_drift_switch: QLDriftSwitchParams = field(default_factory=QLDriftSwitchParams)
     rq_daily_vwap: RQDailyAnchoredVWAPParams = field(default_factory=RQDailyAnchoredVWAPParams)
     rq_friday_revisit: RQFridayRevisitParams = field(default_factory=RQFridayRevisitParams)
     rq_m30_orb: RQM30ORBParams = field(default_factory=RQM30ORBParams)
@@ -1363,7 +1362,6 @@ class UserConfigV2(UserConfig):
         rq_sigma_breakout_data = data.pop("rq_sigma_breakout", {})
         ql_ibs_data = data.pop("ql_ibs", {})
         ql_dipbuy_data = data.pop("ql_dipbuy", {})
-        ql_drift_switch_data = data.pop("ql_drift_switch", {})
         rq_daily_vwap_data = data.pop("rq_daily_vwap", {})
         rq_friday_revisit_data = data.pop("rq_friday_revisit", {})
         rq_m30_orb_data = data.pop("rq_m30_orb", {})
@@ -1410,7 +1408,6 @@ class UserConfigV2(UserConfig):
         config.rq_sigma_breakout = RQSigmaBreakoutParams(**filter_kwargs(RQSigmaBreakoutParams, rq_sigma_breakout_data))
         config.ql_ibs = QLIBSParams(**filter_kwargs(QLIBSParams, ql_ibs_data))
         config.ql_dipbuy = QLDipBuyParams(**filter_kwargs(QLDipBuyParams, ql_dipbuy_data))
-        config.ql_drift_switch = QLDriftSwitchParams(**filter_kwargs(QLDriftSwitchParams, ql_drift_switch_data))
         config.rq_daily_vwap = RQDailyAnchoredVWAPParams(**filter_kwargs(RQDailyAnchoredVWAPParams, rq_daily_vwap_data))
         config.rq_friday_revisit = RQFridayRevisitParams(**filter_kwargs(RQFridayRevisitParams, rq_friday_revisit_data))
         config.rq_m30_orb = RQM30ORBParams(**filter_kwargs(RQM30ORBParams, rq_m30_orb_data))
@@ -1512,8 +1509,6 @@ class UserConfigV2(UserConfig):
             self.ql_ibs = QLIBSParams()
         if self.ql_dipbuy is None:
             self.ql_dipbuy = QLDipBuyParams()
-        if self.ql_drift_switch is None:
-            self.ql_drift_switch = QLDriftSwitchParams()
         if self.rq_daily_vwap is None:
             self.rq_daily_vwap = RQDailyAnchoredVWAPParams()
         if self.rq_friday_revisit is None:

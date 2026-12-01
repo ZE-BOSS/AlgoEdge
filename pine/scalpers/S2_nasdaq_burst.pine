@@ -1,0 +1,75 @@
+//@version=6
+// AlgoEdge scalper S2 - Nasdaq momentum burst (from "APEX Velocity Scalp v2.02").
+// Mirror of backend/scalping/strategies.py:s2_nasdaq_burst. Chart: 1 minute, Deriv US Tech 100.
+// Windows in New York time: 08:30-11:00 and 13:00-14:30, Monday-Friday.
+strategy("AE S2 Nasdaq burst", overlay = true, process_orders_on_close = true, pyramiding = 0,
+         default_qty_type = strategy.fixed, default_qty_value = 1)
+
+emaF   = input.int(8, "EMA fast")
+emaS   = input.int(21, "EMA slow")
+htfEma = input.int(50, "M5 EMA")
+adxMin = input.float(22, "ADX min")
+atrMin = input.float(3.0, "ATR min (index points)")
+atrMax = input.float(40.0, "ATR max")
+look   = input.int(5, "Break of N-bar high/low")
+buf    = input.float(0.8, "Break buffer (points)")
+bodyK  = input.float(0.45, "Body >= x ATR")
+clvMin = input.float(0.7, "Close in outer part (0-1)")
+slK    = input.float(1.0, "Stop x ATR")
+tpK    = input.float(2.0, "Target x ATR")
+beK    = input.float(0.8, "Breakeven at x ATR")
+bePlus = input.float(1.0, "Breakeven + points")
+trK    = input.float(1.2, "Trail x ATR")
+tStop  = input.int(12, "Time stop (minutes)")
+tStopR = input.float(0.3, "Time stop: exit below R")
+dayLossR = input.float(10, "Daily loss stop (R)")
+
+a = ta.atr(14)
+[_, _, adxV] = ta.dmi(14, 14)
+ef = ta.ema(close, emaF)
+es = ta.ema(close, emaS)
+h50 = request.security(syminfo.tickerid, "5", ta.ema(close, htfEma)[1], lookahead = barmerge.lookahead_on)
+hh = ta.highest(high, look)[1]
+ll = ta.lowest(low, look)[1]
+rng = high - low
+clvV = rng > 0 ? (close - low) / rng : 0.5
+nyMin = hour(time, "America/New_York") * 60 + minute(time, "America/New_York")
+dow = dayofweek(time, "America/New_York")
+inWin = (nyMin >= 8 * 60 + 30 and nyMin < 11 * 60) or (nyMin >= 13 * 60 and nyMin < 14 * 60 + 30)
+weekday = dow != dayofweek.saturday and dow != dayofweek.sunday
+
+var float dayR = 0.0
+var float riskPts = na
+var float entryPx = na
+var float stopPx = na
+var float bestFav = 0.0
+var int   entryBar = na
+if timeframe.change("D")
+    dayR := 0.0
+if strategy.closedtrades > strategy.closedtrades[1] and not na(riskPts)
+    dayR += strategy.closedtrades.profit(strategy.closedtrades - 1) / (riskPts * strategy.closedtrades.size(strategy.closedtrades - 1))
+
+ok = weekday and inWin and a >= atrMin and a <= atrMax and adxV >= adxMin and math.abs(close - open) >= bodyK * a and dayR > -dayLossR
+longSig  = ok and ef > es and close > h50 and close > hh + buf and clvV >= clvMin
+shortSig = ok and ef < es and close < h50 and close < ll - buf and clvV <= 1 - clvMin
+
+if strategy.position_size == 0 and (longSig or shortSig)
+    dir = longSig ? 1 : -1
+    entryPx := close
+    riskPts := slK * a
+    stopPx := close - dir * slK * a
+    bestFav := 0.0
+    entryBar := bar_index
+    strategy.entry("S2", dir > 0 ? strategy.long : strategy.short)
+    strategy.exit("S2 x", "S2", stop = stopPx, limit = close + dir * tpK * a)
+
+// breakeven, trail and time stop, updated on each closed bar (the Python version does this on every tick)
+if strategy.position_size != 0
+    dir = strategy.position_size > 0 ? 1 : -1
+    fav = dir > 0 ? high - entryPx : entryPx - low
+    bestFav := math.max(bestFav, fav)
+    if bestFav >= beK * riskPts / slK
+        stopPx := dir > 0 ? math.max(stopPx, entryPx + bePlus, entryPx + bestFav - trK * riskPts / slK) : math.min(stopPx, entryPx - bePlus, entryPx - bestFav + trK * riskPts / slK)
+    strategy.exit("S2 x", "S2", stop = stopPx, limit = entryPx + dir * tpK * riskPts / slK)
+    if bar_index - entryBar == tStop and (close - entryPx) * dir / riskPts < tStopR
+        strategy.close("S2", comment = "time stop")

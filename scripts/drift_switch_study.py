@@ -17,6 +17,11 @@ only synthetic edge that survived; it did not publish its parameters, so this st
           was 0.67 against a 1.74 median bar spread, an under-count of
           the cost by more than half.)
 
+RESULT, 1 Dec 2026 (after fixing the sell-side spread bug, see simulate): with each entry bar's recorded
+spread, the 15-minute rule LOSES on all three (DS10 -0.03R, DS20 -0.11R, DS30 -0.15R a trade on 60 days);
+the app engine and synth_rules_lab agree. Only a 4-hour lookback on DS10 tested positive (64 trades,
+PF 1.66) - too few to trade. QL_DriftSwitch_v1 was removed again.
+
 Parameters are chosen on the first 70% of the bars and judged on the last 30%, per symbol. The flip line
 replays the test-period trades on a $100 pot at 10/20% risk (bank at $1,000, bust under $20).
 """
