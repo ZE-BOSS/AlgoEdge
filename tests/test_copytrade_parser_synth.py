@@ -50,3 +50,30 @@ def test_signal_without_any_target_label_is_still_a_signal():
     from backend.copytrade.parser import parse_message
     p = parse_message("GOLD SELL NOW 3656 SL 3660 JOIN VIP GROUP")
     assert p.kind == "OPEN" and p.sl == 3660
+
+
+# 1 Dec 2026: admin follow-ups seen on live that the copier missed or misread
+import pytest as _pt
+from backend.copytrade.parser import parse_message as _P
+
+
+@_pt.mark.parametrize("text,kind", [
+    ("CLOSED ALL TRADES !!!", "CLOSE"),
+    ("FULLY CLOSED ALL MY TRADES! WATCH NOW🤑💰", "CLOSE"),
+    ("SELL FULL CLOSE ENJOY YOUR PROFIT GUYS", "CLOSE"),
+    ("I closed my last position now too! $24,000 starting the week off!!🤑💰 📤VIP Signals?", "CLOSE"),
+    ("Breakeven hit, out of all trades now!", "CLOSE"),
+    ("Gold Sell Running 70 PIPS😡 Take your win if you’re scalping , Hold to TP make sure BE your Entries !💰 @guntherfx", "BREAKEVEN"),
+    ("TP1 check🤑🤑 Set breakeven now fast for zero risk!!🚀\nJoin VIP https://t.me/+abc", "BREAKEVEN"),
+    ("GTS family, I’m closing my sell limit orders. We cleared 75+ pips in VIP earlier", "CANCEL"),
+    ("Delete it soon join free 👆👆", "NONE"),
+    ("Join Free Delete it Soon ✌️", "NONE"),
+    ("❤️Safe account management❤️ available No Loss No Risk All investor don't worry I will help you 👍 Will Recover your loss", "NONE"),
+    ("VIP 🤴🏽 trade another Jackpot entry with 5/5 TP‘s all done ✔️ TP1✅ TP2✅✅ TP3✅✅✅", "INFO"),
+    ("I have closed $22,965 today, if I get to close another $8000 and get above $30k, i will do an giveaway ok?", "NONE"),
+    ("One entry hit breakeven", "INFO"),
+    ("Breakeven hit", "INFO"),
+    ("Don't close all trades now", "NONE"),
+])
+def test_live_admin_follow_ups(text, kind):
+    assert _P(text).kind == kind

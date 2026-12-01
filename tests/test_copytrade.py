@@ -649,3 +649,39 @@ def test_edit_sends_an_edit_alert(env, monkeypatch):
     n = len(posted)
     _run(env.service.handle_message("u1", env.ch, 90, "🔥 XAUUSD BUY\nSL 2342\nTP1 2355", edited=True))
     assert len(posted) == n, posted[n:]          # cosmetic edit: no buzz
+
+
+def test_reply_after_the_signal_was_edited_reaches_the_trade(env):
+    """1 Dec 2026: a cosmetic edit ("TP1 ✅" added to the post) is stored under the same
+    msg_id; a later "set breakeven" replying to the post must find the copied signal,
+    not the edit row."""
+    _run(env.service.handle_message("u1", env.ch, 90, "XAUUSD BUY NOW\nSL 2340\nTP1 2355\nTP2 2360"))
+    _run(env.service.handle_message("u1", env.ch, 90, "XAUUSD BUY NOW\nSL 2340\nTP1 2355 ✅\nTP2 2360", edited=True))
+
+    async def age_the_post():                 # the edit comes minutes later in real life
+        from datetime import datetime, timedelta
+        from sqlalchemy import select
+        async with env.Session() as s:
+            rows = (await s.execute(select(CopyTradeSignal).where(CopyTradeSignal.msg_id == 90))).scalars().all()
+            assert len(rows) == 2
+            for row in rows:
+                row.created_at = datetime(2026, 11, 10, 9, 0) + timedelta(minutes=5 if row.edited else 0)
+            await s.commit()
+    _run(age_the_post())
+    env.fake.bid, env.fake.ask = 2352.0, 2352.2
+    r = _run(env.service.handle_message("u1", env.ch, 91, "TP1 check🤑 Set breakeven now fast for zero risk!!", reply_to=90))
+    assert r["status"] == "EXECUTED", r
+    assert all(_locked(p.sl) for p in env.fake.positions.values())
+
+
+def test_admin_flat_report_closes_and_promo_never_acts(env):
+    env.fake.bid, env.fake.ask = 2369.0, 2369.2
+    _run(env.service.handle_message("u1", env.ch, 92, "GOLD SELL LIMIT 2375\nSL 2382\nTP 2365 / 2355"))
+    n = len(env.fake.orders)
+    r = _run(env.service.handle_message("u1", env.ch, 93, "Delete it soon join free 👆👆"))
+    assert r["kind"] != "CANCEL" and len(env.fake.orders) == n
+    _run(env.service.handle_message("u1", env.ch, 94, "XAUUSD BUY NOW\nSL 2340\nTP1 2380\nTP2 2390"))
+    assert env.fake.positions
+    r = _run(env.service.handle_message("u1", env.ch, 95, "CLOSED ALL TRADES !!!"))
+    assert r["kind"] == "CLOSE" and r["status"] == "EXECUTED", r
+    assert not env.fake.positions

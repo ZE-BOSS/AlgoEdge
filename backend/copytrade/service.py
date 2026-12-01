@@ -371,9 +371,16 @@ class CopyTradeService:
                 CopyTradeSignal.channel_id == ch.id, CopyTradeSignal.kind == "OPEN",
                 CopyTradeSignal.status.in_(ACTIVE_SIGNAL)))).scalars().all())
         if sig.reply_to:
+            # The message's own row, not a later edit of it: channels edit their signal posts
+            # ("TP1 ✅" added) and each edit is stored under the same msg_id. Taking the newest
+            # row found the edit (IGNORED, "edit does not change a signal") and every "set
+            # breakeven" replied to that signal said "no open signal" (1 Dec 2026: 26 of them
+            # on live in 30 days). Same choice as _handle's `prior`.
             target = (await s.execute(select(CopyTradeSignal).where(
-                CopyTradeSignal.chat_id == ch.chat_id, CopyTradeSignal.msg_id == sig.reply_to)
-                .order_by(desc(CopyTradeSignal.created_at)))).scalars().first()
+                CopyTradeSignal.chat_id == ch.chat_id, CopyTradeSignal.msg_id == sig.reply_to,
+                CopyTradeSignal.id != sig.id, CopyTradeSignal.edited.is_(False),
+                CopyTradeSignal.status != "SUPERSEDED")
+                .order_by(desc(CopyTradeSignal.id)))).scalars().first()
             if target is not None:
                 if target.kind != "OPEN" and target.root_signal_id:
                     target = await s.get(CopyTradeSignal, target.root_signal_id)

@@ -234,6 +234,42 @@ def _acting_now(up: str) -> str:
     return " | ".join(keep)
 
 
+# Sales and scam lines that ride along in signal channels ("Join free, delete it soon",
+# "I will recover your loss", "No loss no risk", "Send me HELP @handle"). On 1 Dec 2026
+# "Delete it soon join free" read as CANCEL and "No Loss No Risk" as BREAKEVEN; neither
+# found a trade to act on, but the next one would have. Such lines (and sentences) are
+# dropped before follow-ups are read, so "TP1 hit, set BE ✅ / Join VIP t.me/.." still acts.
+_PROMO_LINE = re.compile(
+    r"T\.ME/|HTTPS?://|\bJOIN\b|\bRECOVER\w*|ACCOUNT\s*MANAG\w*|\bGIVEAWAY|\bSEND ME\b|\bCONTACT\b|\bDM ME\b|"
+    r"\bMESSAGE ME\b|\bINBOX\b|\bNO LOSS\b|\bPROFIT\s*SHARE|\bLIFETIME\b|\bFREE\s+FOR\b|"
+    r"\bDELETE\b[^.!?\n]{0,20}\b(SOON|LINK|MINUTES?|AFTER)\b|\bVIP\s+(LINK|ACCESS|SLOTS?|GROUP|SIGNALS?\s*\?)")
+
+
+def _strip_promo(text: str) -> str:
+    """The message without its sales lines and sentences (see _PROMO_LINE)."""
+    out = []
+    for ln in text.splitlines():
+        parts = re.split(r"(?<=[.!?])\s+", ln)
+        out.append(" ".join(x for x in parts if not _PROMO_LINE.search(x.upper())))
+    return "\n".join(x for x in out if x.strip())
+
+
+def _norm(text: str) -> str:
+    up = text.upper().replace("—", "-").replace("–", "-").replace("’", "'").replace("‘", "'")
+    # "4495Stop Loss 4483TP1 4497TP2" (line breaks lost when copied): split number|word
+    up = re.sub(r"(\d)([A-Z])", r"\1 \2", up).replace("_", " ")
+    up = " ".join(up.split())
+    return re.sub(r"(?<=\d)\s+(?=\d{3}\b)", "", up) if re.search(r"\d \d{3}\b", up) else up
+
+
+# "Closed all trades", "FULLY CLOSED ALL MY TRADES", "Sell full close", "I closed my last
+# position now", "breakeven hit, out of all trades now": the admin is flat - so are we.
+_FLAT = re.compile(
+    r"^\W*(FULLY\s+)?CLOSED\s+ALL\s+(MY\s+|THE\s+|OUR\s+)?(TRADES|POSITIONS|ENTRIES)\b|\bFULLY\s+CLOSED\s+(ALL|EVERYTHING|THE TRADE|MY)\b|"
+    r"\b(BUY|SELL|TRADE)\s+FULL(Y)?\s+CLOSE(D)?\b|\bFULL\s+CLOSE\b|\bCLOSED\s+(MY\s+)?(LAST|FINAL|REMAINING)\s+(POSITION|ENTRY|ENTRIES|TRADE)S?\b|"
+    r"\bOUT\s+OF\s+(ALL\s+)?(THIS|THE|MY|ALL|OUR)\s+(TRADES?|POSITIONS?|ENTRIES)\s+NOW\b")
+
+
 def _management(up: str) -> ParsedSignal | None:
     """Follow-ups, in priority order. Only what is being done NOW acts (see
     _acting_now); results, progress reports and "breakeven got hit" are
@@ -270,6 +306,9 @@ def _management(up: str) -> ParsedSignal | None:
     # "TP1 hit - move SL to entry": the TP is news, the stop move is an instruction
     instruct_be = re.search(r"\b(SET|SETTING|PUT|MOVE|MOVING)\b[^|]{0,20}(" + BE_WORD + r"|\bENTRY\b|\bOPEN(?:ING)?\s*PRICE\b)", now)
     if already and not instruct_be:
+        if _FLAT.search(now) and not _NEGATED.search(up):
+            p.kind, p.close_fraction = "CLOSE", 1.0
+            return p
         p.kind = "INFO"
         return p
 
@@ -308,7 +347,8 @@ def _management(up: str) -> ParsedSignal | None:
                 re.search(r"\b(CLOS(E|ING)|EXIT\w*)\b\s*(ALL|EVERYTHING|THE TRADE|THIS TRADE|ALL (MY |THE )?(ENTRIES|POSITIONS|TRADES)|(MY|OUR) (ENTRIES|POSITIONS|TRADES))\b(?!\s+(TOP|WORST|BOTTOM|BEST|BAD)\b)", now) or \
                 re.search(r"\b(CLOSE|CLOSING)\b\s*(IT|NOW|EVERYTHING)?\s*(NOW)?\s*$", now) or \
                 re.search(r"\bALL\s+(MY\s+|THE\s+|OUR\s+)?(ENTRIES|POSITIONS|TRADES)\s+(ARE\s+|NOW\s+)?CLOSED\b|"
-                          r"\bI\s*(HAVE\s+|'VE\s+)?(JUST\s+)?CLOSED\s+(ALL|EVERYTHING)\b(?!\s+(MY\s+|THE\s+|OUR\s+|OF\s+(MY|THE)\s+)?(TOP|WORST|BOTTOM|BEST|BAD)\b)", now):
+                          r"\bI\s*(HAVE\s+|'VE\s+)?(JUST\s+)?CLOSED\s+(ALL|EVERYTHING)\b(?!\s+(MY\s+|THE\s+|OUR\s+|OF\s+(MY|THE)\s+)?(TOP|WORST|BOTTOM|BEST|BAD)\b)", now) or \
+                _FLAT.search(now):
             frac = 1.0
         elif (m2 := re.search(r"\b(CLOS\w*|TAKE|TAKING|TOOK|SECURE\w*|BOOK\w*)\b[^|]{0,25}?\b(HALF|(\d{2})\s*%)", now)):
             frac = 0.5 if m2.group(2) == "HALF" else int(m2.group(3)) / 100.0
@@ -327,7 +367,10 @@ def _management(up: str) -> ParsedSignal | None:
     # "reduce risk to zero", "move your SL above your entries", "SL to entry"
     be = re.search(
         r"\b(SL|SLS|STOP|STOPS|STOP\s*LOSS(ES)?|POSITIONS?|ALL|ENTRIES|TRADES?|SET|SETTING|PUT|MOVE|MOVING|MOVED|FULLY|FULL)\b[^|]{0,25}?"
-        r"(" + BE_WORD + r"|\bENTRY\b|\bOPEN(?:ING)?\s*PRICE\b)"
+        r"(" + BE_WORD + r")"
+        # "SL to entry", "move stops to entry" - not "trade another jackpot entry"
+        r"|\b(SL|SLS|STOP|STOPS|STOP\s*LOSS(ES)?|SET|SETTING|PUT|MOVE|MOVING|MOVED)\b[^|]{0,25}?(\bENTRY\b|\bOPEN(?:ING)?\s*PRICE\b)"
+        r"|\bMAKE\s+SURE\s+(TO\s+)?BE\s+(YOUR|ALL|THE|MY|OUR)\s+(ENTR\w*|POSITIONS?|TRADES?|SLS?|STOPS?)\b"
         r"|" + BE_WORD + r"\s*(IS\s*|FULLY\s*|NOW\s*)?(SET|ON|ACTIVE|DONE)\b"
         r"|\b(SET|SETTING)\s+" + BE_WORD +
         r"|" + BE_WORD + r"\s+ON\s+ALL\b|\bRISK[\s-]*FREE\b|\bZERO+\s*RISK\w*|\bREDUCE\s*(THE\s*)?RISK\b[^|]{0,15}\bZERO\b"
@@ -367,11 +410,7 @@ _PROMO = re.compile(
 def parse_message(text: str) -> ParsedSignal:
     if not text or not text.strip():
         return ParsedSignal()
-    up = text.upper().replace("—", "-").replace("–", "-").replace("’", "'").replace("‘", "'")
-    # "4495Stop Loss 4483TP1 4497TP2" (line breaks lost when copied): split number|word
-    up = re.sub(r"(\d)([A-Z])", r"\1 \2", up).replace("_", " ")
-    up = " ".join(up.split())
-    up = re.sub(r"(?<=\d)\s+(?=\d{3}\b)", "", up) if re.search(r"\d \d{3}\b", up) else up
+    up = _norm(text)
     symbol = find_symbol(up)
     side, otype = _side_and_type(up)
     sl = _sl(up)
@@ -401,7 +440,8 @@ def parse_message(text: str) -> ParsedSignal:
             p.confidence = max(p.confidence, 0.8)   # symbol and targets come from the trade it adds to
         _sanity(p)
         return p
-    m = _management(up)
+    clean = _strip_promo(text)
+    m = _management(_norm(clean)) if clean.strip() else None
     if m:
         m.symbol = symbol
         m.side = side
