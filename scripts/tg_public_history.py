@@ -19,7 +19,7 @@ import json
 import re
 import sys
 import time
-import urllib.request
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -30,10 +30,11 @@ UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chr
 
 
 def page(user: str, before: int | None) -> str:
+    """curl over IPv4: Python's resolver tried the server's dead IPv6 route first and waited 30 s a page."""
     url = f"https://t.me/s/{user}" + (f"?before={before}" if before else "")
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.read().decode("utf-8", "replace")
+    out = subprocess.run(["curl", "-4", "-s", "-m", "30", "-A", UA, "-H", "Accept-Language: en", url],
+                         capture_output=True, timeout=40)
+    return out.stdout.decode("utf-8", "replace")
 
 
 def text_of(fragment: str) -> str:
@@ -72,8 +73,6 @@ def main() -> int:
     ap.add_argument("--days", type=int, default=120)
     ap.add_argument("--max-pages", type=int, default=400)
     a = ap.parse_args()
-    from backend.copytrade import backtest as bt
-
     since = datetime.now(UTC) - timedelta(days=a.days)
     msgs: dict[int, dict] = {}
     before = None
@@ -89,7 +88,8 @@ def main() -> int:
         before = oldest["id"]
         time.sleep(0.6)
     keep = sorted((m for m in msgs.values() if datetime.fromisoformat(m["date"]) >= since), key=lambda m: m["id"])
-    p = bt._cache_path(a.chat)
+    import os
+    p = Path(os.getenv("COPYTRADE_BT_CACHE", "data/copytrade_bt_cache")) / f"{int(a.chat)}.json"   # backtest._cache_path
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps({"messages": keep, "fetched_at": 0, "since": since.timestamp(), "source": "t.me/s"}))
     first = keep[0]["date"][:10] if keep else "-"
