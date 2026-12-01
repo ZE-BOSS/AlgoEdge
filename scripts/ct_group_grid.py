@@ -66,6 +66,8 @@ async def main() -> int:
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--balance", type=float, default=0.0)
     ap.add_argument("--json", default="")
+    ap.add_argument("--match", default="", help="only channels whose title contains this")
+    ap.add_argument("--ignore", default="", help="follow-up kinds NOT followed, e.g. BREAKEVEN or BREAKEVEN,CLOSE")
     a = ap.parse_args()
 
     import backend  # noqa: F401  (installs the MT5 bridge on Linux)
@@ -96,10 +98,14 @@ async def main() -> int:
 
     out_rules = {}
     summary = []
+    if a.match:
+        chans = [c for c in chans if a.match.lower() in (c.title or "").lower()]
     for ch in chans:
         st_ = next((u for u in users if u.user_id == ch.user_id), None)
         rules = merge_rules(st_.rules if st_ else None, ch.rules)
         base = bt.settings_from_rules(rules)
+        for k in filter(None, a.ignore.upper().split(",")):
+            base["follow"][k.strip()] = False
         msgs = {}
         if a.source in ("db", "both"):
             async with async_session() as s2:
