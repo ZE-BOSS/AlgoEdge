@@ -1017,3 +1017,22 @@ def test_the_portfolio_route_stamps_the_bar_that_produced_the_signal():
     src = Path("backend/api/routes/backtest.py").read_text()
     port = src[src.index("async def run_portfolio_backtest_endpoint"):]
     assert "sig_time = int(_rep_t[i - 1])" in port
+
+
+def test_a_slots_own_target_beats_the_accounts_in_a_single_run():
+    """1 Dec 2026: the slot editor's TP1 0.1364R / TP count 1 lost to the per-row
+    maps the route builds from the account's Settings (TP1 3R), so NQ Precision
+    ran with a 3R target and showed 52% win instead of ~92%."""
+    from backend.api.routes.backtest import BacktestRequest, build_merged_risk_config
+    from backend.risk.multi_tp import MultiTPManager
+
+    cfg = build_merged_risk_config(BacktestRequest(
+        strategy_id="RQ_NQPrecision_v1", symbol="XAUUSD", tp1_rr=3.0, tp_count=3, min_rr=1.0,
+        slot_risk={"tp1_rr": 0.1364, "tp_count": 1, "min_rr": 0.1364}))
+    m = MultiTPManager(cfg)
+    assert m.resolve_tp1_rr("XAUUSD", "RQ_NQPrecision_v1") == pytest.approx(0.1364)
+    assert m.resolve_tp_count("XAUUSD", "RQ_NQPrecision_v1") == 1
+    # without a slot value, the account's request value still applies
+    cfg2 = build_merged_risk_config(BacktestRequest(strategy_id="ORB_v1", symbol="EURUSD", tp1_rr=2.5,
+                                                    slot_risk={"risk_per_trade_pct": 1.0}))
+    assert MultiTPManager(cfg2).resolve_tp1_rr("EURUSD", "ORB_v1") == pytest.approx(2.5)

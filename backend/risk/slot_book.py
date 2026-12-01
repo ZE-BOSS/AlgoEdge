@@ -112,6 +112,19 @@ def resolve_slot_risk_config(
                 cfg[key] = value
 
     cfg.update(over)
+    # A slot's own target / TP count must beat the per-row maps in `base`. Those maps
+    # (tp1_rr_overrides_by_slot, ..._by_strategy, tp_count_overrides_by_slot) are what
+    # MultiTPManager reads FIRST, and the single-symbol route fills them from the flat
+    # request (the account's Settings value): on 1 Dec 2026 a slot set to TP1 0.1364R
+    # for NQ Precision ran at the account's 3R, so the page showed 52% win instead of 92%.
+    suffix = f"|{strategy_id}"
+    if "tp1_rr" in over:
+        for mk in ("tp1_rr_overrides_by_slot", "tp1_rr_overrides_by_strategy"):
+            if isinstance(cfg.get(mk), dict):
+                cfg[mk] = {k: v for k, v in cfg[mk].items() if not (k.endswith(suffix) or k == strategy_id)}
+    if "tp_count" in over and isinstance(cfg.get("tp_count_overrides_by_slot"), dict):
+        cfg["tp_count_overrides_by_slot"] = {k: v for k, v in cfg["tp_count_overrides_by_slot"].items()
+                                             if not k.endswith(suffix)}
     cfg["strategy_id"] = strategy_id
     cfg["min_rr_by_strategy"] = measured_min_rr_by_strategy([strategy_id])
     if state_file:
