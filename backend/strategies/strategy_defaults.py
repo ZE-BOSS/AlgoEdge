@@ -78,6 +78,8 @@ NO_MEASURED_TARGET: frozenset[str] = frozenset({
     "RQ_SigmaBreakout_v1", "RQ_DailyVWAP_v1",
     # quant lab: exits at the next cash close without a signal
     "QL_IBS_v1", "QL_DipBuy_v1",
+    # drift follow: exits when the drift z-score flips or on a time stop
+    "QL_DriftSwitch_v1",
     # TradingView mirror: exits at the opposite zone / after 100 candles
     "ZeroLossBoomCrash_v32", })
 
@@ -258,6 +260,13 @@ STRATEGY_DEFAULTS: dict[str, dict[str, Any]] = {
         "evidence": "Union of IBS<0.2 / Connors cumulative RSI2<35 / 3 lower closes above SMA200, exit first close "
                     "above SMA5 (max 10 sessions). QQQ 1999-2026 +250% PF 1.90 73% win DD 18%; SPY 1993-2026 "
                     "+209% PF 1.92 DD 14%; Deriv 2024-26 NAS PF 1.99, SPX PF 2.10 after financing.",
+    },
+    "QL_DriftSwitch_v1": {
+        "tp_count": 1, "tp1_rr": 40.0,
+        "be_mode": "NONE", "trail_method_tp1": "NONE", "trail_mode": "NONE",
+        "evidence": "Drift z-score follow on Deriv Drift Switch indices (mql5 blog 779132: the one synthetic edge "
+                    "surviving 1,578 variants). Deriv M1 ~69 days, last 30% out of sample, spread paid: DS10 PF 2.71 "
+                    "60% win +0.32R; DS20 PF 2.75 54% +0.26R; DS30 PF 2.55 62% +0.28R (500-630 trades each).",
     },
     "RQ_SigmaBreakout_v1": {
         "tp_count": 1, "tp1_rr": 40.0,
@@ -459,6 +468,9 @@ SLOT_TP1_RR: dict[str, float] = {
 #
 # Format: "SYMBOL|Strategy_id": {param: value}
 SYNTH_SLOT_PARAMS: dict[str, dict[str, Any]] = {
+    # scripts/drift_switch_study.py (1 Dec 2026): z 1.5 fitted best on Drift Switch 20 and 30, 2.0 on 10
+    "DRIFT SWITCH INDEX 20|QL_DriftSwitch_v1": {"z_entry": 1.5},
+    "DRIFT SWITCH INDEX 30|QL_DriftSwitch_v1": {"z_entry": 1.5},
     "GBPJPY|ORB_v1": {"session": "london", "range_minutes": 60, "breakout_timeframe": "M5",
                       "require_trend": True, "min_stop_atr": 0.5},
     "BTCUSD|ORB_v1": {"session": "ny", "range_minutes": 60, "breakout_timeframe": "M5",

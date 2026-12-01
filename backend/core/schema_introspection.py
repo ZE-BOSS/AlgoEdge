@@ -147,7 +147,7 @@ def build_full_schema() -> list[dict]:
     from backend.strategies.strategy_zero_loss.params import ZeroLossBoomCrashParams
     from backend.strategies.strategy_roboquant.params import (
         RQNQPrecisionParams, RQNYORBParams, RQCrazyORBParams, RQTMeanReversionParams, RQCharlesMongerParams,
-        RQFlashTriggerORBParams, RQScarfaceORBParams, RQIVBParams, RQGigaORBParams, RQSigmaBreakoutParams, QLIBSParams, QLDipBuyParams, RQDailyAnchoredVWAPParams, RQFridayRevisitParams, RQM30ORBParams, RQSRSweepParams,
+        RQFlashTriggerORBParams, RQScarfaceORBParams, RQIVBParams, RQGigaORBParams, RQSigmaBreakoutParams, QLIBSParams, QLDipBuyParams, QLDriftSwitchParams, RQDailyAnchoredVWAPParams, RQFridayRevisitParams, RQM30ORBParams, RQSRSweepParams,
     )
     from backend.strategies.strategy_trend.params import TrendBreakoutParams
     from backend.strategies.strategy_fib.params import FibTrendParams
@@ -174,6 +174,7 @@ def build_full_schema() -> list[dict]:
         (RQSigmaBreakoutParams, "rq_sigma_breakout"),
         (QLIBSParams, "ql_ibs"),
         (QLDipBuyParams, "ql_dipbuy"),
+        (QLDriftSwitchParams, "ql_drift_switch"),
         (RQDailyAnchoredVWAPParams, "rq_daily_vwap"),
         (RQFridayRevisitParams, "rq_friday_revisit"),
         (RQM30ORBParams, "rq_m30_orb"),

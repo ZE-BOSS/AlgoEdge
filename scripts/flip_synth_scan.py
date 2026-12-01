@@ -62,6 +62,10 @@ async def main() -> int:
     ap.add_argument("--strategies", default=DEF_STRATS)
     ap.add_argument("--symbols", default=DEF_SYMS)
     ap.add_argument("--flip-risk", type=float, default=20.0)
+    ap.add_argument("--tp1-rr", type=float, default=0.0,
+                    help="0 = 40 for a strategy that exits on its own rule (NO_MEASURED_TARGET), else 3")
+    ap.add_argument("--params", default="{}", help="strategy_params JSON")
+    ap.add_argument("--risk", type=float, default=5.0)
     a = ap.parse_args()
     import backend  # noqa: F401  (installs the MT5 bridge on Linux)
     import MetaTrader5 as mt5
@@ -74,10 +78,12 @@ async def main() -> int:
     for strat in [x.strip() for x in a.strategies.split(",") if x.strip()]:
         for sym in [x.strip() for x in a.symbols.split(",") if x.strip()]:
             dump = Path(tempfile.gettempdir()) / f"fss_{abs(hash((strat, sym)))}.json"
-            ns = argparse.Namespace(strategy=strat, symbol=sym, start=a.start, end=a.end, balance=10000.0, risk=5.0,
-                                    tp1_rr=3.0, min_rr=3.0, daily_dd=50.0, weekly_dd=90.0, max_positions=5,
+            from backend.strategies.strategy_defaults import NO_MEASURED_TARGET
+            tp = a.tp1_rr or (40.0 if strat in NO_MEASURED_TARGET else 3.0)
+            ns = argparse.Namespace(strategy=strat, symbol=sym, start=a.start, end=a.end, balance=10000.0, risk=a.risk,
+                                    tp1_rr=tp, min_rr=min(tp, 3.0), daily_dd=50.0, weekly_dd=90.0, max_positions=5,
                                     max_per_symbol=1, max_daily_trades=50, sizing_basis="BALANCE", pyramiding=False,
-                                    fill_model="CONSERVATIVE", strategy_params="{}", dump=str(dump), spread_pips=None,
+                                    fill_model="CONSERVATIVE", strategy_params=a.params, dump=str(dump), spread_pips=None,
                                     commission=None, slippage=None, max_margin_pct=None, terminal=None)
             try:
                 out = await RA.run(ns)

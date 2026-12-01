@@ -355,3 +355,28 @@ class QLDipBuyParams:
     against `disaster_stop_pct`."""
     disaster_stop_pct: float = 10.0
     """Crash guard only; the published rules have no stop."""
+
+
+@dataclass
+class QLDriftSwitchParams:
+    """Drift following on Deriv's Drift Switch indices (quant lab, 1 Dec 2026).
+
+    Drift Switch indices switch between an up-drift, a down-drift and no drift;
+    unlike the volatility indices the drift is real, and it was the one synthetic
+    edge that survived a 1,578-variant test with holdout (mql5 blog 779132, Nov
+    2026). Rule: z = sum of the last `lookback_bars` one-minute log returns /
+    (sigma_1m x sqrt(lookback_bars)), sigma_1m the RMS 1-minute log return over
+    `sigma_bars`. Enter in the direction of z when |z| > `z_entry`; leave when z
+    crosses back through zero or after `time_stop_bars`; stop `stop_mult` x
+    sigma_1m x sqrt(lookback_bars) away. scripts/drift_switch_study.py, Deriv
+    demo M1, ~69 days, parameters fitted on the first 70%, judged on the last 30%
+    (spread paid): DS10 L15 k2.0 525 trades 60% win PF 2.71 +0.32R; DS20 L15 k1.5
+    634 trades 54% PF 2.75 +0.26R; DS30 L15 k1.5 595 trades 62% PF 2.55 +0.28R;
+    longest losing run 5-8."""
+    timeframe: str = "M1"
+    lookback_bars: int = 15
+    z_entry: float = 2.0
+    """1.5 measured best on Drift Switch 20 and 30, 2.0 on 10 (fewer, better trades on 30)."""
+    sigma_bars: int = 1440
+    stop_mult: float = 2.0
+    time_stop_bars: int = 240

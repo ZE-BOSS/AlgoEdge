@@ -6,6 +6,7 @@ on the same stateless window framework as the roboquant ports.
 
     QL_IBS_v1     IBS mean reversion at the US cash close            M30 (US index CFDs)
     QL_DipBuy_v1  IBS / cumulative RSI(2) / 3-down union, SMA5 exit  M30 (US index CFDs)
+    QL_DriftSwitch_v1  drift z-score follow, exit on the flip       M1  (Deriv Drift Switch indices)
 
 Everything is recomputed from the window on every call (the US cash-session
 daily bars are rebuilt from M30 bars), so the live feed and a backtest that
@@ -21,7 +22,7 @@ from backend.strategies.core.trail import to_epoch
 from backend.strategies.registry import register_strategy
 from backend.strategies.strategy_roboquant import common as c
 from backend.strategies.strategy_roboquant.engine import _RQBase
-from backend.strategies.strategy_roboquant.params import QLDipBuyParams, QLIBSParams
+from backend.strategies.strategy_roboquant.params import QLDipBuyParams, QLDriftSwitchParams, QLIBSParams
 
 CASH_OPEN, LAST_BAR = 930, 1530          # M30 bar OPEN times: 09:30 ... 15:30 (closes 16:00)
 
@@ -292,3 +293,58 @@ class QLDipBuy(_RQBase):
         if ts is None:
             return None
         return int(c.et_parts(np.array([ts]))[0][0])
+
+
+def drift_z(closes: np.ndarray, lookback: int, sigma_bars: int) -> tuple[float | None, float | None]:
+    """(z, sigma_1m) at the last close: the last `lookback` one-minute log returns
+    summed, over sigma_1m x sqrt(lookback); sigma_1m the RMS log return of the last
+    `sigma_bars` bars (the current one included). None until enough bars exist."""
+    c = np.asarray(closes, dtype=float)
+    if len(c) < max(lookback, sigma_bars) + 1 or np.any(c <= 0):
+        return None, None
+    lr = np.diff(np.log(c))
+    sig = float(np.sqrt(np.mean(lr[-sigma_bars:] ** 2)))
+    if sig <= 0:
+        return None, None
+    return float(lr[-lookback:].sum() / (sig * np.sqrt(lookback))), sig
+
+
+@register_strategy("QL_DriftSwitch_v1")
+class QLDriftSwitch(_RQBase):
+    """See QLDriftSwitchParams. One position per symbol (the risk engine's
+    per-symbol cap); a new entry can come on the bar after an exit."""
+    strategy_id = "QL_DriftSwitch_v1"
+    PARAMS_ATTR = "ql_drift_switch"
+    PARAMS_CLS = QLDriftSwitchParams
+    WINDOW = 1700
+    POSITION_BAR_WINDOW = 1700
+
+    async def on_bar(self, symbol, timeframe, candles):
+        p = self.params
+        if not self._start(symbol, timeframe, candles, p.sigma_bars + p.lookback_bars + 2):
+            return None
+        z, sig = drift_z(candles["close"].to_numpy(dtype=float), p.lookback_bars, p.sigma_bars)
+        if not self.gate("drift_z", z is not None and abs(z) > p.z_entry,
+                         f"|z| {abs(z or 0):.2f} not above {p.z_entry}"):
+            return None
+        entry = float(candles["close"].iloc[-1])
+        risk = p.stop_mult * sig * float(np.sqrt(p.lookback_bars)) * entry
+        d = 1.0 if z > 0 else -1.0
+        return self._signal(symbol, timeframe, candles, "BUY" if d > 0 else "SELL", entry, entry - d * risk,
+                            entry + d * 40.0 * risk, z=round(z, 3), sigma_1m=sig)
+
+    def on_position_bar(self, symbol, timeframe, candles, position):
+        """Leave when the drift flips or fades (z through zero), or after time_stop_bars."""
+        p = self.params
+        if candles is None or len(candles) < p.sigma_bars + p.lookback_bars + 2:
+            return None
+        held = self._bars_held(candles, position)
+        if held is not None and held < 1:
+            return None
+        z, _ = drift_z(candles["close"].to_numpy(dtype=float), p.lookback_bars, p.sigma_bars)
+        d = 1.0 if str(position.get("direction") or position.get("type") or "").upper().startswith("B") else -1.0
+        if z is not None and z * d <= 0:
+            return self._close(position, "QL_DRIFT_FLIP")
+        if held is not None and p.time_stop_bars and held >= p.time_stop_bars:
+            return self._close(position, "QL_DRIFT_TIME_EXIT")
+        return None
