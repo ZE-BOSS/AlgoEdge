@@ -36,9 +36,9 @@ async def main() -> int:
                 CopyTradeSignal.channel_id == c.id).group_by(CopyTradeSignal.kind))).all())
             rng = (await s.execute(select(func.min(CopyTradeSignal.created_at), func.max(CopyTradeSignal.created_at)).where(
                 CopyTradeSignal.channel_id == c.id))).one()
-            print(f"{c.id} '{c.title}' enabled={c.enabled} added {c.created_at:%Y-%m-%d} msgs {sum(kinds.values())} "
+            print(f"{c.id} '{c.title}' @{c.username or '-'} chat {c.chat_id} enabled={c.enabled} added {c.created_at:%Y-%m-%d} msgs {sum(kinds.values())} "
                   f"{dict(kinds)} first {rng[0]:%m-%d} last {rng[1]:%m-%d}" if rng[0] else
-                  f"{c.id} '{c.title}' enabled={c.enabled} added {c.created_at:%Y-%m-%d} no messages stored")
+                  f"{c.id} '{c.title}' @{c.username or '-'} chat {c.chat_id} enabled={c.enabled} added {c.created_at:%Y-%m-%d} no messages stored")
         if a.samples:
             for c in chans:
                 if a.match and a.match.lower() not in (c.title or "").lower():
