@@ -172,6 +172,21 @@ async def main() -> int:
             note = (f"{rid[:8]} {run.created_at:%m-%d} '{(run.title or '')[:22]}' "
                     f"{'same dates' if use is same else 'whole run'}")
         print(f"{k[0][:26]:26s} {k[1][:10]:10s} | {'':5s}{cells[0]} | {'':5s}{cells[1]} | {'':9s}{btc} {note}")
+    # live vs demo, signal by signal: they trade the same strategies, so a demo signal with no live
+    # signal within 15 minutes (or the reverse) is a parity gap
+    if "live" in journals and "demo" in journals:
+        print("\n== signals on one account but not the other (entry within 15 min = same signal)")
+        jl, jd = journals["live"][0], journals["demo"][0]
+        for k in sorted(set(jl) | set(jd)):
+            L, D = jl.get(k, []), jd.get(k, [])
+            for name, mine, other in (("demo only", D, L), ("live only", L, D)):
+                for et, pnl, pct, _ in mine:
+                    if not any(o[0] and et and abs((o[0] - et).total_seconds()) <= 900 for o in other):
+                        print(f"  {name:9s} {k[0][:24]:24s} {k[1][:10]:10s} {et:%m-%d %H:%M} {pct:+6.2f}% (${pnl:+,.0f})")
+            for et, pnl, pct, _ in L:
+                twin = next((o for o in D if o[0] and et and abs((o[0] - et).total_seconds()) <= 900), None)
+                if twin and (pnl > 0) != (twin[1] > 0):
+                    print(f"  DIFFERENT {k[0][:24]:24s} {k[1][:10]:10s} {et:%m-%d %H:%M} live {pct:+6.2f}% vs demo {twin[2]:+6.2f}%")
     return 0
 
 
