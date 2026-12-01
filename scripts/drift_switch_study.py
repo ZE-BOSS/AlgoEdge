@@ -57,6 +57,7 @@ def simulate(c, h, l_, sig, L, k, T, stop_mult, spread, o=None):
             e = c[i] + (cost if d > 0 else 0.0)                   # buy at the ask, sell at the bid
             sl = e - d * risk
             j, px = i + 1, None
+            stopped = False
         else:
             sl = c[i] - d * risk                                   # the strategy's stop, from the signal close
             i += 1                                                 # filled at the next bar's open
@@ -65,13 +66,13 @@ def simulate(c, h, l_, sig, L, k, T, stop_mult, spread, o=None):
             cost = float(sp[i]) if sp is not None else float(spread)
             e = o[i] + (cost if d > 0 else 0.0)
             risk = abs(e - sl)
-            px = None
-            if (l_[i] - sl <= 0) if d > 0 else (h[i] - sl >= 0):   # the fill bar can already stop it out
-                px = sl
+            px, stopped = None, False
+            if (l_[i] - sl <= 0) if d > 0 else (h[i] + cost - sl >= 0):   # the fill bar can already stop it out
+                px, stopped = sl, True
             j = i + 1 if px is None else i
         while px is None and j < n and j <= i + T:
-            if (l_[j] - sl <= 0) if d > 0 else (h[j] - sl >= 0):
-                px = sl
+            if (l_[j] - sl <= 0) if d > 0 else (h[j] + cost - sl >= 0):     # a sell's stop is hit by the ask
+                px, stopped = sl, True
                 break
             zj = (cs[j] - cs[j - L]) / (sig[j] * math.sqrt(L)) if sig[j] > 0 else 0.0
             if zj * d <= 0:
@@ -85,7 +86,10 @@ def simulate(c, h, l_, sig, L, k, T, stop_mult, spread, o=None):
         if px is None:
             j = min(j, n - 1)
             px = c[j]
-        exit_px = px - (cost if d < 0 else 0.0)                   # a sell closes at the ask
+        # A sell is bought back at the ASK: px is a bid price, so the spread is ADDED. Until 1 Dec 2026
+        # this subtracted it - every sell was CREDITED the spread it should have paid, which is what made
+        # Drift Switch look like PF 2.5-3.7. With the spread charged on both sides the edge is gone.
+        exit_px = px if stopped else px + (cost if d < 0 else 0.0)   # a stop is already an ask level for a sell
         out.append(((exit_px - e) * d / risk, i, j))
         i = j + 1
     return out
