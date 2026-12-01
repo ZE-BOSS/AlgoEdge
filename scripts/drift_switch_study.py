@@ -12,7 +12,10 @@ only synthetic edge that survived; it did not publish its parameters, so this st
   entry : |z| > k, in the direction of z, one position per symbol
   exit  : z crosses back through 0 (the drift flipped or faded), or after T bars; hard stop at
           `stop` x sigma_1m x sqrt(L) from the entry (reported in R = that distance)
-  cost  : the symbol's spread (MT5 symbol_info) paid on every round trip
+  cost  : the spread recorded on the ENTRY bar (MT5 rates 'spread'), paid on every round trip.
+          (Before 1 Dec 2026 the study used today's quote for every trade - on Drift Switch 20 that
+          was 0.67 against a 1.74 median bar spread, an under-count of
+          the cost by more than half.)
 
 Parameters are chosen on the first 70% of the bars and judged on the last 30%, per symbol. The flip line
 replays the test-period trades on a $100 pot at 10/20% risk (bank at $1,000, bust under $20).
@@ -34,6 +37,8 @@ SYMS = ("Drift Switch Index 10", "Drift Switch Index 20", "Drift Switch Index 30
 
 
 def simulate(c, h, l_, sig, L, k, T, stop_mult, spread):
+    """spread: one number for every trade, or an array (the spread on each bar)."""
+    sp = np.broadcast_to(np.asarray(spread, dtype=float), c.shape) if np.ndim(spread) else None
     n = len(c)
     lr = np.diff(np.log(c), prepend=np.log(c[0]))
     cs = np.cumsum(lr)
@@ -45,7 +50,8 @@ def simulate(c, h, l_, sig, L, k, T, stop_mult, spread):
             i += 1
             continue
         d = 1 if z > 0 else -1
-        e = c[i] + (spread if d > 0 else 0.0)                     # buy at the ask, sell at the bid
+        cost = float(sp[i]) if sp is not None else float(spread)
+        e = c[i] + (cost if d > 0 else 0.0)                       # buy at the ask, sell at the bid
         risk = stop_mult * sig[i] * math.sqrt(L) * c[i]
         sl = e - d * risk
         j, px = i + 1, None
@@ -61,7 +67,7 @@ def simulate(c, h, l_, sig, L, k, T, stop_mult, spread):
         if px is None:
             j = min(j, n - 1)
             px = c[j]
-        exit_px = px - (spread if d < 0 else 0.0)                 # a sell closes at the ask
+        exit_px = px - (cost if d < 0 else 0.0)                   # a sell closes at the ask
         out.append(((exit_px - e) * d / risk, i, j))
         i = j + 1
     return out
@@ -94,6 +100,7 @@ def flip(rs, risk, start=100.0, target=1000.0, bust=20.0):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bars", type=int, default=345600, help="about this many M1 bars (240 days)")
+    ap.add_argument("--quote-spread", action="store_true", help="old behaviour: today's quote as every trade's cost")
     a = ap.parse_args()
     import backend  # noqa: F401
     import MetaTrader5 as mt5
@@ -124,17 +131,19 @@ def main() -> int:
             print(f"{sym}: not enough M1 bars ({0 if rates is None else len(rates)})")
             continue
         info = mt5.symbol_info(sym)
-        spread = float(info.spread) * float(info.point)
+        quote = float(info.spread) * float(info.point)
+        spread = rates["spread"].astype(float) * float(info.point) if not a.quote_spread else quote
         c, h, l_ = (np.asarray(rates[k], dtype=float) for k in ("close", "high", "low"))
         lr = np.diff(np.log(c), prepend=np.log(c[0]))
         sig = np.sqrt(np.convolve(lr ** 2, np.ones(1440) / 1440, mode="full")[:len(lr)])
         cut = int(len(c) * 0.7)
         days = len(c) / 1440
-        print(f"\n######## {sym}: {len(c):,} M1 bars (~{days:.0f} days), spread {spread:g} "
-              f"({spread / c[-1] * 1e4:.1f} bp of price)")
+        med = float(np.median(spread)) if np.ndim(spread) else spread
+        print(f"\n######## {sym}: {len(c):,} M1 bars (~{days:.0f} days), spread now {quote:g}, cost used "
+              f"{'per bar, median ' if np.ndim(spread) else ''}{med:g} ({med / c[-1] * 1e4:.1f} bp of price)")
         rows = []
-        for L, k, T, sm in itertools.product((15, 30, 60, 120), (1.5, 2.0, 2.5, 3.0), (60, 240, 720), (2.0, 3.0)):
-            tr = simulate(c[:cut], h[:cut], l_[:cut], sig[:cut], L, k, T, sm, spread)
+        for L, k, T, sm in itertools.product((15, 30, 60, 120, 240), (1.5, 2.0, 2.5, 3.0), (60, 240, 720, 1440), (2.0, 3.0)):
+            tr = simulate(c[:cut], h[:cut], l_[:cut], sig[:cut], L, k, T, sm, spread[:cut] if np.ndim(spread) else spread)
             st = stats([r for r, _, _ in tr])
             if st["n"] >= 40:
                 rows.append(((L, k, T, sm), st))
@@ -147,7 +156,8 @@ def main() -> int:
             print(f"    L {p[0]:3d} k {p[1]:.1f} T {p[2]:3d} stop {p[3]:.0f} | n {st['n']:4d} WR {st['wr']:4.0%} "
                   f"PF {st['pf']:5.2f} E {st['e']:+.3f}R Lstk {st['ls']}")
         for p, st0 in rows[:3]:
-            te = simulate(c[cut - 1500:], h[cut - 1500:], l_[cut - 1500:], sig[cut - 1500:], *p, spread)
+            te = simulate(c[cut - 1500:], h[cut - 1500:], l_[cut - 1500:], sig[cut - 1500:], *p,
+                          spread[cut - 1500:] if np.ndim(spread) else spread)
             te = [r for r, i, _ in te if i >= 1500]
             st = stats(te)
             f10, f20 = flip(te, 10), flip(te, 20)
