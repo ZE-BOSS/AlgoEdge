@@ -38,6 +38,7 @@ async def main() -> None:
     ap.add_argument("--match", default="")
     ap.add_argument("--all", action="store_true", help="list every non-OPEN message, not just the suspicious ones")
     ap.add_argument("--width", type=int, default=150)
+    ap.add_argument("--opens", action="store_true", help="instead: OPENs that were not copied, grouped by reason")
     a = ap.parse_args()
 
     from sqlalchemy import select
@@ -51,6 +52,24 @@ async def main() -> None:
         rows = list((await s.execute(select(CopyTradeSignal).where(CopyTradeSignal.created_at >= since)
                                      .order_by(CopyTradeSignal.channel_id, CopyTradeSignal.id))).scalars().all())
     by_msg = {(r.chat_id, r.msg_id): r for r in rows}
+
+    if a.opens:
+        why = Counter()
+        for r in rows:
+            ch = chans.get(r.channel_id)
+            name = ((ch.title if ch else "") or str(r.channel_id))[:18]
+            if r.kind == "OPEN" and r.status in ("IGNORED", "SKIPPED", "ERROR") and (not a.match or a.match.lower() in name.lower()):
+                why[f"{name} {r.status}: {re.sub(r'[0-9.]+', '#', one_line(r.detail, 70))}"] += 1
+        for k, v in why.most_common(40):
+            print(f"{v:4d} {k}")
+        # replies to a message the parser did not take as a signal: was that message a missed signal?
+        print("== follow-ups whose parent was not parsed as an OPEN:")
+        for r in rows:
+            if r.kind in ("BREAKEVEN", "MOVE_SL", "MOVE_TP", "CLOSE", "CANCEL") and r.reply_to:
+                par = by_msg.get((r.chat_id, r.reply_to))
+                if par is not None and par.kind != "OPEN":
+                    print(f"  {one_line(r.text, 40)!r} -> parent {par.kind}: {one_line(par.text, a.width)}")
+        return
 
     per = defaultdict(Counter)
     shown = 0
