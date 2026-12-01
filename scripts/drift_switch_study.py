@@ -1,0 +1,145 @@
+"""
+scripts/drift_switch_study.py - trend-following Deriv's Drift Switch indices (a flip candidate).
+
+    cd /opt/algoedge/demo/app && PYTHONPATH=. ../venv/bin/python scripts/drift_switch_study.py [--bars 300000]
+
+Drift Switch indices switch between an up-drift, a down-drift and no drift; the drift is real (unlike the
+volatility indices, which are driftless), so a rule that detects it should earn while it lasts. Published
+research (mql5 blog 779132, Nov 2026: 1,578 variants, Holm-corrected, holdout) found exactly this to be the
+only synthetic edge that survived; it did not publish its parameters, so this study searches them:
+
+  z     = sum of the last L one-minute log returns / (sigma_1m * sqrt(L)), sigma from the last 1,440 bars
+  entry : |z| > k, in the direction of z, one position per symbol
+  exit  : z crosses back through 0 (the drift flipped or faded), or after T bars; hard stop at
+          `stop` x sigma_1m x sqrt(L) from the entry (reported in R = that distance)
+  cost  : the symbol's spread (MT5 symbol_info) paid on every round trip
+
+Parameters are chosen on the first 70% of the bars and judged on the last 30%, per symbol. The flip line
+replays the test-period trades on a $100 pot at 10/20% risk (bank at $1,000, bust under $20).
+"""
+from __future__ import annotations
+
+import argparse
+import itertools
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+SYMS = ("Drift Switch Index 10", "Drift Switch Index 20", "Drift Switch Index 30")
+
+
+def simulate(c, h, l_, sig, L, k, T, stop_mult, spread):
+    n = len(c)
+    lr = np.diff(np.log(c), prepend=np.log(c[0]))
+    cs = np.cumsum(lr)
+    out = []
+    i = max(L, 1440) + 1
+    while i < n - 1:
+        z = (cs[i] - cs[i - L]) / (sig[i] * math.sqrt(L)) if sig[i] > 0 else 0.0
+        if abs(z) <= k:
+            i += 1
+            continue
+        d = 1 if z > 0 else -1
+        e = c[i] + (spread if d > 0 else 0.0)                     # buy at the ask, sell at the bid
+        risk = stop_mult * sig[i] * math.sqrt(L) * c[i]
+        sl = e - d * risk
+        j, px = i + 1, None
+        while j < n and j <= i + T:
+            if (l_[j] - sl <= 0) if d > 0 else (h[j] - sl >= 0):
+                px = sl
+                break
+            zj = (cs[j] - cs[j - L]) / (sig[j] * math.sqrt(L)) if sig[j] > 0 else 0.0
+            if zj * d <= 0:
+                px = c[j]
+                break
+            j += 1
+        if px is None:
+            j = min(j, n - 1)
+            px = c[j]
+        exit_px = px - (spread if d < 0 else 0.0)                 # a sell closes at the ask
+        out.append(((exit_px - e) * d / risk, i, j))
+        i = j + 1
+    return out
+
+
+def stats(rs):
+    if not rs:
+        return {"n": 0, "wr": 0, "pf": 0, "e": 0, "ls": 0, "sum": 0}
+    w = [r for r in rs if r > 0]
+    lo = [r for r in rs if r < 0]
+    ls = cur = 0
+    for r in rs:
+        cur = cur + 1 if r < 0 else 0
+        ls = max(ls, cur)
+    return {"n": len(rs), "wr": len(w) / len(rs), "pf": sum(w) / -sum(lo) if lo else 99.0,
+            "e": sum(rs) / len(rs), "ls": ls, "sum": sum(rs)}
+
+
+def flip(rs, risk, start=100.0, target=1000.0, bust=20.0):
+    pot, banked, busted = start, 0, 0
+    for r in rs:
+        pot *= 1 + risk / 100.0 * max(r, -1.5)
+        if pot >= target:
+            banked, pot = banked + 1, start
+        elif pot < bust:
+            busted, pot = busted + 1, start
+    return banked, busted, pot
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bars", type=int, default=300000)
+    a = ap.parse_args()
+    import backend  # noqa: F401
+    import MetaTrader5 as mt5
+    mt5.initialize()
+    names = [s.name for s in (mt5.symbols_get() or [])]
+    syms = [s for s in SYMS if s in names] or [s for s in names if "drift" in s.lower()]
+    print(f"== Drift Switch study: {syms}")
+    for sym in syms:
+        mt5.symbol_select(sym, True)
+        rates = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M1, 0, a.bars)
+        if rates is None or len(rates) < 20000:
+            print(f"{sym}: not enough M1 bars ({0 if rates is None else len(rates)})")
+            continue
+        info = mt5.symbol_info(sym)
+        spread = float(info.spread) * float(info.point)
+        c, h, l_ = (np.asarray(rates[k], dtype=float) for k in ("close", "high", "low"))
+        lr = np.diff(np.log(c), prepend=np.log(c[0]))
+        sig = np.sqrt(np.convolve(lr ** 2, np.ones(1440) / 1440, mode="full")[:len(lr)])
+        cut = int(len(c) * 0.7)
+        days = len(c) / 1440
+        print(f"\n######## {sym}: {len(c):,} M1 bars (~{days:.0f} days), spread {spread:g} "
+              f"({spread / c[-1] * 1e4:.1f} bp of price)")
+        rows = []
+        for L, k, T, sm in itertools.product((15, 30, 60, 120), (1.5, 2.0, 2.5, 3.0), (60, 240, 720), (2.0, 3.0)):
+            tr = simulate(c[:cut], h[:cut], l_[:cut], sig[:cut], L, k, T, sm, spread)
+            st = stats([r for r, _, _ in tr])
+            if st["n"] >= 40:
+                rows.append(((L, k, T, sm), st))
+        if not rows:
+            print("  no setting traded enough in the first 70%")
+            continue
+        rows.sort(key=lambda x: -(x[1]["e"] * math.sqrt(x[1]["n"])))      # t-stat-like: mean x sqrt(n)
+        print("  best 5 on the first 70% (L bars, k, time stop bars, stop x):")
+        for p, st in rows[:5]:
+            print(f"    L {p[0]:3d} k {p[1]:.1f} T {p[2]:3d} stop {p[3]:.0f} | n {st['n']:4d} WR {st['wr']:4.0%} "
+                  f"PF {st['pf']:5.2f} E {st['e']:+.3f}R Lstk {st['ls']}")
+        for p, st0 in rows[:3]:
+            te = simulate(c[cut - 1500:], h[cut - 1500:], l_[cut - 1500:], sig[cut - 1500:], *p, spread)
+            te = [r for r, i, _ in te if i >= 1500]
+            st = stats(te)
+            f10, f20 = flip(te, 10), flip(te, 20)
+            print(f"  TEST last 30% L {p[0]} k {p[1]} T {p[2]} stop {p[3]:.0f}: n {st['n']} WR {st['wr']:.0%} PF {st['pf']:.2f} "
+                  f"E {st['e']:+.3f}R sum {st['sum']:+.1f}R Lstk {st['ls']} | flip 10%: bank {f10[0]} bust {f10[1]} "
+                  f"pot {f10[2]:.0f} | 20%: bank {f20[0]} bust {f20[1]} pot {f20[2]:.0f}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
