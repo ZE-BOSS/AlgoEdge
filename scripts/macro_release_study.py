@@ -31,22 +31,19 @@ sys.path.insert(0, str(ROOT))
 
 
 def load(mt5, sym, start, end):
-    parts = []
-    t = start
-    while t < end:
-        r = mt5.copy_rates_range(sym, mt5.TIMEFRAME_M1, t, min(t + timedelta(days=15), end))
-        if r is not None and len(r):
-            parts.append(r)
-        t += timedelta(days=15)
-    if not parts:
+    """The app's own backtest data path: Databento futures minutes (basis-adjusted to the broker's price,
+    the broker's recorded spread mapped on) where the symbol is mapped, else MT5; times in true UTC."""
+    import asyncio
+    from backend.mt5.data_fetcher import DataFetcher
+    df = asyncio.run(DataFetcher.get_data_range(sym, "M1", start, end))
+    if df is None or not len(df):
         return None
-    r = np.concatenate(parts)
-    _, idx = np.unique(r["time"], return_index=True)
-    r = r[idx]
     info = mt5.symbol_info(sym)
-    return {"t": r["time"].astype(np.int64), "o": r["open"].astype(float), "h": r["high"].astype(float),
-            "l": r["low"].astype(float), "c": r["close"].astype(float),
-            "sp": r["spread"].astype(float) * float(info.point)}
+    pt = float(info.point) if info else 0.0
+    sp = df["spread"].astype(float).to_numpy() * pt if "spread" in df.columns else np.zeros(len(df))
+    return {"t": df["time"].astype(np.int64).to_numpy(), "o": df["open"].astype(float).to_numpy(),
+            "h": df["high"].astype(float).to_numpy(), "l": df["low"].astype(float).to_numpy(),
+            "c": df["close"].astype(float).to_numpy(), "sp": sp}
 
 
 def one(D, i0, w, k, r, s, tp, m, H):
@@ -118,7 +115,7 @@ def fmt(x):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--symbols", default="XAUUSD,US Tech 100,Wall Street 30,US SP 500,EURUSD")
+    ap.add_argument("--symbols", default="XAUUSD,US Tech 100,Wall Street 30")
     ap.add_argument("--start", default="2026-01-01")
     ap.add_argument("--end", default="2026-12-01")
     ap.add_argument("--train", type=float, default=0.6)
