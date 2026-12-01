@@ -18,7 +18,8 @@ FUT = ["GC.v.0", "NQ.v.0", "YM.v.0"]
 
 
 def main() -> int:
-    import backend.config  # noqa: F401  (loads the instance's .env: DATABENTO_API_KEY)
+    from dotenv import load_dotenv
+    load_dotenv(Path.cwd() / ".env")   # r.sh runs in the instance's app dir; this checkout has no .env
     from backend.marketdata import history
     from backend.strategies.macro.calendar import events
     c = history.client()
