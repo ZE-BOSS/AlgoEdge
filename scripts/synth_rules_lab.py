@@ -98,6 +98,9 @@ def stoch(h, l_, c, n=14, k=3):
     return raw.rolling(k).mean().fillna(50).to_numpy()
 
 
+WORST_STOP = False
+
+
 def simulate(d, entries, exit_fn=None):
     """entries: list of (i, dir, stop_dist, target_dist or None, max_bars). Enter at bar i close + spread for
     buys; one position at a time. exit_fn(j, dir) -> True closes at bar j's close."""
@@ -117,7 +120,10 @@ def simulate(d, entries, exit_fn=None):
             hit_s = (l_[j] <= stop) if di > 0 else (h[j] + cost >= stop)
             hit_t = tgt is not None and ((h[j] >= tgt) if di > 0 else (l_[j] + cost <= tgt))
             if hit_s:
-                px = min(stop, o[j]) if di > 0 else max(stop, o[j] + cost)     # a gap fills worse
+                if WORST_STOP:          # a spike jumps through the stop: filled at the bar's extreme
+                    px = l_[j] if di > 0 else h[j] + cost
+                else:
+                    px = min(stop, o[j]) if di > 0 else max(stop, o[j] + cost)     # a gap fills worse
                 break
             if hit_t:
                 px = tgt
@@ -243,7 +249,11 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=120)
     ap.add_argument("--symbols", default="")
+    ap.add_argument("--rules", default="", help="only these rules")
+    ap.add_argument("--worst-stop", action="store_true", help="a stop fills at the bar's extreme (spike through)")
     a = ap.parse_args()
+    global WORST_STOP
+    WORST_STOP = a.worst_stop
     import backend  # noqa: F401
     import MetaTrader5 as mt5
     mt5.initialize()
@@ -257,7 +267,7 @@ def main() -> int:
         if df is None or len(df) < 20000:
             print(f"{'-':15s} {s[:26]:26s} no data", flush=True)
             continue
-        for name in rules_for(s):
+        for name in [r for r in rules_for(s) if not a.rules or r in a.rules.split(",")]:
             try:
                 tr, _ = run_rule(name, df, s)
             except Exception as e:  # noqa: BLE001
