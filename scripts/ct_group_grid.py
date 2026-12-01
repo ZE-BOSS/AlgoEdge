@@ -240,7 +240,7 @@ async def main() -> int:
             by_legs[name.split()[2]].append(m["net_r"])
         print("  best netR per legs: " + ", ".join(f"{k} {max(v):+.1f}R" for k, v in by_legs.items()))
         tm = top[2]
-        print(f"  most return : {top[0]:38s} ret {tm['ret']:+7.1f}% DD {tm['dd']:5.1f}% WR {tm['wr']:4.0%} netR {tm['net_r']:+6.1f} W/L {tm['ws']}/{tm['ls']}")
+        print(f"  best ret/DD : {top[0]:38s} ret {tm['ret']:+7.1f}% DD {tm['dd']:5.1f}% WR {tm['wr']:4.0%} netR {tm['net_r']:+6.1f} W/L {tm['ws']}/{tm['ls']}")
         print(f"  balanced    : {best[0]:38s} ret {bm['ret']:+7.1f}% DD {bm['dd']:5.1f}% WR {bm['wr']:4.0%} netR {bm['net_r']:+6.1f} W/L {bm['ws']}/{bm['ls']}")
         print(f"  => {verdict}{' (' + '; '.join(reasons) + ')' if reasons else ''}: {best[0]}, risk {risk_ok:.0f}%")
         rec = {"be_after_tp": best[1]["be_after_tp"], "trail_ladder": best[1]["trail_ladder"],
