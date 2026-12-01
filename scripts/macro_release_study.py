@@ -95,6 +95,60 @@ def one(D, i0, w, k, r, s, tp, m, H):
     return (px - E) * d / risk
 
 
+def sim(D, i0, mode, w, k, a, s, t, m, H):
+    """Generic release trade -> net R or None.
+    mode 'cont': trade WITH the first move (a = pullback to enter at, 0 = market).
+    mode 'fade': trade AGAINST it (a = further extension to sell/buy at, 0 = market).
+    Stop s x impulse and target t x impulse, both measured from the fill."""
+    o, h, l_, c, sp = D["o"], D["h"], D["l"], D["c"], D["sp"]
+    n = len(c)
+    if i0 < 60 or i0 + w + m + 2 >= n:
+        return None
+    pre = float(np.mean(h[i0 - 60:i0] - l_[i0 - 60:i0]))
+    O = o[i0]
+    last = i0 + w - 1
+    di = 1.0 if c[last] > O else -1.0
+    X = h[i0:last + 1].max() if di > 0 else l_[i0:last + 1].min()
+    size = abs(X - O)
+    if pre <= 0 or size < k * pre:
+        return None
+    d = di if mode == "cont" else -di
+    j0 = last + 1
+    if a == 0:
+        E = o[j0] + (sp[j0] if d > 0 else 0.0)
+        fill = j0
+    else:
+        E = X - di * a * size if mode == "cont" else X + di * a * size
+        TP0 = E + d * t * size
+        fill = None
+        for j in range(j0, min(j0 + m, n)):
+            if (d > 0 and l_[j] + sp[j] <= E) or (d < 0 and h[j] >= E):
+                fill = j
+                break
+            if (d > 0 and h[j] >= TP0) or (d < 0 and l_[j] + sp[j] <= TP0):
+                return None
+        if fill is None:
+            return None
+    risk = s * size
+    SL = E - d * risk
+    TP = E + d * t * size
+    for j in range(fill, min(fill + H, n)):
+        cost = sp[j]
+        hit_s = (l_[j] <= SL) if d > 0 else (h[j] + cost >= SL)
+        hit_t = (h[j] >= TP) if d > 0 else (l_[j] + cost <= TP)
+        if hit_s:
+            if j > fill:
+                px = min(SL, o[j]) if d > 0 else max(SL, o[j] + cost)
+            else:
+                px = SL
+            return (px - E) * d / risk
+        if hit_t and (j > fill or a == 0):
+            return (TP - E) * d / risk
+    j = min(fill + H, n) - 1
+    px = c[j] if d > 0 else c[j] + sp[j]
+    return (px - E) * d / risk
+
+
 def summarize(rs):
     if not rs:
         return dict(n=0, wr=0, pf=0, e=0, tot=0, ls=0)
@@ -147,35 +201,60 @@ def main() -> int:
         print(f"{s}: {len(D['t']):,} bars, {len(idx)} of {len(ev)} release minutes present, median spread "
               f"{np.median(D['sp']):.3g}", flush=True)
 
-    grid = list(itertools.product((1, 2, 3), (3.0, 5.0, 8.0), (0.236, 0.382, 0.5), (0.618, 0.786, 1.0),
-                                  ("X", 1.0, 2.0, 3.0), (15, 45), (60, 240)))
-    grid = [g for g in grid if g[3] > g[2]]
-    for s, (D, idx) in data.items():
+    grids = {
+        "cont": list(itertools.product(["cont"], (1, 2, 3, 5), (3.0, 5.0, 8.0), (0, 0.236, 0.382, 0.5),
+                                       (0.25, 0.382, 0.5), (0.25, 0.5, 1.0, 1.5), (30,), (60, 240))),
+        "fade": list(itertools.product(["fade"], (1, 2, 3, 5), (3.0, 5.0, 8.0), (0, 0.25, 0.5),
+                                       (0.25, 0.5, 1.0), (0.25, 0.5, 1.0), (30,), (30, 120))),
+        "drift": list(itertools.product(["cont"], (10, 15, 30), (8.0, 12.0, 20.0), (0, 0.236, 0.382),
+                                        (0.25, 0.5), (0.5, 1.0, 2.0), (60,), (120, 360))),
+    }
+    kinds = {e["epoch"]: e["kinds"] for e in ev}
+    for gname, grid in grids.items():
         res = []
         for g in grid:
-            tr, te = [], []
-            for e in ev:
-                i0 = idx.get(e["epoch"])
-                if i0 is None:
-                    continue
-                x = one(D, i0, *g)
-                if x is not None:
-                    (tr if e["epoch"] < cut_t else te).append(x)
-            res.append((g, summarize(tr), summarize(te)))
-        ok = [x for x in res if x[1]["n"] >= 12]
+            per = {}
+            for sname, (D, idx) in data.items():
+                tr, te, rows = [], [], []
+                for e in ev:
+                    i0 = idx.get(e["epoch"])
+                    if i0 is None:
+                        continue
+                    x = sim(D, i0, *g)
+                    if x is not None:
+                        (tr if e["epoch"] < cut_t else te).append(x)
+                        rows.append((e["epoch"], x))
+                per[sname] = (tr, te, rows)
+            ptr = [x for v in per.values() for x in v[0]]
+            pte = [x for v in per.values() for x in v[1]]
+            res.append((g, summarize(ptr), summarize(pte), per))
+        ok = [x for x in res if x[1]["n"] >= 30]
         ok.sort(key=lambda x: -x[1]["e"])
-        print(f"\n######## {s}: best {a.top} on the first {a.train:.0%} of releases (w min, k, r, stop, target, wait, hold)",
-              flush=True)
-        for g, trn, tst in ok[:a.top]:
-            print(f"  {str(g):40s} TRAIN {fmt(trn)} | TEST {fmt(tst)}", flush=True)
+        tag = "drift (direction of the first 10-30 min)" if gname == "drift" else gname
+        print(f"\n######## {tag}: all symbols pooled, best {a.top} on TRAIN "
+              f"(mode, w, k, entry a, stop s, target t, wait, hold)", flush=True)
+        for g, trn, tst, per in ok[:a.top]:
+            print(f"  {str(g[1:]):38s} TRAIN {fmt(trn)} | TEST {fmt(tst)}", flush=True)
+            print("      test by symbol: " + "  ".join(f"{sn} {summarize(v[1])['e']:+.2f}R/{len(v[1])}"
+                                                    for sn, v in per.items()), flush=True)
         hw = [x for x in ok if x[1]["wr"] >= 0.65]
         hw.sort(key=lambda x: -x[1]["e"])
-        print(f"  -- high win rate (train WR >= 65%):", flush=True)
-        for g, trn, tst in hw[:6]:
-            print(f"  {str(g):40s} TRAIN {fmt(trn)} | TEST {fmt(tst)}", flush=True)
+        print("  -- high win rate (train WR >= 65%), best on train:", flush=True)
+        for g, trn, tst, per in hw[:6]:
+            print(f"  {str(g[1:]):38s} TRAIN {fmt(trn)} | TEST {fmt(tst)}", flush=True)
         pos = sum(1 for x in ok if x[1]["e"] > 0)
-        both = sum(1 for x in ok if x[1]["e"] > 0 and x[2]["e"] > 0 and x[2]["n"] >= 5)
-        print(f"  {len(ok)} settings with 12+ train trades: {pos} positive on train, {both} positive on both", flush=True)
+        both = [x for x in ok if x[1]["e"] > 0 and x[2]["e"] > 0 and x[2]["n"] >= 15]
+        print(f"  {len(ok)} settings with 30+ pooled train trades: {pos} positive on train, {len(both)} positive "
+              f"on both halves", flush=True)
+        if ok:
+            g, trn, tst, per = ok[0]
+            byk = {}
+            for sn, v in per.items():
+                for ep, x in v[2]:
+                    for kd in kinds.get(ep, []):
+                        byk.setdefault(kd, []).append(x)
+            print("  best-on-train setting by release (whole year): " + "  ".join(
+                f"{kd} {np.mean(v):+.2f}R/{len(v)}" for kd, v in sorted(byk.items())), flush=True)
     return 0
 
 
