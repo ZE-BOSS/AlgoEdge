@@ -5,7 +5,8 @@ scripts/ct_apply_groups.py - write ct_group_grid.py's per-group recommendation i
 
 KEEP groups: their own copy rules get the recommended exits, legs, split, stop fraction and risk %
 (other channel rules - symbol maps, filters - are kept). DROP groups: switched off (not deleted; switch
-them back on in the app). Prints the change first; --apply writes it, after a backup of every channel's
+them back on in the app). `--set key=json` (repeatable) adds a rule to every KEEP group in the file,
+e.g. --set follow_breakeven=false when the grid ran with --ignore BREAKEVEN. Prints the change first; --apply writes it, after a backup of every channel's
 rules and switch to data/ct_groups_backup_<time>.json.
 """
 from __future__ import annotations
@@ -24,6 +25,11 @@ KEYS = ("be_after_tp", "trail_ladder", "max_legs", "sl_fraction", "split_weights
 async def main() -> int:
     rec = json.loads(Path(sys.argv[1]).read_text())
     apply = "--apply" in sys.argv
+    extra = {}
+    for i, x in enumerate(sys.argv):
+        if x == "--set" and i + 1 < len(sys.argv):
+            k, v = sys.argv[i + 1].split("=", 1)
+            extra[k] = json.loads(v)
     from sqlalchemy import select
     from sqlalchemy.orm.attributes import flag_modified
 
@@ -49,8 +55,8 @@ async def main() -> int:
                     c.enabled = False
                 continue
             old = dict(c.rules or {})
-            new = {**old, **{k: r["rules"][k] for k in KEYS}}
-            diff = ", ".join(f"{k} {old.get(k)!r} -> {new[k]!r}" for k in KEYS if old.get(k) != new[k])
+            new = {**old, **{k: r["rules"][k] for k in KEYS}, **extra}
+            diff = ", ".join(f"{k} {old.get(k)!r} -> {new[k]!r}" for k in (*KEYS, *extra) if old.get(k) != new[k])
             print(f"  KEEP {c.title[:34]:34s} {diff or 'no change'}")
             if apply:
                 c.rules = new
