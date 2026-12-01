@@ -193,7 +193,15 @@ async def main() -> int:
                         rows.append((f"{en} legs {legs or 'all'} split {sn} stop x{slf}", o, m))
         robust = [r for r in rows if r[2]["n"] >= 4 and r[2]["h1"] > 0 and r[2]["h2"] > 0]
         pool = robust or rows
-        best = max(pool, key=lambda r: (r[2]["ret"] / max(r[2]["dd"], 1.0), r[2]["ret"]))
+        top = max(pool, key=lambda r: (r[2]["ret"] / max(r[2]["dd"], 1.0), r[2]["ret"]))
+        # balanced: the same score, among settings that win at least 70% (then 60%) of their trades -
+        # a steadier curve and longer winning streaks for a little less return
+        best = top
+        for floor_wr in (0.7, 0.6):
+            cand = [r for r in pool if r[2]["wr"] >= floor_wr and r[2]["net_r"] > 0]
+            if cand:
+                best = max(cand, key=lambda r: (r[2]["ret"] / max(r[2]["dd"], 1.0), r[2]["ret"]))
+                break
         # the risk % that keeps this group's own drawdown under MAX_DD with the best setting
         risk_ok = 1.0
         for rp in (1.0, 2.0, 3.0, 4.0, 5.0):
@@ -225,16 +233,20 @@ async def main() -> int:
         for name, o, m in rows:
             by_legs[name.split()[2]].append(m["net_r"])
         print("  best netR per legs: " + ", ".join(f"{k} {max(v):+.1f}R" for k, v in by_legs.items()))
+        tm = top[2]
+        print(f"  most return : {top[0]:38s} ret {tm['ret']:+7.1f}% DD {tm['dd']:5.1f}% WR {tm['wr']:4.0%} netR {tm['net_r']:+6.1f} W/L {tm['ws']}/{tm['ls']}")
+        print(f"  balanced    : {best[0]:38s} ret {bm['ret']:+7.1f}% DD {bm['dd']:5.1f}% WR {bm['wr']:4.0%} netR {bm['net_r']:+6.1f} W/L {bm['ws']}/{bm['ls']}")
         print(f"  => {verdict}{' (' + '; '.join(reasons) + ')' if reasons else ''}: {best[0]}, risk {risk_ok:.0f}%")
         rec = {"be_after_tp": best[1]["be_after_tp"], "trail_ladder": best[1]["trail_ladder"],
                "max_legs": best[1]["max_legs"] or 10, "sl_fraction": best[1]["sl_fraction"],
                "split_weights": SPLITS[best[0].split("split ")[1].split()[0]] or [], "risk_pct": risk_ok}
         out_rules[str(ch.id)] = {"title": title, "verdict": verdict, "reasons": reasons, "rules": rec,
+                                 "most_return": top[0], "balanced": best[0],
                                  "best": {k: round(v, 3) if isinstance(v, float) else v for k, v in bm.items()},
                                  "current": {k: round(v, 3) if isinstance(v, float) else v for k, v in cur.items()}}
         summary.append((title, verdict, best[0], risk_ok, bm, cur, len(items)))
 
-    print("\n== SUMMARY (best setting per group, at the risk % that keeps its own DD under 15%)")
+    print("\n== SUMMARY (balanced setting per group, at the risk % that keeps its own DD under 15%)")
     for title, verdict, name, rk, bm, cur, n in sorted(summary, key=lambda x: (x[1] != "KEEP", -x[4]["net_r"])):
         print(f"  {verdict:4s} {title[:30]:30s} n {n:3d} | {name:38s} risk {rk:.0f}% | netR {bm['net_r']:+6.1f} "
               f"(now {cur['net_r']:+6.1f}) WR {bm['wr']:4.0%} PF {bm['pf']:5.2f}")
