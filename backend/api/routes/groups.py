@@ -46,8 +46,14 @@ async def status(db: AsyncSession = Depends(get_db), _: User = Depends(require_a
     queued = len((await db.execute(select(GroupPost.id).where(GroupPost.status == "QUEUED"))).all())
     failed = len((await db.execute(select(GroupPost.id).where(GroupPost.status == "FAILED",
                                                                GroupPost.created_at >= datetime.utcnow() - timedelta(days=1)))).all())
+    from backend.groups import writer as W
+    try:
+        writers = await W.available()
+    except Exception:  # noqa: BLE001
+        writers = {}
     return {"bot": group_bot.status(), "groups": [_row(g) for g in groups], "routes": [_row(r) for r in routes],
-            "settings": cfg, "queued": queued, "failed_24h": failed}
+            "settings": cfg, "queued": queued, "failed_24h": failed, "writers": writers,
+            "tiers_missing": [t for t in ("GENERAL", "VIP") if not any(g.tier == t for g in groups)]}
 
 
 class CreateGroupIn(BaseModel):

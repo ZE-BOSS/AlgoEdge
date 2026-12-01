@@ -89,7 +89,7 @@ class GroupBot:
         self.tasks = [asyncio.create_task(self._guard(n, f)) for n, f in (
             ("updates", self._updates_loop), ("outbox", self._outbox_loop),
             ("scheduler", self._scheduler_loop), ("maintenance", self._maintenance_loop),
-            ("vvip", self._vvip_loop), ("usdt", self._usdt_loop))]
+            ("vvip", self._vvip_loop), ("usdt", self._usdt_loop), ("tracker", self._tracker_loop))]
         logger.info("[GROUPBOT] started")
 
     async def stop(self) -> None:
@@ -123,7 +123,7 @@ class GroupBot:
         return value
 
     # ── admins ────────────────────────────────────────────────────────────────
-    async def notify_admins(self, text: str, buttons: list | None = None) -> list[int]:
+    async def notify_admins(self, text: str, buttons: list | None = None, photo: str | None = None) -> list[int]:
         """DM every linked admin; also the existing alerts bot, so nothing is
         missed before an admin has claimed the group bot. Returns message ids."""
         ids = []
@@ -131,7 +131,10 @@ class GroupBot:
             cfg = await S.load(s)
         for uid in cfg.get("admin_ids") or []:
             try:
-                m = await self.api.send(uid, text, buttons=buttons)
+                if photo and os.path.exists(photo):
+                    m = await self.api.send_photo(uid, photo, text, buttons=buttons)
+                else:
+                    m = await self.api.send(uid, text, buttons=buttons)
                 ids.append(m.get("message_id"))
             except BotAPIError as e:
                 logger.info(f"[GROUPBOT] admin {uid} not reachable: {e.description}")
@@ -288,7 +291,8 @@ class GroupBot:
             await self.api.send(uid, await self.admin_command(text))
             return
         if text.startswith("/start"):
-            await self.join_step(frm, "menu", None)
+            arg = text.split(maxsplit=1)[1].strip().lower() if " " in text else ""
+            await self.join_step(frm, arg if arg in ("vip", "vvip") else "menu", None)
             return
         await self.join_step(frm, None, text)
 
@@ -433,6 +437,10 @@ class GroupBot:
             except BotAPIError as e:
                 logger.warning(f"[GROUPBOT] invite link for {g.title} failed: {e}")
         if not links:
+            await self.notify_admins(
+                f"⚠️ {T.e(mem.name or mem.username or str(mem.telegram_id))} was approved for {tier}, but there is no "
+                f"{tier} group the bot can invite to. Create it on the Groups page (Create group, tier {tier}) - the bot "
+                f"is added as admin automatically - then approve again to send the invite.")
             return f"Approved, but no {tier} group with invite rights is set up yet"
         await self._dm(mem.telegram_id, f"🎉 You're in! Your {tier} invite (one use, valid 24 hours):\n" + "\n".join(links))
         return "Approved - invite sent"
@@ -543,7 +551,13 @@ class GroupBot:
                             if not sig.message_id:
                                 continue
                             reply_to = sig.message_id
-                        msg = await self.api.send(p.chat_id, p.text, reply_to=reply_to)
+                        photo = getattr(p, "photo", None)
+                        if photo and os.path.exists(photo):
+                            msg = await self.api.send_photo(p.chat_id, photo, p.text, reply_to=reply_to,
+                                                            buttons=self._post_buttons(p.kind))
+                        else:
+                            msg = await self.api.send(p.chat_id, p.text, reply_to=reply_to,
+                                                      buttons=self._post_buttons(p.kind))
                         p.message_id = msg.get("message_id")
                         p.status, p.sent_at = "SENT", _now()
                         if sig is not None and root_kind and not sig.message_id:
@@ -570,18 +584,33 @@ class GroupBot:
         local = (now or datetime.now(tz)).astimezone(tz)
         fired = []
         for kind, when in (cfg.get("schedule") or {}).items():
-            day, hhmm = (when.split() if " " in when else (None, when))
-            if day and local.strftime("%a") != day[:3].title():
+            if not when:
                 continue
-            if not day and local.weekday() >= 5 and kind != "education":
+            days, hhmm = (when.rsplit(" ", 1) if " " in when.strip() else (None, when.strip()))
+            if days:
+                wanted = {d.strip()[:3].title() for d in days.replace(";", ",").split(",") if d.strip()}
+                if local.strftime("%a") not in wanted:
+                    continue
+            elif local.weekday() >= 5 and kind not in ("education", "content"):
                 continue
             h, mi = (int(x) for x in hhmm.split(":"))
             if (local.hour, local.minute) < (h, mi) or (local.hour * 60 + local.minute) - (h * 60 + mi) > 20:
                 continue
             stamp = local.strftime("%Y-%m-%d")
             async with self.sf() as s:
-                if await self._kv(s, f"sched:{kind}") == stamp:
+                last = await self._kv(s, f"sched:{kind}")
+                if last == stamp:
                     continue
+                if kind == "content":
+                    every = int(cfg.get("content_every_days") or 0)
+                    if every <= 0:
+                        continue
+                    if last:
+                        try:
+                            if (local.date() - datetime.strptime(last, "%Y-%m-%d").date()).days < every:
+                                continue
+                        except ValueError:
+                            pass
                 await self._kv(s, f"sched:{kind}", stamp)
                 await s.commit()
             await self.scheduled_post(kind, cfg, local)
@@ -603,11 +632,23 @@ class GroupBot:
             if k in seen:
                 continue
             seen.add(k)
-            today.append({"symbol": g.symbol, "side": g.side, "status": g.status, "result_r": g.result_r})
-        return {"date": local.strftime("%A %d %B"), "signals_today": [
+            today.append({"symbol": g.symbol, "side": g.side, "status": g.status, "result_r": g.result_r,
+                          "result_pips": g.result_pips})
+        return {"day": local.strftime("%A"), "our_trades_today": [
             {"market": T.name(r["symbol"]), "side": r["side"], "status": r["status"].lower(),
-             "result": T.fmt_r(r["result_r"]) or None} for r in today],
-            "open_signals": sum(1 for r in today if r["status"] == "OPEN"), "events": [], "_rows": today}
+             "result": T.fmt_pips(r["symbol"], r["result_pips"]) or None} for r in today],
+            "open_trades": sum(1 for r in today if r["status"] == "OPEN"), "events": [], "_rows": today}
+
+    REVIEW_TASKS = {
+        "morning": ("Write the morning market note for the free group. Say what each market did overnight "
+                    "and the levels you are watching today (support, resistance, yesterday's high and low), "
+                    "in pips and prices. End with what would make you interested in a trade. 3-6 short lines."),
+        "afternoon": ("Write the afternoon check-in before New York opens: how each market moved since the "
+                      "morning, whether price is holding or breaking the levels, and what you're waiting for. "
+                      "Mention our open trades if any. 3-5 short lines."),
+        "night": ("Write the night wrap: how the day went in the markets and for our trades (in pips), "
+                  "what you're watching for tomorrow. Calm and honest about losses. 3-5 short lines."),
+    }
 
     async def scheduled_post(self, kind: str, cfg: dict, local: datetime) -> None:
         f = await self.facts(local)
@@ -619,39 +660,69 @@ class GroupBot:
                 async with self.sf() as s:
                     wk = (await s.execute(select(GroupSignal).where(
                         GroupSignal.kind == "SIGNAL", GroupSignal.created_at >= _now() - timedelta(days=7)))).scalars().all()
-                text = T.week_summary([{"symbol": g.symbol, "side": g.side, "result_r": g.result_r} for g in wk],
+                text = T.week_summary([{"symbol": g.symbol, "side": g.side, "result_r": g.result_r,
+                                        "result_pips": g.result_pips} for g in wk],
                                       local.strftime("week of %d %b"))
             await self._queue_for_groups(kind, text)
             return
-        tasks = {"morning": "Write a good-morning post for today. Mention the calendar events if any.",
-                 "midday": "Write a one-line midday check on the open signals.",
-                 "education": "Write a short educational post on one basic trading habit (risk per trade, stop placement, limit orders, patience). Pick one."}
-        text, why = await W.write(cfg, tasks.get(kind, kind), f)
-        text = text or W.fallback(kind, f)
+        if kind == "content":
+            await self.content_ideas(cfg, local)
+            return
+        photo = None
+        if kind in ("morning", "afternoon", "night", "midday"):
+            kind = "afternoon" if kind == "midday" else kind
+            from backend.groups.review import review_facts
+            try:
+                rf, photo = await review_facts(list(cfg.get("review_symbols") or []), kind)
+            except Exception as e:  # noqa: BLE001
+                logger.info(f"[GROUPBOT] review facts: {e}")
+                rf, photo = {"markets": []}, None
+            if not cfg.get("charts", True):
+                photo = None
+            f.update(rf)
+            text, why = await W.write(cfg, self.REVIEW_TASKS[kind], f, image_path=photo, max_len=900)
+            text = text or W.review_fallback(kind, f)
+        elif kind == "vip_promo":
+            text, why = await W.write(cfg, "Write a short, friendly post inviting free-group members to join VIP: "
+                                           "every signal in real time with entry, SL and every TP update. "
+                                           "No prices, no promises. 2-3 lines.", {"how_to_join": "tap the button"},
+                                      max_len=400)
+            text = text or W.fallback(kind, f)
+        else:
+            tasks = {"education": "Write a short educational post on one basic trading habit (risk management, "
+                                  "stop placement, limit orders, patience, not chasing). Pick one. Use a gold example in pips."}
+            text, why = await W.write(cfg, tasks.get(kind, kind), f)
+            text = text or W.fallback(kind, f)
         if not text:
             return
+        tiers = ("GENERAL",) if kind == "vip_promo" else ("GENERAL", "VIP")
         if cfg.get("approval") == "auto" and kind in (cfg.get("auto_kinds") or []):
-            await self._queue_for_groups(kind, text)
+            await self._queue_for_groups(kind, text, tiers, photo=photo)
             return
         async with self.sf() as s:
-            d = LLMDraft(kind=kind, text=text, status="PENDING", facts=f)
+            d = LLMDraft(kind=kind, text=text, status="PENDING", facts=f, photo=photo)
             s.add(d)
             await s.commit()
             did = d.id
         ids = await self.notify_admins(f"📝 Draft {kind} post:\n\n{text}",
                                        buttons=[[{"text": "Post it", "callback_data": f"d:ap:{did}"},
-                                                 {"text": "Skip", "callback_data": f"d:sk:{did}"}]])
+                                                 {"text": "Skip", "callback_data": f"d:sk:{did}"}]], photo=photo)
         if ids:
             async with self.sf() as s:
                 d = await s.get(LLMDraft, did)
                 d.admin_message_id = ids[0]
                 await s.commit()
 
-    async def _queue_for_groups(self, kind: str, text: str, tiers=("GENERAL", "VIP")) -> int:
+    def _post_buttons(self, kind: str) -> list | None:
+        if kind == "vip_promo" and self.username:
+            return [[{"text": "Join VIP 🔑", "url": f"https://t.me/{self.username}?start=vip"}]]
+        return None
+
+    async def _queue_for_groups(self, kind: str, text: str, tiers=("GENERAL", "VIP"), photo: str | None = None) -> int:
         async with self.sf() as s:
             groups = await self._groups(s, tiers)
             for g in groups:
-                s.add(GroupPost(chat_id=g.chat_id, kind=kind, text=text, status="QUEUED", send_at=_now()))
+                s.add(GroupPost(chat_id=g.chat_id, kind=kind, text=text, status="QUEUED", send_at=_now(), photo=photo))
             await s.commit()
         return len(groups)
 
@@ -662,11 +733,80 @@ class GroupBot:
                 return "Already handled"
             d.status = "POSTED" if act == "ap" else "SKIPPED"
             await s.commit()
-            kind, text = d.kind, d.text
+            kind, text, photo = d.kind, d.text, getattr(d, "photo", None)
         if act == "ap":
-            n = await self._queue_for_groups(kind, text)
+            tiers = ("GENERAL",) if kind == "vip_promo" else ("GENERAL", "VIP")
+            n = await self._queue_for_groups(kind, text, tiers, photo=photo)
             return f"Posted to {n} group(s)"
         return "Skipped"
+
+    # ── the price tracker ─────────────────────────────────────────────────────
+    async def _tracker_loop(self) -> None:
+        from backend.groups.router import group_router
+        while self.running:
+            await group_router.track(self._quote, self._result_chart)
+            await asyncio.sleep(5)
+
+    async def _quote(self, symbol: str) -> dict | None:
+        try:
+            from backend.copytrade import mt5ops
+            return await mt5ops.quote(symbol)
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _result_chart(self, g: GroupSignal) -> str | None:
+        async with self.sf() as s:
+            cfg = await S.load(s)
+        if not cfg.get("charts", True):
+            return None
+        try:
+            from backend.groups.review import trade_chart
+            return await trade_chart(g.symbol, g.side, g.entry, g.sl, list(g.tps or []), list(g.tps_hit or []), g.key)
+        except Exception:  # noqa: BLE001
+            return None
+
+    # ── content ideas for the admin (TikTok / Instagram / X) ─────────────────
+    async def content_ideas(self, cfg: dict, local: datetime) -> str:
+        async with self.sf() as s:
+            wk = (await s.execute(select(GroupSignal).where(
+                GroupSignal.kind == "SIGNAL", GroupSignal.created_at >= _now() - timedelta(days=7)))).scalars().all()
+            members = (await s.execute(select(GroupMember).where(GroupMember.status == "ACTIVE"))).scalars().all()
+        closed = [g for g in wk if g.result_pips is not None]
+        best = max(closed, key=lambda g: g.result_pips or 0, default=None)
+        facts = {
+            "date": local.strftime("%A %d %B"),
+            "what_we_have": ["a free Telegram group (General) with signals, market notes with charts and results",
+                             "VIP: every signal in real time", "VVIP: our bot trades the client's own MT5 account",
+                             "a web dashboard with backtests, live trade journal, strategy lab and order flow"],
+            "stage": "starting out: screenshots and screen recordings first, faces on camera later",
+            "last_7_days": {"signals": len(wk), "closed": len(closed),
+                            "wins": sum(1 for g in closed if (g.result_pips or 0) > 0),
+                            "best": {"market": T.name(best.symbol), "side": best.side,
+                                     "pips": T.fmt_pips(best.symbol, best.result_pips)} if best and (best.result_pips or 0) > 0 else None},
+            "active_members": len(members),
+            "goal": "drive people to the free Telegram group",
+        }
+        task = ("Give today's content plan. For each of TikTok, Instagram and X: 1-2 post ideas with a hook line, "
+                "what exactly to show (which screenshot or screen recording: say '📸 Screenshot needed:' or "
+                "'🎥 Screen recording needed:' and what is on it - e.g. the signal post and the TP updates, the "
+                "backtest page, the trade journal, the chart with entry and targets), the caption, and the best "
+                "posting time in Lagos. Add one 1-3 minute video idea with a 5-point outline. Plain text, short "
+                "lines, numbered.")
+        text, why = await W.write(cfg, task, facts, max_len=3500, max_tokens=1400, for_admin=True)
+        if not text:
+            text = T.e(
+                "Content plan (no AI key set - add one in Settings > AI for full plans)\n"
+                "1. TikTok: screen recording of a signal post and its TP updates in the group. Hook: 'This is how a "
+                "signal plays out from entry to target.' 📸 Screenshot needed: the signal and each TP hit.\n"
+                "2. Instagram carousel: this week's results in pips, one slide per trade, last slide 'Free group link "
+                "in bio'. 📸 Screenshot needed: the weekly results post.\n"
+                "3. X: one chart with today's levels and a 2-line read. 📸 Screenshot needed: the morning review chart.\n"
+                "4. Video (2 min): walk through the dashboard - backtest, journal, live trades - and end on the free group.")
+        await self.notify_admins("💡 <b>Content for today</b>\n\n" + text)
+        async with self.sf() as s:
+            s.add(LLMDraft(kind="content", text=text, status="ADMIN", facts=facts))
+            await s.commit()
+        return text
 
     async def _usdt_loop(self) -> None:
         from backend.groups.usdt import check_payments
@@ -736,15 +876,18 @@ class GroupBot:
             if (g.result_r or 0) >= 3 and f"win:{g.key}" not in done:
                 moments.append((f"win:{g.key}", "A big win to show",
                                 {"market": T.name(g.symbol), "side": g.side, "entry": g.entry, "stop": g.sl,
-                                 "targets": g.tps, "targets_hit": g.tps_hit, "result": T.fmt_r(g.result_r)}))
+                                 "targets": g.tps, "targets_hit": g.tps_hit, "result": T.fmt_pips(g.symbol, g.result_pips)}))
         if len(last3) == 3 and all((g.result_r or 0) < -0.05 for g in last3):
             key = "streak:" + ",".join(str(g.id) for g in last3)
             if key not in done:
                 moments.append((key, "Explaining a losing streak (trust is won on losses)",
-                                {"last_three": [{"market": T.name(g.symbol), "side": g.side, "result": T.fmt_r(g.result_r)} for g in last3]}))
+                                {"last_three": [{"market": T.name(g.symbol), "side": g.side,
+                                                 "result": T.fmt_pips(g.symbol, g.result_pips)} for g in last3]}))
         for key, moment, facts in moments:
             text, _ = await W.write(cfg, f"Write a 60-second video script for the admin: {moment}. Hook line, 3-5 talking "
-                                         f"points with the numbers, and a closing line inviting viewers to the free group.", facts)
+                                         f"points with the numbers (in pips), what to show on screen (say '📸 Screenshot "
+                                         f"needed:' and what), and a closing line inviting viewers to the free group.",
+                                    facts, max_len=2500, max_tokens=900, for_admin=True)
             text = text or W.script_fallback(moment, facts)
             async with self.sf() as s:
                 s.add(LLMDraft(kind="script", text=text, status="ADMIN", facts=facts))

@@ -20,6 +20,7 @@ const PROVIDERS = [
   { id: 'anthropic', label: 'Anthropic (Claude)', env: 'ANTHROPIC_API_KEY', primary: true },
   { id: 'openai', label: 'OpenAI', env: 'OPENAI_API_KEY' },
   { id: 'gemini', label: 'Google Gemini', env: 'GEMINI_API_KEY' },
+  { id: 'xai', label: 'xAI (Grok)', env: 'XAI_API_KEY' },
 ];
 
 export default function AISettings() {
@@ -84,6 +85,11 @@ export default function AISettings() {
         <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: 0, marginBottom: 14 }}>
           Claude analyses backtests, portfolio runs, single trades, live trades, signals, logs,
           strategy configs and fundamentals data. It needs a key for that.
+        </p>
+        <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: 0, marginBottom: 14 }}>
+          The <b>signal-group bot</b> (market reviews with charts, VIP posts, daily content ideas) uses any of
+          Claude, Grok or OpenAI - whichever has a key. Save the key <b>while the Live server is selected</b>:
+          that is where the group bot runs, and each server keeps its own keys.
         </p>
 
         {error && (

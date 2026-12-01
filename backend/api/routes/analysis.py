@@ -176,7 +176,7 @@ async def _user_api_keys(user_id: str) -> dict[str, str]:
     """Whatever provider keys this user has stored. Missing keys are simply absent."""
     from backend.services.api_key_store import get_api_key
     out: dict[str, str] = {}
-    for provider in ("anthropic", "openai", "gemini"):
+    for provider in ("anthropic", "openai", "gemini", "xai"):
         try:
             key = await get_api_key(user_id, provider)
         except Exception:
@@ -207,7 +207,7 @@ async def set_api_key(
     from backend.services.api_key_store import store_api_key
 
     provider = req.provider.strip().lower()
-    if provider not in ("anthropic", "openai", "gemini"):
+    if provider not in ("anthropic", "openai", "gemini", "xai"):
         raise HTTPException(status_code=400, detail=f"Unknown provider '{provider}'")
     if not req.api_key.strip():
         raise HTTPException(status_code=400, detail="Empty key")
@@ -232,9 +232,10 @@ async def list_api_keys(current_user: User = Depends(get_current_user)):
             "stored": provider in keys,
             # Reported separately so "it works but I never set it here" is
             # explainable rather than mysterious.
-            "from_env": bool(os.environ.get(f"{provider.upper()}_API_KEY")),
+            "from_env": bool(os.environ.get(f"{provider.upper()}_API_KEY")
+                             or (provider == "xai" and os.environ.get("GROK_API_KEY"))),
         }
-        for provider in ("anthropic", "openai", "gemini")
+        for provider in ("anthropic", "openai", "gemini", "xai")
     }
 
 

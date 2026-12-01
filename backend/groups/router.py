@@ -25,6 +25,7 @@ from typing import Any
 
 from sqlalchemy import desc, select
 
+from backend.groups import settings as S
 from backend.groups import templates as T
 from backend.groups.models import GroupPost, GroupSignal, SignalGroup, SignalRoute
 from backend.utils.logger import get_logger
@@ -78,9 +79,10 @@ class GroupRouter:
                 return g
         return None
 
-    def _queue(self, s, chat_id: int, kind: str, text: str, signal: GroupSignal | None, send_at: datetime) -> GroupPost:
+    def _queue(self, s, chat_id: int, kind: str, text: str, signal: GroupSignal | None, send_at: datetime,
+               photo: str | None = None) -> GroupPost:
         p = GroupPost(chat_id=chat_id, kind=kind, text=text, status="QUEUED", send_at=send_at,
-                      signal_id=signal.id if signal is not None else None)
+                      signal_id=signal.id if signal is not None else None, photo=photo)
         s.add(p)
         return p
 
@@ -100,6 +102,15 @@ class GroupRouter:
     async def _on_open(self, source_type, source_key, key, symbol, side, entry, sl, tps, zone, limit_order, chase_pct):
         n = 0
         async with self.sf() as s:
+            cfg = await S.load(s)
+            ladder = [float(x) for x in (cfg.get("strategy_tp_rr") or []) if float(x) > 0]
+            if source_type == "strategy" and ladder and entry is not None and sl is not None and entry != sl:
+                # our own strategies: members get the standard ladder (0.5R, 1R, 2R, 3R by default),
+                # whatever targets the bot itself trades
+                risk, sg = abs(float(entry) - float(sl)), (1 if side == "BUY" else -1)
+                tps = [float(entry) + sg * k * risk for k in sorted(ladder)]
+            track = "price" if cfg.get("track_signals", True) else ""
+            pending = bool(limit_order or zone)
             for route, group in await self._routes(s, source_type, source_key, symbol):
                 route.counter = (route.counter or 0) + 1
                 every = max(1, int(route.sample_every or 1))
@@ -119,11 +130,13 @@ class GroupRouter:
                 text = T.entry(symbol, side, entry, sl, tps, zone=zone, chase_limit=chase, limit_order=limit_order)
                 if hu is not None:
                     hu.status = "CLOSED"
-                    text = text + "\n<i>(the setup from the heads-up above)</i>"
+                    text = text + "\n<i>This is the one we were watching ☝️</i>"
                 g = GroupSignal(group_id=group.id, route_id=route.id, key=str(key), kind="SIGNAL", symbol=symbol,
-                                side=side, entry=entry, sl=sl, tps=tps, tps_hit=[], status="QUEUED",
+                                side=side, entry=entry if entry is not None else (sum(zone) / 2 if zone else None),
+                                sl=sl, tps=tps, tps_hit=[], status="QUEUED",
                                 entry_low=min(zone) if zone else None, entry_high=max(zone) if zone else None,
-                                text=text, send_at=send_at)
+                                text=text, send_at=send_at, track=track, phase="pending" if pending else "live",
+                                stop_now=sl, source_type=source_type)
                 s.add(g)
                 await s.flush()
                 p = self._queue(s, group.chat_id, "signal", text, g, send_at)
@@ -193,7 +206,31 @@ class GroupRouter:
                     continue
                 basic = route is not None and route.lifecycle == "basic"
                 text, status = None, None
-                if typ == "tp":
+                tracked = (g.track or "") == "price"
+                if tracked and typ in ("tp",):
+                    continue                                   # the price tracker posts the plan's own targets
+                if tracked and typ in ("be", "sl_moved") and (g.source_type or "") != "channel":
+                    continue                                   # the bot's own stop management is not the posted plan
+                if tracked and typ == "closed":
+                    px = ev.get("price")
+                    exits = [x for x in (ev.get("exits") or []) if x is not None]
+                    px = exits[-1] if px is None and exits else px
+                    how = (ev.get("how") or "").lower()
+                    if how in ("target hit", "stop hit", "trailing stop") or px is None or g.entry is None:
+                        continue                               # the tracker sees targets and stops itself
+                    risk = abs((g.entry or 0) - (g.sl or g.entry or 0)) or 0
+                    stop = g.stop_now if g.stop_now is not None else g.sl
+                    if stop is not None and risk and abs(px - stop) <= 0.15 * risk:
+                        continue                               # a stop-out: the tracker posts it
+                    if g.tps and ((px - g.tps[-1]) * (1 if g.side == "BUY" else -1)) >= 0:
+                        continue
+                    if g.phase == "pending":
+                        g.status, g.closed_at = "CANCELLED", _now()
+                        text, status = T.cancelled(g.symbol, "the setup was called off"), "cancelled"
+                    else:
+                        await self._close(s, g, float(px), early=True)
+                        continue
+                elif typ == "tp":
                     n = int(ev.get("n") or (len(g.tps_hit or []) + 1))
                     hit = list(g.tps_hit or [])
                     if n in hit:
@@ -201,13 +238,16 @@ class GroupRouter:
                     hit.append(n)
                     g.tps_hit = hit
                     last = bool(g.tps) and n >= len(g.tps)
-                    text = T.tp_hit(n, ev.get("price"), T.r_of(g.side, g.entry, g.sl, ev.get("price")),
-                                    move_be=(n == 1 and not last), last=last)
+                    text = T.tp_hit(n, ev.get("price"), None, move_be=(n == 1 and not last), last=last,
+                                    symbol=g.symbol, side=g.side, entry_px=g.entry, key=g.key)
                     status = f"TP{n} hit" + (", all targets done" if last else ", running")
                 elif typ == "be":
-                    text, status = T.breakeven(), "stop at entry, running"
+                    g.stop_now = g.entry
+                    text, status = T.breakeven(), "SL at entry, running"
                 elif typ == "sl_moved":
-                    text, status = T.stop_moved(ev.get("price")), "stop moved, running"
+                    if ev.get("price") is not None:
+                        g.stop_now = float(ev["price"])
+                    text, status = T.stop_moved(ev.get("price"), g.symbol, g.side, g.entry), "SL moved, running"
                 elif typ == "in_zone" and g.entry_low and g.entry_high:
                     text = T.in_zone(g.symbol, g.side, (g.entry_low, g.entry_high))
                 elif typ == "cancelled":
@@ -216,18 +256,28 @@ class GroupRouter:
                     text, status = T.cancelled(g.symbol, ev.get("why") or "entry never reached"), "cancelled"
                 elif typ == "closed":
                     r = ev.get("r")
+                    exits = [x for x in (ev.get("exits") or []) if x is not None]
+                    if not exits and ev.get("price") is not None:
+                        exits = [ev["price"]]
                     if r is None:
-                        exits = [x for x in (ev.get("exits") or []) if x is not None]
-                        if not exits and ev.get("price") is not None:
-                            exits = [ev["price"]]
                         rs = [T.r_of(g.side, g.entry, g.sl, x) for x in exits]
                         rs = [x for x in rs if x is not None]
                         r = sum(rs) / len(rs) if rs else None
+                    pp = [T.pips(g.symbol, g.side, g.entry, x) for x in exits]
+                    pp = [x for x in pp if x is not None]
+                    if g.tps_hit and g.tps:                    # rooms count the best target reached
+                        best = T.pips(g.symbol, g.side, g.entry, g.tps[max(g.tps_hit) - 1])
+                        pp = [best] if best is not None else pp
+                    elif r is not None and not pp and g.entry is not None and g.sl is not None:
+                        pp = [r * T.dist_pips(g.symbol, g.entry, g.sl)]
                     g.result_r = r
+                    g.result_pips = max(pp) if pp and g.tps_hit else (sum(pp) / len(pp) if pp else None)
                     g.status = "CLOSED"
                     g.closed_at = _now()
-                    text = T.closed(r, ev.get("how") or "closed")
-                    status = f"closed {T.fmt_r(r)}" if r is not None else "closed"
+                    text = T.closed(r, ev.get("how") or "", symbol=g.symbol, side=g.side,
+                                    result_pips=g.result_pips, key=g.key)
+                    status = (f"closed {T.fmt_pips(g.symbol, g.result_pips)}" if g.result_pips is not None
+                              else "closed")
                 if text is None:
                     continue
                 if basic and typ not in ("closed", "cancelled"):
@@ -240,6 +290,122 @@ class GroupRouter:
                 if typ == "closed" and route is not None:
                     await self._maybe_pause(s, route)
             await s.commit()
+
+    # -- the price tracker: the posted plan followed on live quotes ---------------
+    async def _close(self, s, g: GroupSignal, px: float, early: bool = False, chart: str | None = None) -> None:
+        """Close a tracked signal at `px`: results in pips (the best target reached, as rooms count it,
+        or the move to the exit), R kept for the admin (equal legs: hit targets at their R, the rest at px)."""
+        grp = await s.get(SignalGroup, g.group_id)
+        route = await s.get(SignalRoute, g.route_id) if g.route_id else None
+        hit = sorted(set(g.tps_hit or []))
+        n = max(1, len(g.tps or []))
+        rs = [T.r_of(g.side, g.entry, g.sl, g.tps[i - 1]) for i in hit]
+        rest = T.r_of(g.side, g.entry, g.sl, px)
+        if rest is not None and all(x is not None for x in rs):
+            g.result_r = (sum(rs) + rest * (n - len(hit))) / n
+        if hit and not early:
+            g.result_pips = T.pips(g.symbol, g.side, g.entry, g.tps[max(hit) - 1])
+        else:
+            g.result_pips = T.pips(g.symbol, g.side, g.entry, px)
+            if hit and g.result_pips is not None:
+                g.result_pips = max(g.result_pips, T.pips(g.symbol, g.side, g.entry, g.tps[max(hit) - 1]) or 0)
+        g.status, g.closed_at = "CLOSED", _now()
+        if early:
+            text = (f"⚠️ Close {T.e(T.name(g.symbol))} now at {T.px(px)} "
+                    f"({T.fmt_pips(g.symbol, T.pips(g.symbol, g.side, g.entry, px))}). Plan is done on this one.")
+        elif hit and g.stop_now is not None and g.entry is not None and abs(px - g.entry) <= abs(g.entry - (g.sl or g.entry)) * 0.15:
+            text = (f"⚪ {T.e(T.name(g.symbol))} came back to entry after TP{max(hit)}. "
+                    f"{T.fmt_pips(g.symbol, g.result_pips)} secured on the closed part, the rest out at no loss.")
+        else:
+            text = T.closed(g.result_r, "", symbol=g.symbol, side=g.side, result_pips=g.result_pips, key=g.key)
+        if grp is not None:
+            self._queue(s, grp.chat_id, "closed", text, g, max(_now(), g.send_at or _now()), photo=chart)
+            self._queue(s, grp.chat_id, "edit", f"closed {T.fmt_pips(g.symbol, g.result_pips)}".strip(), g,
+                        max(_now(), g.send_at or _now()))
+        if route is not None:
+            await self._maybe_pause(s, route)
+
+    async def track(self, quote, chart=None, now: datetime | None = None) -> int:
+        """One pass over every open, price-tracked signal. `quote(symbol)` -> {"bid", "ask"} or None;
+        `chart(signal)` -> a PNG path for a result post (optional). Returns how many posts it queued."""
+        now = now or _now()
+        posted = 0
+        try:
+            async with self.sf() as s:
+                cfg = await S.load(s)
+                be_after = int(cfg.get("signal_be_after_tp") or 0)
+                expiry = float(cfg.get("pending_expiry_hours") or 0)
+                rows = (await s.execute(select(GroupSignal).where(
+                    GroupSignal.kind == "SIGNAL", GroupSignal.status == "OPEN", GroupSignal.track == "price"))).scalars().all()
+                quotes: dict[str, Any] = {}
+                for g in rows:
+                    if g.entry is None or not g.message_id:
+                        continue
+                    if g.symbol not in quotes:
+                        quotes[g.symbol] = await quote(g.symbol)
+                    q = quotes[g.symbol]
+                    if not q:
+                        continue
+                    buy = g.side == "BUY"
+                    sg = 1 if buy else -1
+                    out_px = float(q["bid"] if buy else q["ask"])          # where a position closes
+                    in_px = float(q["ask"] if buy else q["bid"])           # where it opens
+                    grp = await s.get(SignalGroup, g.group_id)
+                    if grp is None:
+                        continue
+                    if g.phase == "pending":
+                        lim = (g.entry_high if buy else g.entry_low) or g.entry
+                        if (in_px - lim) * sg <= 0:
+                            g.phase = "live"
+                            self._queue(s, grp.chat_id, "filled",
+                                        f"✅ {T.e(T.name(g.symbol))} entry filled at {T.px(in_px)}. SL and TPs as posted.",
+                                        g, now)
+                            self._queue(s, grp.chat_id, "edit", "entry filled, running", g, now)
+                            posted += 1
+                        elif g.tps and (out_px - g.tps[0]) * sg >= 0:
+                            g.status, g.closed_at = "CANCELLED", now
+                            self._queue(s, grp.chat_id, "cancelled",
+                                        T.cancelled(g.symbol, "price hit TP1 without filling the entry"), g, now)
+                            self._queue(s, grp.chat_id, "edit", "cancelled", g, now)
+                            posted += 1
+                        elif expiry and g.created_at and (now - g.created_at).total_seconds() > expiry * 3600:
+                            g.status, g.closed_at = "CANCELLED", now
+                            self._queue(s, grp.chat_id, "cancelled", T.cancelled(g.symbol, "entry never reached"), g, now)
+                            self._queue(s, grp.chat_id, "edit", "cancelled", g, now)
+                            posted += 1
+                        continue
+                    stop = g.stop_now if g.stop_now is not None else g.sl
+                    if stop is not None and (out_px - stop) * sg <= 0:
+                        path = await chart(g) if chart else None
+                        await self._close(s, g, float(stop), chart=path)
+                        posted += 1
+                        continue
+                    hit = list(g.tps_hit or [])
+                    k = max(hit) if hit else 0
+                    while g.tps and k < len(g.tps) and (out_px - g.tps[k]) * sg >= 0:
+                        k += 1
+                        hit.append(k)
+                        last = k >= len(g.tps)
+                        move_be = bool(be_after) and k == be_after and not last
+                        g.tps_hit = sorted(set(hit))
+                        if last:
+                            path = await chart(g) if chart else None
+                            self._queue(s, grp.chat_id, "tp", T.tp_hit(k, g.tps[k - 1], last=True, symbol=g.symbol,
+                                                                       side=g.side, entry_px=g.entry, key=g.key), g, now)
+                            await self._close(s, g, float(g.tps[k - 1]), chart=path)
+                            posted += 2
+                            break
+                        if move_be:
+                            g.stop_now = g.entry
+                        self._queue(s, grp.chat_id, "tp", T.tp_hit(k, g.tps[k - 1], move_be=move_be, symbol=g.symbol,
+                                                                   side=g.side, entry_px=g.entry, key=g.key), g, now)
+                        self._queue(s, grp.chat_id, "edit", f"TP{k} hit, running" + (", SL at entry" if
+                                    (g.stop_now == g.entry) else ""), g, now)
+                        posted += 1
+                await s.commit()
+        except Exception as e:  # noqa: BLE001 - a bad quote never stops the bot
+            logger.warning(f"[GROUPS] tracker: {e}")
+        return posted
 
     async def _maybe_pause(self, s, route: SignalRoute) -> None:
         n = int(route.max_losing_streak or 0)

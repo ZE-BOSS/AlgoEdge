@@ -162,6 +162,14 @@ async def init_db():
             # model declares are created separately. IF NOT EXISTS is valid on
             # both SQLite and Postgres for indexes. Unique still allows many
             # NULLs, which is every investor until their code is issued.
+            # Signal groups, Dec 2026: posts in pips, threads followed on live prices, photos.
+            "ALTER TABLE group_signals ADD COLUMN result_pips FLOAT;",
+            "ALTER TABLE group_signals ADD COLUMN track VARCHAR(10);",
+            "ALTER TABLE group_signals ADD COLUMN phase VARCHAR(10);",
+            "ALTER TABLE group_signals ADD COLUMN stop_now FLOAT;",
+            "ALTER TABLE group_signals ADD COLUMN source_type VARCHAR(10);",
+            "ALTER TABLE group_posts ADD COLUMN photo VARCHAR(300);",
+            "ALTER TABLE group_llm_drafts ADD COLUMN photo VARCHAR(300);",
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_investors_referral_code ON investors (referral_code);",
             "CREATE INDEX IF NOT EXISTS ix_investors_referred_by ON investors (referred_by);",
         ]

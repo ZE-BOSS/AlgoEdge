@@ -113,6 +113,36 @@ class BotAPI:
                                parse_mode="HTML", link_preview_options={"is_disabled": True},
                                reply_parameters=reply, reply_markup=markup, disable_notification=silent or None)
 
+    async def send_photo(self, chat_id: int, path: str, caption: str = "", reply_to: int | None = None,
+                         buttons: list | None = None) -> dict:
+        """A PNG from disk with an HTML caption (Telegram caps captions at 1024 characters; a longer
+        text goes as a reply to the photo)."""
+        if not self.token:
+            raise BotAPIError("sendPhoto", None, "GROUP_BOT_TOKEN is not set")
+        import json as _json
+        cap, rest = (caption, "") if len(caption) <= 1024 else ("", caption)
+        data = {"chat_id": str(int(chat_id)), "parse_mode": "HTML"}
+        if cap:
+            data["caption"] = cap
+        if reply_to:
+            data["reply_parameters"] = _json.dumps({"message_id": int(reply_to), "allow_sending_without_reply": True})
+        if buttons:
+            data["reply_markup"] = _json.dumps({"inline_keyboard": buttons})
+        await self._pace(int(chat_id))
+        try:
+            with open(path, "rb") as f:
+                r = await (await self._http()).post(f"{self.base}/bot{self.token}/sendPhoto", data=data,
+                                                    files={"photo": ("chart.png", f, "image/png")})
+            out = r.json()
+        except (OSError, httpx.HTTPError, ValueError) as e:
+            raise BotAPIError("sendPhoto", None, f"{type(e).__name__}: {e}") from e
+        if not out.get("ok"):
+            raise BotAPIError("sendPhoto", out.get("error_code"), out.get("description", ""))
+        msg = out.get("result") or {}
+        if rest:
+            await self.send(chat_id, rest, reply_to=msg.get("message_id"))
+        return msg
+
     async def edit(self, chat_id: int, message_id: int, text: str, buttons: list | None = None) -> Any:
         markup = {"inline_keyboard": buttons} if buttons is not None else None
         try:

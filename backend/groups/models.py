@@ -76,6 +76,11 @@ class GroupSignal(Base):
     tps_hit = Column(JSON, default=list)
     status = Column(String(16), default="OPEN")             # QUEUED / OPEN / CLOSED / CANCELLED / WITHDRAWN / SKIPPED
     result_r = Column(Float, nullable=True)
+    result_pips = Column(Float, nullable=True)              # what members see: pips (points) to the best TP hit, or the SL
+    track = Column(String(10), default="")                  # price = the bot follows the posted plan on live quotes
+    phase = Column(String(10), default="")                  # pending (limit not filled) / live
+    stop_now = Column(Float, nullable=True)                 # the stop members hold now (moves to entry at BE)
+    source_type = Column(String(10), default="")            # strategy / channel (admin only)
     message_id = Column(BigInteger, nullable=True)
     text = Column(Text, default="")
     send_at = Column(DateTime, nullable=True)
@@ -97,6 +102,7 @@ class GroupPost(Base):
     status = Column(String(12), default="QUEUED")           # QUEUED / SENT / FAILED
     error = Column(String(300), default="")
     signal_id = Column(BigInteger, nullable=True)
+    photo = Column(String(300), nullable=True)              # a PNG path: sent as a photo with `text` as its caption
     send_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
     sent_at = Column(DateTime, nullable=True)
@@ -133,6 +139,7 @@ class LLMDraft(Base):
     status = Column(String(12), default="PENDING")          # PENDING / POSTED / SKIPPED / ADMIN (scripts)
     admin_message_id = Column(BigInteger, nullable=True)
     facts = Column(JSON, default=dict)
+    photo = Column(String(300), nullable=True)              # a chart to post with the text
     created_at = Column(DateTime, server_default=func.now())
 
 

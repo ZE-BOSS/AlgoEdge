@@ -92,6 +92,11 @@ def env(monkeypatch):
     monkeypatch.delenv("GROUP_ADMIN_IDS", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    async def _nokey(provider):
+        return ""
+    monkeypatch.setattr(W, "provider_key", _nokey)
     eng = create_async_engine("sqlite+aiosqlite:///:memory:")
     sf = async_sessionmaker(eng, expire_on_commit=False)
 
@@ -102,7 +107,9 @@ def env(monkeypatch):
             for cid, tier in ((GEN, "GENERAL"), (VIP, "VIP"), (VVIP_CHAT, "VVIP")):
                 s.add(SignalGroup(chat_id=cid, title=tier.title(), chat_type="supergroup", tier=tier, posting=True,
                                   bot_status="administrator", can_post=True, can_invite=True, can_delete=True))
-            await S.save(s, {"admin_ids": [ADMIN]})
+            # the event-driven thread these tests were written for; the price tracker and the
+            # TP ladder have their own tests below
+            await S.save(s, {"admin_ids": [ADMIN], "track_signals": False, "strategy_tp_rr": []})
             await s.commit()
     run(setup())
     api = FakeAPI()
@@ -167,7 +174,7 @@ def test_templates_never_name_a_source():
              T.entry("EURUSD", "SELL", None, 1.09, [1.08], zone=(1.0850, 1.0860)),
              T.headsup("XAUUSD", "BUY", 2655.0, "above", 2645.0), T.tp_hit(1, 2660.0, 1.0, move_be=True),
              T.closed(-1.0, "stop hit"), T.cancelled("XAUUSD", "entry never reached"), T.withdrawn("XAUUSD", "BUY"),
-             T.day_summary([{"symbol": "XAUUSD", "side": "BUY", "status": "CLOSED", "result_r": 2.0}], "Mon"),
+             T.day_summary([{"symbol": "XAUUSD", "side": "BUY", "status": "CLOSED", "result_pips": 200.0}], "Mon"),
              T.RISK_PIN]
     for t in texts:
         for n in SOURCE_NAMES:
@@ -176,8 +183,19 @@ def test_templates_never_name_a_source():
 
 def test_entry_shows_chase_limit_and_risk_line():
     t = T.entry("XAUUSDm", "BUY", 2650.0, 2640.0, [2660.0], chase_limit=2651.33)
-    assert "GOLD" in t and "2,650.00" in t and "2,640.00" in t and "2,660.00" in t
-    assert "2,651.33" in t and "1-2%" in t
+    assert "GOLD" in t and "2,650" in t and "2,640" in t and "2,660" in t
+    assert "2,651.33" in t and "risk management" in t and "%" not in t
+    assert "100 pips" in t and "R)" not in t                    # stop and target in pips, never R
+
+
+def test_pips_per_market():
+    assert T.pip_unit("XAUUSDm") == (0.1, "pips") and T.pip_unit("EURUSD") == (0.0001, "pips")
+    assert T.pip_unit("USDJPY") == (0.01, "pips") and T.pip_unit("Wall Street 30")[1] == "points"
+    assert T.pip_unit("Volatility 90 (1s) Index")[1] == "points" and T.pip_unit("XAGUSD") == (0.01, "pips")
+    assert T.fmt_pips("XAUUSD", T.pips("XAUUSD", "SELL", 3640.0, 3636.0)) == "+40 pips"
+    assert T.closed(symbol="XAUUSD", side="BUY", result_pips=-80, key=1).startswith("❌")
+    assert T.closed(symbol="XAUUSD", side="BUY", result_pips=1.0, key=1).startswith("⚪")
+    assert "R" not in T.day_summary([{"symbol": "XAUUSD", "side": "BUY", "status": "CLOSED", "result_pips": 120}], "Tue").replace("Results", "")
 
 
 def test_writer_rejects_promises_and_source_words():
@@ -278,13 +296,13 @@ def test_headsup_then_signal_threads_and_withdrawn(env):
     run(router.on_open("strategy", "RQ_NYORB", "grp:3", "XAUUSD", "BUY", 2655.5, 2645.0, [2670.0]))
     run(bot.flush_outbox())
     sig_send = api.sent(VIP)[1]
-    assert sig_send[3] == hu_mid and "heads-up above" in sig_send[2]
+    assert sig_send[3] == hu_mid and "we were watching" in sig_send[2]
     # a second heads-up that is withdrawn
     run(router.on_headsup("strategy", "RQ_NYORB", "hu:slot2", "XAUUSD", "SELL", 2600.0, "below", 2610.0))
     run(router.on_withdrawn("hu:slot2"))
     run(bot.flush_outbox())
     withdrawn = api.sent(VIP)[-1]
-    assert "withdrawn" in withdrawn[2].lower() or "no trade" in withdrawn[2].lower()
+    assert "didn't come together" in withdrawn[2].lower() and "cancel" in withdrawn[2].lower()
     assert withdrawn[3] == api.sent(VIP)[-2][5]
 
 
@@ -942,7 +960,7 @@ def test_portal_pro_backtests_and_elite_orderflow(env, monkeypatch, tmp_path):
             await s.commit()
         r = (await c.get("/api/investor/vvip/backtests")).json()
         sysm = r["systems"]
-        assert len(sysm) == 1 and sysm[0]["label"] == "GOLD (XAUUSD) - system A" and sysm[0]["total_r"] == 2.0
+        assert len(sysm) == 1 and sysm[0]["label"] == "GOLD - system A" and sysm[0]["total_r"] == 2.0
         assert sysm[0]["curve"] == [1.0, 0.0, 2.0] and sysm[0]["months"]["2025-03"] == 2.0
         assert "RQ_NYORB" not in json.dumps(r) and "SECRET" not in json.dumps(r)
         assert (await c.post("/api/investor/vvip/backtests/request", json={"market": "Gold", "months": 12})).json()["ok"]
@@ -1109,3 +1127,194 @@ def test_portal_telegram_link_ties_accounts(env, monkeypatch):
     run(bot.on_private({"from": {"id": 7070, "first_name": "Ada"}, "chat": {"type": "private"}, "text": f"/start {tok}"}))
     mem = [m for m in run(_all(sf, GroupMember)) if m.telegram_id == 7070][0]
     assert mem.user_id == inv_id and "VVIP" in env["api"].sent(7070)[-1][2]
+
+
+# ── Dec 2026: pips, the price tracker, the TP ladder, reviews, VIP promo, content ──
+
+def _live(env, **patch):
+    async def go():
+        async with env["sf"]() as s:
+            await S.save(s, {"track_signals": True, "strategy_tp_rr": [0.5, 1.0, 2.0, 3.0], **patch})
+            await s.commit()
+    run(go())
+
+
+def test_strategy_signal_gets_the_tp_ladder_and_is_tracked_on_price(env):
+    sf, router, bot, api = env["sf"], env["router"], env["bot"], env["api"]
+    _live(env, signal_be_after_tp=2)
+    run(_route(sf, VIP))
+    # the bot's own targets are ignored for members: 0.5R / 1R / 2R / 3R on a 10-dollar (100 pip) stop
+    run(router.on_open("strategy", "RQ_NYORB", "grp:9", "XAUUSD", "BUY", 2650.0, 2640.0, [2700.0]))
+    run(bot.flush_outbox())
+    g = run(_all(sf, GroupSignal))[0]
+    assert g.tps == [2655.0, 2660.0, 2670.0, 2680.0] and g.track == "price" and g.phase == "live"
+    assert "+50 pips" in api.sent(VIP)[0][2] and "R)" not in api.sent(VIP)[0][2]
+    q = {"bid": 2656.0, "ask": 2656.2}
+
+    async def quote(sym):
+        return q
+    # a source TP event is ignored: the tracker follows the posted plan
+    run(router.on_event("grp:9", {"type": "tp", "n": 1, "price": 2700.0}))
+    assert run(router.track(quote)) == 1                    # TP1
+    q.update(bid=2661.0, ask=2661.2)
+    assert run(router.track(quote)) == 1                    # TP2 -> SL to entry
+    run(bot.flush_outbox())
+    texts = [c[2] for c in api.sent(VIP)]
+    assert "TP1" in texts[1] and "+50 pips" in texts[1]
+    assert "TP2" in texts[2] and "entry" in texts[2].lower()
+    g = run(_all(sf, GroupSignal))[0]
+    assert g.stop_now == 2650.0 and g.tps_hit == [1, 2]
+    q.update(bid=2649.9, ask=2650.1)                        # back to entry: closed at breakeven after TP2
+    run(router.track(quote))
+    run(bot.flush_outbox())
+    g = run(_all(sf, GroupSignal))[0]
+    assert g.status == "CLOSED" and g.result_pips == pytest.approx(100.0)
+    assert g.result_r == pytest.approx((0.5 + 1.0 + 0 + 0) / 4)
+    assert "after TP2" in api.sent(VIP)[-1][2] and "+100 pips" in api.sent(VIP)[-1][2]
+    assert run(router.track(quote)) == 0                    # closed signals are left alone
+
+
+def test_tracker_stop_loss_and_all_targets(env):
+    sf, router, bot, api = env["sf"], env["router"], env["bot"], env["api"]
+    _live(env)
+    run(_route(sf, VIP, source_type="channel", key="55"))
+    run(router.on_open("channel", "55", "ct:1", "XAUUSD", "SELL", 3640.0, 3650.0, [3636.0, 3632.0]))
+    run(router.on_open("channel", "55", "ct:2", "EURUSD", "BUY", 1.0850, 1.0830, [1.0870]))
+    run(bot.flush_outbox())
+    quotes = {"XAUUSD": {"bid": 3650.5, "ask": 3650.7}, "EURUSD": {"bid": 1.0871, "ask": 1.0872}}
+
+    async def quote(sym):
+        return quotes[sym]
+    run(router.track(quote))
+    run(bot.flush_outbox())
+    rows = {g.key: g for g in run(_all(sf, GroupSignal))}
+    assert rows["ct:1"].status == "CLOSED" and rows["ct:1"].result_pips == pytest.approx(-100.0)
+    assert rows["ct:2"].status == "CLOSED" and rows["ct:2"].result_pips == pytest.approx(20.0)
+    texts = " | ".join(c[2] for c in api.sent(VIP))
+    assert "−100 pips" in texts and "TP1" in texts and "+20 pips" in texts
+
+
+def test_tracker_fills_or_cancels_limit_signals(env):
+    sf, router, bot, api = env["sf"], env["router"], env["bot"], env["api"]
+    _live(env, pending_expiry_hours=1)
+    run(_route(sf, VIP, source_type="channel", key="55"))
+    run(router.on_open("channel", "55", "ct:1", "XAUUSD", "BUY", 3600.0, 3590.0, [3610.0], limit_order=True))
+    run(router.on_open("channel", "55", "ct:2", "XAUUSD", "SELL", 3700.0, 3710.0, [3690.0], limit_order=True))
+    run(bot.flush_outbox())
+    q = {"bid": 3599.8, "ask": 3600.0}
+
+    async def quote(sym):
+        return q
+    run(router.track(quote))
+    rows = {g.key: g for g in run(_all(sf, GroupSignal))}
+    assert rows["ct:1"].phase == "live" and rows["ct:2"].phase == "pending"
+    _backdate(sf, GroupSignal, created_at=datetime.utcnow() - timedelta(hours=2))
+    run(router.track(quote))
+    rows = {g.key: g for g in run(_all(sf, GroupSignal))}
+    assert rows["ct:2"].status == "CANCELLED" and rows["ct:1"].status == "OPEN"
+
+
+def test_channel_breakeven_instruction_moves_the_tracked_stop(env):
+    sf, router, bot = env["sf"], env["router"], env["bot"]
+    _live(env)
+    run(_route(sf, VIP, source_type="channel", key="55"))
+    run(router.on_open("channel", "55", "ct:1", "XAUUSD", "BUY", 3600.0, 3590.0, [3610.0, 3620.0]))
+    run(bot.flush_outbox())
+    run(router.on_event("ct:1", {"type": "be"}))
+    assert run(_all(sf, GroupSignal))[0].stop_now == 3600.0
+    # an early close by the provider (not at a stop or target) tells members to close now
+    run(router.on_event("ct:1", {"type": "closed", "exits": [3604.0], "how": "closed"}))
+    g = run(_all(sf, GroupSignal))[0]
+    assert g.status == "CLOSED" and g.result_pips == pytest.approx(40.0)
+
+
+def test_scheduler_day_lists_and_vip_promo_button(env):
+    bot, api, sf = env["bot"], env["api"], env["sf"]
+
+    async def go():
+        async with sf() as s:
+            await S.save(s, {"approval": "auto", "schedule": {"vip_promo": "Mon,Wed 18:00"}})
+            await s.commit()
+    run(go())
+    assert run(bot.scheduler_tick(datetime(2026, 11, 30, 18, 1, tzinfo=LAGOS))) == ["vip_promo"]     # Monday
+    assert "vip_promo" not in run(bot.scheduler_tick(datetime(2026, 12, 1, 18, 1, tzinfo=LAGOS)))    # Tuesday
+    run(bot.flush_outbox())
+    sent = api.sent(GEN)
+    assert len(sent) == 1 and api.sent(VIP) == []                     # the promo is for the free group only
+    assert sent[0][4][0][0]["url"] == "https://t.me/zemirah_bot?start=vip"
+
+
+def test_deep_link_start_vip_opens_the_join_flow(env):
+    bot, api = env["bot"], env["api"]
+    run(bot.on_private({"from": {"id": 4242, "first_name": "Ada"}, "text": "/start vip", "chat": {"type": "private"}}))
+    assert "Joining VIP" in api.sent(4242)[-1][2]
+
+
+def test_reviews_fall_back_to_numbers_and_content_ideas_reach_the_admin(env, monkeypatch):
+    bot, api, sf = env["bot"], env["api"], env["sf"]
+    import backend.groups.review as R
+
+    async def facts(symbols, kind):
+        return {"session": kind, "markets": [{"name": "GOLD", "symbol": "XAUUSD", "price": 3620.0,
+                                              "change_pips_label": "+120 pips", "resistance": 3650.0,
+                                              "support": 3600.0}]}, None
+    monkeypatch.setattr(R, "review_facts", facts)
+
+    async def go():
+        async with sf() as s:
+            await S.save(s, {"approval": "auto"})
+            await s.commit()
+    run(go())
+    assert "morning" in run(bot.scheduler_tick(datetime(2026, 12, 1, 7, 31, tzinfo=LAGOS)))
+    run(bot.flush_outbox())
+    t = api.sent(GEN)[-1][2]
+    assert "GOLD at 3,620" in t and "+120 pips" in t and "3,650" in t and "No signals" not in t
+    assert "content" in run(bot.scheduler_tick(datetime(2026, 12, 1, 9, 5, tzinfo=LAGOS)))
+    admin = api.sent(ADMIN)[-1][2]
+    assert "Content for today" in admin and "Screenshot needed" in admin
+    # every N days: not again tomorrow when set to 2
+    async def two():
+        async with sf() as s:
+            await S.save(s, {"content_every_days": 2})
+            await s.commit()
+    run(two())
+    assert "content" not in run(bot.scheduler_tick(datetime(2026, 12, 2, 9, 5, tzinfo=LAGOS)))
+    assert "content" in run(bot.scheduler_tick(datetime(2026, 12, 3, 9, 5, tzinfo=LAGOS)))
+
+
+def test_old_settings_get_the_new_schedule_and_persona(env):
+    sf = env["sf"]
+
+    async def go():
+        async with sf() as s:
+            await S.save(s, {"schedule": {"morning": "08:00", "midday": "12:30"}, "llm_provider": "anthropic",
+                             "persona": "You write short Telegram posts for a trading signal community run by X"})
+            await s.commit()
+            return await S.load(s)
+    cfg = run(go())
+    assert cfg["schedule"]["morning"] == "08:00" and cfg["schedule"]["afternoon"] == "12:30"
+    assert "midday" not in cfg["schedule"] and "night" in cfg["schedule"] and "content" in cfg["schedule"]
+    assert cfg["llm_provider"] == "auto" and "head trader" in cfg["persona"]
+
+
+def test_writer_tries_every_provider_with_a_key(monkeypatch):
+    calls = []
+
+    async def key(p):
+        return "k" if p in ("xai", "openai") else ""
+
+    async def raw(provider, system, prompt, model="", image_path=None, max_tokens=500):
+        calls.append(provider)
+        if provider == "xai":
+            raise RuntimeError("down")
+        return "Gold holding 3,620 support, watching 3,650 above."
+    monkeypatch.setattr(W, "provider_key", key)
+
+    async def raw_k(provider, *a, **kw):
+        if not await key(provider):
+            raise RuntimeError("no key")
+        return await raw(provider, *a, **kw)
+    monkeypatch.setattr(W, "raw", raw_k)
+    text, who = run(W.write({"llm_provider": "auto", "persona": "x"}, "t", {}))
+    assert who == "openai" and calls == ["xai", "openai"] and "3,620" in text
+    assert W.clean("Gold +2R today") is None and W.clean("Risk 1-2% per trade") is None

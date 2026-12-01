@@ -107,6 +107,18 @@ export default function Groups() {
           <code className="ct-mono">/claim {bot.claim_code}</code>. You'll then get join requests, drafts and alerts there.
         </div>
       )}
+      {bot.configured && (d?.tiers_missing || []).includes('VIP') && (
+        <div className="ct-note ct-note--warn">
+          There is <b>no VIP group</b> yet, so approved members get no invite. Create it below (Groups tab → Create a
+          group, tier VIP): the bot is added as admin automatically. Then add your broker partner link in Settings.
+        </div>
+      )}
+      {bot.configured && d?.writers && !Object.values(d.writers).some(Boolean) && (
+        <div className="ct-note ct-note--warn">
+          No AI key for the writer, so reviews and posts use plain templates. Add a Claude, Grok or OpenAI key in
+          Settings → AI (with the Live server selected).
+        </div>
+      )}
       {msg && <div className={`ct-note ${msg.ok ? 'ct-note--ok' : 'ct-note--err'}`} onClick={() => setMsg(null)}>{msg.text}</div>}
 
       <div className="ct-tabs">
@@ -480,6 +492,8 @@ function SettingsTab({ settings, act }) {
     ...settings,
     admin_ids_text: (settings.admin_ids || []).join(', '),
     links_text: Object.entries(settings.affiliate_links || {}).map(([b, u]) => `${b} = ${u}`).join('\n'),
+    review_text: (settings.review_symbols || []).join(', '),
+    ladder_text: (settings.strategy_tp_rr || []).join(', '),
     faq_text: (settings.faq || []).map((x) => `${x.q} = ${x.a}`).join('\n'),
   }));
   const save = useMutation(act((patch) => groupsApi.saveSettings(patch), 'Settings saved.'));
@@ -495,6 +509,11 @@ function SettingsTab({ settings, act }) {
       vip_min_balance: Number(s.vip_min_balance), vip_months: Number(s.vip_months), vvip_period_days: Number(s.vvip_period_days),
       vvip_levels: Object.fromEntries(Object.entries(s.vvip_levels || {}).map(([k, v]) => [k, Number(v)])),
       admin_contact: s.admin_contact, portal_url: s.portal_url, llm_provider: s.llm_provider,
+      review_symbols: s.review_text.split(',').map((x) => x.trim()).filter(Boolean),
+      strategy_tp_rr: s.ladder_text.split(/[\s,]+/).map(Number).filter((x) => x > 0),
+      signal_be_after_tp: Number(s.signal_be_after_tp) || 0, track_signals: !!s.track_signals,
+      charts: !!s.charts, content_every_days: Number(s.content_every_days) || 0,
+      pending_expiry_hours: Number(s.pending_expiry_hours) || 0,
       usdt_trc20_address: (s.usdt_trc20_address || '').trim(),
       admin_ids: s.admin_ids_text.split(/[\s,]+/).filter(Boolean).map(Number).filter(Boolean),
       affiliate_links: Object.fromEntries(pairs(s.links_text)),
@@ -511,7 +530,9 @@ function SettingsTab({ settings, act }) {
           <Field label="Money questions go to" hint="Shown when someone asks about payments"><input className="ct-input" placeholder="@yourname" value={s.admin_contact || ''} onChange={set('admin_contact')} /></Field>
           <Field label="Writer">
             <select className="ct-select" value={s.llm_provider} onChange={set('llm_provider')}>
-              <option value="anthropic">Claude, Grok as fallback</option><option value="xai">Grok, Claude as fallback</option>
+              <option value="auto">Any with a key (Claude, Grok, OpenAI)</option>
+              <option value="anthropic">Claude first</option><option value="xai">Grok first</option>
+              <option value="openai">OpenAI first</option><option value="none">Off (plain templates)</option>
             </select>
           </Field>
           <Field label="Written posts">
@@ -524,6 +545,15 @@ function SettingsTab({ settings, act }) {
           <Switch checked={s.moderate} onChange={set('moderate')} label="Delete links, phone numbers and 'DM me' posts" />
           <Switch checked={s.answer_faq} onChange={set('answer_faq')} label="Answer FAQ questions in groups" />
           <Switch checked={s.content_alerts} onChange={set('content_alerts')} label="Send me video ideas after big moments" />
+          <Switch checked={s.track_signals} onChange={set('track_signals')} label="Follow every posted signal on live prices (TP / SL / BE posts)" />
+          <Switch checked={s.charts} onChange={set('charts')} label="Attach chart screenshots to reviews and results" />
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, marginTop: 12 }}>
+          <Field label="Market reviews cover" hint="Broker symbols, comma separated"><input className="ct-input" value={s.review_text} onChange={set('review_text')} /></Field>
+          <Field label="Our strategies' TPs (× the stop)" hint="e.g. 0.5, 1, 2, 3 - empty = the bot's own"><input className="ct-input ct-mono" value={s.ladder_text} onChange={set('ladder_text')} /></Field>
+          <Field label="Tell members SL to entry after TP" hint="0 = never"><input className="ct-input" type="number" value={s.signal_be_after_tp ?? 2} onChange={set('signal_be_after_tp')} /></Field>
+          <Field label="Cancel an unfilled limit after (hours)"><input className="ct-input" type="number" value={s.pending_expiry_hours ?? 12} onChange={set('pending_expiry_hours')} /></Field>
+          <Field label="Content ideas every (days)" hint="TikTok / Instagram / X plan to your Telegram. 0 = off"><input className="ct-input" type="number" value={s.content_every_days ?? 1} onChange={set('content_every_days')} /></Field>
         </div>
         <Field label="Persona (how the writer sounds)"><textarea className="ct-textarea" rows={4} value={s.persona || ''} onChange={set('persona')} /></Field>
       </Card>
