@@ -25,6 +25,8 @@ KEYS = ("be_after_tp", "trail_ladder", "max_legs", "sl_fraction", "split_weights
 async def main() -> int:
     rec = json.loads(Path(sys.argv[1]).read_text())
     apply = "--apply" in sys.argv
+    enable = "--enable" in sys.argv                 # switch KEEP groups on (they may have been dropped earlier)
+    only = sys.argv[sys.argv.index("--only") + 1].lower() if "--only" in sys.argv else ""
     extra = {}
     for i, x in enumerate(sys.argv):
         if x == "--set" and i + 1 < len(sys.argv):
@@ -45,6 +47,8 @@ async def main() -> int:
                                      for k, c in chans.items()}, indent=1, default=str))
             print(f"backup: {p.resolve()}")
         for cid, r in rec.items():
+            if only and only not in (r.get("title") or "").lower():
+                continue
             c = chans.get(cid)
             if c is None:
                 print(f"  {r['title']}: not on this instance")
@@ -57,8 +61,12 @@ async def main() -> int:
             old = dict(c.rules or {})
             new = {**old, **{k: r["rules"][k] for k in KEYS}, **extra}
             diff = ", ".join(f"{k} {old.get(k)!r} -> {new[k]!r}" for k in (*KEYS, *extra) if old.get(k) != new[k])
+            if enable and not c.enabled:
+                diff = (diff + ", " if diff else "") + "enabled False -> True"
             print(f"  KEEP {c.title[:34]:34s} {diff or 'no change'}")
             if apply:
+                if enable:
+                    c.enabled = True
                 c.rules = new
                 flag_modified(c, "rules")
         if apply:
