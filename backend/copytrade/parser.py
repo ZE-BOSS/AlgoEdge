@@ -267,7 +267,10 @@ def _norm(text: str) -> str:
 _FLAT = re.compile(
     r"^\W*(FULLY\s+)?CLOSED\s+ALL\s+(MY\s+|THE\s+|OUR\s+)?(TRADES|POSITIONS|ENTRIES)\b|\bFULLY\s+CLOSED\s+(ALL|EVERYTHING|THE TRADE|MY)\b|"
     r"\b(BUY|SELL|TRADE)\s+FULL(Y)?\s+CLOSE(D)?\b|\bFULL\s+CLOSE\b|\bCLOSED\s+(MY\s+)?(LAST|FINAL|REMAINING)\s+(POSITION|ENTRY|ENTRIES|TRADE)S?\b|"
-    r"\bOUT\s+OF\s+(ALL\s+)?(THIS|THE|MY|ALL|OUR)\s+(TRADES?|POSITIONS?|ENTRIES)\s+NOW\b")
+    r"\bOUT\s+OF\s+(ALL\s+)?(THIS|THE|MY|ALL|OUR)\s+(TRADES?|POSITIONS?|ENTRIES)\s+NOW\b|"
+    # The Inner Circle Trader: "Can close trade same profit", "Can close trade 30 pips loss",
+    # "Trade active can close 20 pips loss", "Trade close 40 pips boom boom"
+    r"\b(?<!T\s)(?<!NOT\s)CAN\s+CLOSE\b|^\W*TRADE\s+CLOSE(D)?\b")
 
 
 def _management(up: str) -> ParsedSignal | None:
@@ -319,7 +322,8 @@ def _management(up: str) -> ParsedSignal | None:
     # pending orders: cancelling / closing / adjusting / removing LIMIT or STOP ORDERS
     # touches only unfilled orders - "closing buy limit orders" must never close a position
     if re.search(r"\b(CANCEL\w*|CLOS\w*|ADJUST\w*|REMOV\w*|DELET\w*|PULL\w*)\b[^|]{0,20}?\b(BUY|SELL)?\s*(LIMIT|STOP|PENDING)\s*ORDERS?\b", now) \
-            or re.search(r"\b(CANCEL|DELETE|REMOVE)\b.*\b(ORDER|LIMIT|PENDING|SIGNAL|ENTRY|SETUP|IT)\b|\b(CANCEL|DELETE)\b\s*$", now):
+            or re.search(r"\b(CANCEL|DELETE|REMOVE)\b.*\b(ORDER|LIMIT|PENDING|SIGNAL|ENTRY|SETUP|IT)\b|\b(CANCEL|DELETE)\b\s*$", now) \
+            or re.search(r"\b(ORDERS?|LIMITS?|PENDING|SETUP|SIGNAL)\s+(CANCEL\w*|DELET\w*|REMOV\w*)", now):
         p.kind = "CANCEL"
         return p
     if re.search(r"\bSTILL HOLDING\b|\bHOLDING (MY )?(BUY|SELL) LIMIT|LIMIT ORDERS? READY|\bI'M LIVE\b|REACHED MY ZONE", up):
@@ -374,7 +378,7 @@ def _management(up: str) -> ParsedSignal | None:
         r"|" + BE_WORD + r"\s*(IS\s*|FULLY\s*|NOW\s*)?(SET|ON|ACTIVE|DONE)\b"
         r"|\b(SET|SETTING)\s+" + BE_WORD +
         r"|" + BE_WORD + r"\s+ON\s+ALL\b|\bRISK[\s-]*FREE\b|\bZERO+\s*RISK\w*|\bREDUCE\s*(THE\s*)?RISK\b[^|]{0,15}\bZERO\b"
-        r"|\bNO (MORE )?RISK\b|\bSL\b[^|]{0,15}\b(ABOVE|BELOW)\b[^|]{0,15}\bENTR\w*"
+        r"|\bNO MORE RISK\b|\bSL\b[^|]{0,15}\b(ABOVE|BELOW)\b[^|]{0,15}\bENTR\w*"
         r"|\bMAKE SURE\b[^|]{0,30}" + BE_WORD + r"|^\W*" + BE_WORD + r"\W*(NOW+)?\W*$|(?:^|\|)\W*" + BE_WORD + r"\W*NOW+\W*(?=\||$)"
         r"|\b(ON|AT|RUNNING|ABOVE|BELOW)\s+" + BE_WORD, now)
     if be and not _NEGATED.search(now):

@@ -74,6 +74,14 @@ from backend.copytrade.parser import parse_message as _P
     ("One entry hit breakeven", "INFO"),
     ("Breakeven hit", "INFO"),
     ("Don't close all trades now", "NONE"),
+    # The Inner Circle Trader (public history Aug-Dec 2026)
+    ("Can close trade same profit ✅", "CLOSE"),
+    ("Can close trade 30 pips loss✅", "CLOSE"),
+    ("Trade active can close 20 pips loss✅", "CLOSE"),
+    ("Trade close 40 pips boom boom ✅", "CLOSE"),
+    ("Order delete✅", "CANCEL"),
+    ("Account Management service Available 👉 Best signal VIP best team\nNo loss no risk", "NONE"),
+    ("You can't close now, hold", "NONE"),
 ])
 def test_live_admin_follow_ups(text, kind):
     assert _P(text).kind == kind
