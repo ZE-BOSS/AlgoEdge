@@ -75,7 +75,11 @@ def simulate(c, h, l_, sig, L, k, T, stop_mult, spread, o=None):
                 break
             zj = (cs[j] - cs[j - L]) / (sig[j] * math.sqrt(L)) if sig[j] > 0 else 0.0
             if zj * d <= 0:
-                px = c[j]
+                if o is not None and j + 1 < n:          # the engine closes at the next bar's open
+                    j += 1
+                    px = o[j]
+                else:
+                    px = c[j]
                 break
             j += 1
         if px is None:
