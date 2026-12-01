@@ -109,6 +109,7 @@ class GroupRouter:
                 # whatever targets the bot itself trades
                 risk, sg = abs(float(entry) - float(sl)), (1 if side == "BUY" else -1)
                 tps = [float(entry) + sg * k * risk for k in sorted(ladder)]
+            tps = list(tps)[:5]                                 # the post shows five targets: follow those five
             track = "price" if cfg.get("track_signals", True) else ""
             pending = bool(limit_order or zone)
             for route, group in await self._routes(s, source_type, source_key, symbol):
