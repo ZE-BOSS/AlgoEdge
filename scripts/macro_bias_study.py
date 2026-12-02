@@ -154,6 +154,8 @@ def main() -> int:
                 if abs(s) >= 3:
                     sig[x["day"]] = int(np.sign(s))
             signals[("ALL>=3", n)] = sig
+        signals[("LONG", 0)] = {x["day"]: 1 for x in S}       # control: buy every session
+        signals[("SHORT", 0)] = {x["day"]: -1 for x in S}     # control: sell every session
         p1 = []
         for key, sig in signals.items():
             row = []
@@ -164,7 +166,9 @@ def main() -> int:
             p1.append((key, row))
         for key, (tr, te) in p1:
             flag = "  <- holds" if tr[2] > 0.03 and te[2] > 0.03 and tr[0] >= 40 else ""
-            print(f"  {key[0]:7s} {key[1]:2d}d  n {tr[0]:3d} hit {tr[1]:4.0%} {tr[2]:+.3f} | "
+            sg = signals[key]
+            longs = sum(1 for v in sg.values() if v > 0) / max(1, len(sg))
+            print(f"  {key[0]:7s} {key[1]:2d}d long {longs:4.0%}  n {tr[0]:3d} hit {tr[1]:4.0%} {tr[2]:+.3f} | "
                   f"n {te[0]:3d} hit {te[1]:4.0%} {te[2]:+.3f}{flag}", flush=True)
 
         print("  Part 2 - trades in the called direction (signal, entry pullback p, stop s, target t; ATR units)",
