@@ -285,6 +285,8 @@ def s3_zeroloss(D, p, ctx):
         return sigs, (b >= 50, b <= 50), (b >= 90, b <= 10)
     if p["tp"] == "ind50":
         return sigs, (b >= 50, b <= 50), None
+    if p["tp"] == "ind90":                               # everything out when blue reaches 90 (10 for sells)
+        return sigs, (b >= 90, b <= 10), None
     return sigs, None, None
 
 
