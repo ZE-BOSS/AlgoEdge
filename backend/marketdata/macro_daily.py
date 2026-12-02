@@ -55,17 +55,19 @@ _mem: dict[str, pd.Series] = {}
 # ------------------------------------------------------------------------------------------ download
 def _get(url: str) -> str:
     """GET as text. curl over IPv4 first: on the VPS Python's HTTPS stalls on IPv6 (FRED read-timed out every
-    time), curl -4 does not. requests is the fallback where curl is missing."""
+    time), curl -4 does not. requests is the fallback where curl is missing. No custom user agent: FRED refuses
+    browser-looking agents from the VPS (checked 2 Dec 2026)."""
     import shutil
     import subprocess
     if shutil.which("curl"):
-        r = subprocess.run(["curl", "-4", "-sSL", "--fail", "--max-time", str(TIMEOUT_S), "-A",
-                            "Mozilla/5.0 (AlgoEdge macro)", url], capture_output=True, text=True, timeout=TIMEOUT_S + 5)
+        # curl's own user agent: FRED drops any browser-looking agent from the VPS (timeout / HTTP/2 reset)
+        r = subprocess.run(["curl", "-4", "-sSL", "--fail", "--retry", "1", "--max-time", str(TIMEOUT_S), url],
+                           capture_output=True, text=True, timeout=2 * TIMEOUT_S + 10)
         if r.returncode == 0 and r.stdout:
             return r.stdout
         raise RuntimeError(f"curl exit {r.returncode}: {r.stderr.strip()[:160]}")
     import requests
-    resp = requests.get(url, timeout=TIMEOUT_S, headers={"User-Agent": "Mozilla/5.0 (AlgoEdge macro)"})
+    resp = requests.get(url, timeout=TIMEOUT_S)
     resp.raise_for_status()
     return resp.text
 
