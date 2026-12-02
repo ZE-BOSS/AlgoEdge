@@ -53,6 +53,8 @@ def main() -> int:
     ap.add_argument("--end", default=datetime.now(timezone.utc).strftime("%Y-%m-%d"))
     ap.add_argument("--split", default="2026-07-15")
     ap.add_argument("--lag", type=int, default=1)
+    ap.add_argument("--yield-lag", type=int, default=0,
+                    help="lag for DFII10/DGS10/T10YIE only (0 = --lag): FRED posts yields a day late, so live sees D-2")
     ap.add_argument("--symbol", default="XAUUSD")
     ap.add_argument("--out", default=str(ROOT / "data" / "gold_macro_results.json"))
     ap.add_argument("--keys", default="", help="only these signal names (comma list, exact), e.g. EURUSD,SHORT")
@@ -82,8 +84,9 @@ def main() -> int:
     def change(name, d, n):
         s = drv[name]
         s = s[s.index < d]
-        if a.lag > 1:
-            s = s.iloc[:-(a.lag - 1)] if len(s) > a.lag - 1 else s.iloc[:0]
+        lag = a.yield_lag if (a.yield_lag and name in ("DFII10", "DGS10", "T10YIE")) else a.lag
+        if lag > 1:
+            s = s.iloc[:-(lag - 1)] if len(s) > lag - 1 else s.iloc[:0]
         if len(s) <= n:
             return None
         return float(s.iloc[-1] - s.iloc[-1 - n])
@@ -188,7 +191,7 @@ def main() -> int:
     grid = list(itertools.product(WINDOWS, (0, 0.1, 0.2, 0.3, 0.5), (0.25, 0.4, 0.6, 1.0),
                                   (0.5, 1.0, 1.5, 0), ("touch",), (12, 0)))
     grid = [g for g in grid if not (g[1] == 0 and g[5])]
-    print(f"{len(keys)} signals x {len(grid)} entry/exit settings, lag {a.lag}", flush=True)
+    print(f"{len(keys)} signals x {len(grid)} entry/exit settings, lag {a.lag}, yield lag {a.yield_lag or a.lag}", flush=True)
     for key in keys:
         side = signals[key]
         for wname, p, s, t, entry, vh in grid:
