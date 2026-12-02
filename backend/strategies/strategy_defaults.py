@@ -78,6 +78,8 @@ NO_MEASURED_TARGET: frozenset[str] = frozenset({
     "RQ_SigmaBreakout_v1", "RQ_DailyVWAP_v1",
     # quant lab: exits at the next cash close without a signal
     "QL_IBS_v1", "QL_DipBuy_v1",
+    # gold macro bias: out at the end of its New York window (12:00)
+    "QL_GoldMacro_v1",
     # TradingView mirror: exits at the opposite zone / after 100 candles
     "ZeroLossBoomCrash_v32", })
 
@@ -260,12 +262,11 @@ STRATEGY_DEFAULTS: dict[str, dict[str, Any]] = {
                     "+209% PF 1.92 DD 14%; Deriv 2024-26 NAS PF 1.99, SPX PF 2.10 after financing.",
     },
     "QL_GoldMacro_v1": {
-        "tp_count": 1, "tp1_rr": round(1.5 / 0.4, 4), "min_rr": round(1.5 / 0.4, 4),
+        "tp_count": 1, "tp1_rr": 40.0,
         "be_mode": "NONE", "trail_method_tp1": "NONE", "trail_mode": "NONE",
-        "evidence": "scripts/gold_macro_study.py, Deriv XAUUSD M5 Jan-Dec 2026, spread paid: sell at 03:00 NY when "
-                    ">=3 of real yield / 10y yield / breakeven / VIX / EURUSD (5-day changes, data before the day) "
-                    "point down; stop 0.4x, target 1.5x the avg 03:00-16:00 range, out at 16:00. 54 trades, 65% "
-                    "win, +34.4R, PF 3.14, DD 2.2R; +0.60/+0.69R per trade before/after 15 Jul.",
+        "evidence": "scripts/gold_macro_study.py --yield-lag 2 (live data timing), Deriv XAUUSD M5 Jan-Dec 2026, spread "
+                    "paid: 08:00-12:00 NY sell a 0.2x-range rally unless the 10y real yield fell; stop 0.4x range, out "
+                    "at 12:00. 93 trades, 60% win, +50.7R, DD 3.1R; +0.64/+0.41R per trade before/after 15 Jul.",
     },
     "RQ_SigmaBreakout_v1": {
         "tp_count": 1, "tp1_rr": 40.0,

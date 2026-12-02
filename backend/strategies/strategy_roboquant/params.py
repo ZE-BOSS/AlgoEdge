@@ -373,24 +373,26 @@ class QLGoldMacroParams:
     `stop_atr` and a target `target_atr` x that range (0 = no target), and closed at the
     window's end. At most one trade a day.
 
-    Defaults = the version that held up best (scripts/gold_macro_study.py, Deriv XAUUSD M5, Jan-Dec 2026):
-    sell gold at 03:00 New York on days when at least 3 of the 5 series, over 5 days, point down; stop 0.4 x
-    the average 03:00-16:00 range, target 1.5 x, else out at 16:00. 54 trades, 65% won, +34.4R, PF 3.14,
-    max drawdown 2.2R; +0.60 / +0.69R per trade before / after 15 Jul, and +0.44 / +0.47R per trade better
-    than selling every day with the same entry and exit (gold tended to fall in US hours in 2026)."""
+    Defaults = the version that held up best with the data timing live trading gets (yields 2 business days
+    old, scripts/gold_macro_study.py --yield-lag 2, Deriv XAUUSD M5, Jan-Dec 2026): between 08:00 and 12:00
+    New York, sell the first rally of 0.2 x the 14-day average 08:00-12:00 range above 08:00's open, unless
+    the 10-year real yield fell (gold-bullish); stop 0.4 x that range, out at 12:00. 93 trades, 60% won,
+    +50.7R, max drawdown 3.1R, +0.64 / +0.41R per trade before / after 15 Jul; every neighbouring stop and
+    target setting was positive in both halves, and it beat selling every day at the same entry and exit.
+    """
     timeframe: str = "M5"
-    signal: str = "SHORT_IF_ALL>=3"
+    signal: str = "SHORT_UNLESS_real10"
     """ALL>=3, ALL>=4, FRED>=3, YIELDS+USD, real10, nom10, be10, vix, eurusd; SHORT / LONG (every day); or
     SHORT_IF_<one of those>, SHORT_UNLESS_<...>, LONG_IF_<...> (see macro_daily.side_for)."""
-    lookback_days: int = 5
-    window_start: int = 300
+    lookback_days: int = 1
+    window_start: int = 800
     """HHMM New York time."""
-    window_end: int = 1600
+    window_end: int = 1200
     entry_until: int = 0
     """HHMM New York time after which no new entry is taken; 0 = the window's end."""
-    pullback_atr: float = 0.0
+    pullback_atr: float = 0.2
     stop_atr: float = 0.40
-    target_atr: float = 1.5
+    target_atr: float = 0.0
     atr_days: int = 14
     min_atr_days: int = 5
     yields_lag_days: int = 2
