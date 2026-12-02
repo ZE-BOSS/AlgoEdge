@@ -34,6 +34,14 @@ THEORY = {"DFII10": -1, "DGS10": -1, "T10YIE": +1, "VIXCLS": +1, "EURUSD": +1}
 WINDOWS = {"ny": (time(9, 30), time(16, 0)), "us_am": (time(8, 0), time(12, 0)), "london_ny": (time(3, 0), time(16, 0))}
 
 
+def _months(tr):
+    m = {}
+    for x in tr:
+        k = datetime.fromtimestamp(x["t"], timezone.utc).strftime("%m")
+        m[k] = round(m.get(k, 0.0) + x["R"], 2)
+    return m
+
+
 def fred(series, start):
     from macro_bias_study import fred as _f
     return _f(series, start)
@@ -47,6 +55,7 @@ def main() -> int:
     ap.add_argument("--lag", type=int, default=1)
     ap.add_argument("--symbol", default="XAUUSD")
     ap.add_argument("--out", default=str(ROOT / "data" / "gold_macro_results.json"))
+    ap.add_argument("--keys", default="", help="only these signal names (comma list, exact), e.g. EURUSD,SHORT")
     a = ap.parse_args()
     import backend  # noqa: F401
     import MetaTrader5 as mt5
@@ -99,6 +108,14 @@ def main() -> int:
                                        else 0) for d, v in votes.items()}
     signals[("LONG", 0)] = {d: 1 for d in days}
     signals[("SHORT", 0)] = {d: -1 for d in days}
+    # combinations with the New York-hours drift (gold has tended to fall in US hours): does the macro side add
+    # anything beyond always selling?
+    for (name, n), side in list(signals.items()):
+        if name in ("LONG", "SHORT"):
+            continue
+        signals[(f"SHORT_IF_{name}", n)] = {d: -1 for d, v in side.items() if v == -1}
+        signals[(f"SHORT_UNLESS_{name}", n)] = {d: -1 for d, v in side.items() if v != 1}
+        signals[(f"LONG_IF_{name}", n)] = {d: 1 for d, v in side.items() if v == 1}
 
     # ---- per-day window index ranges and the 14-day average window range
     win_idx = {}
@@ -162,8 +179,12 @@ def main() -> int:
         return out
 
     results = []
-    keys = [k for k in signals if k[0] in ("ALL>=3", "ALL>=4", "EURUSD", "DFII10", "YIELDS+USD", "FRED>=3", "LONG", "SHORT")
-            or (k[0] in ("DGS10", "T10YIE", "VIXCLS") and k[1] in (1, 3))]
+    if a.keys:
+        want = {x.strip() for x in a.keys.split(",") if x.strip()}
+        keys = [k for k in signals if k[0] in want]
+    else:
+        keys = [k for k in signals if k[0] in ("ALL>=3", "ALL>=4", "EURUSD", "DFII10", "YIELDS+USD", "FRED>=3", "LONG",
+                                                "SHORT") or (k[0] in ("DGS10", "T10YIE", "VIXCLS") and k[1] in (1, 3))]
     grid = list(itertools.product(WINDOWS, (0, 0.1, 0.2, 0.3, 0.5), (0.25, 0.4, 0.6, 1.0),
                                   (0.5, 1.0, 1.5, 0), ("touch",), (12, 0)))
     grid = [g for g in grid if not (g[1] == 0 and g[5])]
@@ -175,18 +196,41 @@ def main() -> int:
             m_all, m_tr, m_te = metrics(tr, split_t)
             results.append({"signal": key, "window": wname, "p": p, "s": s, "t": t, "entry": entry, "valid_to": vh,
                             "all": m_all, "train": m_tr, "test": m_te, "x1": compound(tr, 1), "x2": compound(tr, 2),
-                            "x5": compound(tr, 5)})
+                            "x5": compound(tr, 5), "long": metrics([x for x in tr if x["d"] > 0]),
+                            "short": metrics([x for x in tr if x["d"] < 0]), "months": _months(tr)})
     # limit-fill reference for the leaders
     Path(a.out).write_text(json.dumps([dict(r, signal=list(r["signal"])) for r in results]))
+    # which signal beats selling every day with the SAME entry/exit, in both halves?
+    ctl = {(c["window"], c["p"], c["s"], c["t"], c["valid_to"]): c for c in results if c["signal"][0] == "SHORT"}
+    beat = []
+    for r in results:
+        c = ctl.get((r["window"], r["p"], r["s"], r["t"], r["valid_to"]))
+        if not c or r["signal"][0] in ("LONG", "SHORT") or r["train"].get("n", 0) < 30 or r["test"].get("n", 0) < 20:
+            continue
+        d1 = r["train"]["E"] - c["train"].get("E", 0)
+        d2 = r["test"]["E"] - c["test"].get("E", 0)
+        dR = r["all"]["R"] - c["all"].get("R", 0)
+        beat.append((min(d1, d2), d1, d2, dR, r))
+    beat.sort(key=lambda x: -x[0])
+    print(f"\n== beats sell-every-day (same entry/exit) by R per trade in BOTH halves: "
+          f"{sum(1 for b in beat if b[0] > 0)} of {len(beat)}", flush=True)
+    for m_, d1, d2, dR, r in beat[:15]:
+        print(f"  {r['signal'][0]:22s}{r['signal'][1]:2d}d {r['window']:9s} p{r['p']:.2f} s{r['s']:.2f} t{r['t']:.2f} "
+              f"valid<{r['valid_to'] or 'end'}  +{d1:.2f}/+{d2:.2f} R/trade, total R {dR:+.1f} vs control\n"
+              f"    ALL {fmt(r['all'])}\n    2nd {fmt(r['test'])}\n    months {r['months']}", flush=True)
 
     def show(rows, title, k=12):
         print(f"\n== {title}", flush=True)
         for r in rows[:k]:
+            ctl = next((c for c in results if c["signal"][0] == "SHORT" and all(c[x] == r[x] for x in
+                        ("window", "p", "s", "t", "valid_to"))), None)
             print(f"  {r['signal'][0]:10s}{r['signal'][1]:2d}d {r['window']:9s} p{r['p']:.2f} s{r['s']:.2f} t{r['t']:.2f} "
-                  f"valid<{r['valid_to'] or 'end'}\n    ALL {fmt(r['all'])}\n    1st {fmt(r['train'])}\n    2nd {fmt(r['test'])}",
-                  flush=True)
+                  f"valid<{r['valid_to'] or 'end'}\n    ALL {fmt(r['all'])}\n    1st {fmt(r['train'])}\n    2nd {fmt(r['test'])}"
+                  f"\n    longs {fmt(r['long'])}\n    shorts {fmt(r['short'])}"
+                  + (f"\n    sell-every-day, same entry/exit: ALL {fmt(ctl['all'])} | 2nd E{ctl['test'].get('E', 0):+.2f}"
+                     if ctl else ""), flush=True)
 
-    ok = [r for r in results if r["train"].get("n", 0) >= 40 and r["signal"][0] not in ("LONG", "SHORT")]
+    ok = [r for r in results if r["train"].get("n", 0) >= 30 and r["signal"][0] not in ("LONG", "SHORT")]
     show(sorted(ok, key=lambda r: -r["train"]["E"]), "best expectancy on the first half")
     show(sorted(ok, key=lambda r: -r["train"]["R"]), "best total R on the first half")
     hw = [r for r in ok if r["train"]["wr"] >= 0.6]
