@@ -47,6 +47,7 @@ export const STRATEGY_OPTIONS = [
   ['QL_IBS_v1', 'IBS Mean Reversion (quant lab, US indices)', 'ql_ibs'],
   ['QL_DipBuy_v1', 'Dip-Buy Combo: IBS / cumRSI / 3-down (quant lab, NAS & SPX)', 'ql_dipbuy'],
   ['QL_GoldMacro_v1', 'Gold Macro Bias: yields / VIX / dollar set the day (quant lab, XAUUSD)', 'ql_gold_macro'],
+  ['VID_ZeroLoss_v1', 'Zero-Loss LWMA / RSI(1) (video port, EURUSD & BTCUSD H1)', 'vid_zero_loss'],
   ['RQ_DailyVWAP_v1', 'Daily Anchored VWAP (roboquant)', 'rq_daily_vwap'],
   ['RQ_FridayRevisit_v1', 'Friday Range Revisit Monday Short (roboquant)', 'rq_friday_revisit'],
   ['RQ_M30ORB_v1', 'M30 ORB + M5 Breakout (roboquant)', 'rq_m30_orb'],

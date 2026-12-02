@@ -399,3 +399,32 @@ class QLGoldMacroParams:
     """Yields (real, nominal, breakeven) are read up to this many business days before the trading day: 2 =
     what FRED has published by 03:00 New York (Treasury itself refuses the VPS). VIX and EURUSD use the day
     before."""
+
+
+@dataclass
+class VIDZeroLossParams:
+    """"Zero Loss" LWMA / RSI(1) strategy from YouTube (video report, Dec 2026; scripts/video_strats.py strategy 3),
+    rebuilt for real markets on H1.
+
+    Black line = LWMA(10) of the close. Blue line = LWMA(10) of RSI(1), shifted one bar (RSI(1) is 100 on an up
+    close, 0 on a down close, 50 unchanged). Buy when a candle closes back above the black line after blue was at
+    or below `blue_level` within the last `lookback` bars; sell is the mirror (close below black, blue at or above
+    100 - `blue_level`). Entered at the next bar's open. Optional Awesome Oscillator condition (`ao_pct` < 100: AO
+    in the bottom/top `ao_pct`% of its 100-bar range within the same lookback) - the video's third condition.
+    Stop `stop` = "swing" (beyond the last 10 bars' extreme by 0.1 ATR(14)) or "atr<K>" (K x ATR(14) from entry).
+    Exit when blue reaches `exit_blue` (100 - `exit_blue` for sells), at that bar's close, or after `max_hold_bars`.
+
+    The video (V75 M15, AO on, exits at blue 50 and 90) lost -14.4R in 2026. Defaults = what held up on real
+    markets: H1, blue <= 20 within 3 bars, AO off, swing stop, single exit at blue 90. Deriv EURUSD H1 Jan-Dec
+    2026, spread paid: 60 trades, 32% win, +45.5R, max DD 6.6R, +0.76 / +0.75R per trade before / after 15 Jul.
+    The same rule untouched: BTCUSD H1 +0.66R (89 trades, both halves positive), GBPUSD +0.22R; it lost on
+    XAUUSD (-0.13R) and USDJPY (-0.43R), so it is not a universal edge."""
+    timeframe: str = "H1"
+    blue_level: float = 20.0
+    lookback: int = 3
+    ao_pct: float = 100.0
+    """100 = AO condition off."""
+    stop: str = "swing"
+    """"swing" or "atr<K>", e.g. "atr2"."""
+    exit_blue: float = 90.0
+    max_hold_bars: int = 200

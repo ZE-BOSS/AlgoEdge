@@ -80,6 +80,8 @@ NO_MEASURED_TARGET: frozenset[str] = frozenset({
     "QL_IBS_v1", "QL_DipBuy_v1",
     # gold macro bias: out at the end of its New York window (12:00)
     "QL_GoldMacro_v1",
+    # video port: exits when the blue line reaches 90 (10 for sells)
+    "VID_ZeroLoss_v1",
     # TradingView mirror: exits at the opposite zone / after 100 candles
     "ZeroLossBoomCrash_v32", })
 
@@ -267,6 +269,14 @@ STRATEGY_DEFAULTS: dict[str, dict[str, Any]] = {
         "evidence": "scripts/gold_macro_study.py --yield-lag 2 (live data timing), Deriv XAUUSD M5 Jan-Dec 2026, spread "
                     "paid: 08:00-12:00 NY sell a 0.2x-range rally unless the 10y real yield fell; stop 0.4x range, out "
                     "at 12:00. 93 trades, 60% win, +50.7R, DD 3.1R; +0.64/+0.41R per trade before/after 15 Jul.",
+    },
+    "VID_ZeroLoss_v1": {
+        "tp_count": 1, "tp1_rr": 40.0,
+        "be_mode": "NONE", "trail_method_tp1": "NONE", "trail_mode": "NONE",
+        "evidence": "Video 'Zero Loss' LWMA(10)/RSI(1) rebuilt on H1 (scripts/vs_port_check.py), Deriv Jan-Dec 2026, spread "
+                    "paid: blue<=20 within 3 bars then a close back across LWMA(10), AO off, swing stop, out at blue 90. "
+                    "EURUSD H1 60 trades, 32% win, +45.5R, DD 6.6R, +0.76/+0.75R per trade before/after 15 Jul; "
+                    "BTCUSD H1 +0.66R (89 trades). Loses on XAUUSD and USDJPY.",
     },
     "RQ_SigmaBreakout_v1": {
         "tp_count": 1, "tp1_rr": 40.0,

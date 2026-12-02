@@ -7,6 +7,7 @@ on the same stateless window framework as the roboquant ports.
     QL_IBS_v1     IBS mean reversion at the US cash close            M30 (US index CFDs)
     QL_DipBuy_v1  IBS / cumulative RSI(2) / 3-down union, SMA5 exit  M30 (US index CFDs)
     QL_GoldMacro_v1  yesterday's yields / VIX / dollar set the day's side, pullback entry  M5 (gold)
+    VID_ZeroLoss_v1  "Zero Loss" LWMA / RSI(1) from the video report, single blue-line exit  H1 (EURUSD, BTCUSD)
 
 Everything is recomputed from the window on every call (the US cash-session
 daily bars are rebuilt from M30 bars), so the live feed and a backtest that
@@ -22,7 +23,7 @@ from backend.strategies.core.trail import to_epoch
 from backend.strategies.registry import register_strategy
 from backend.strategies.strategy_roboquant import common as c
 from backend.strategies.strategy_roboquant.engine import _RQBase
-from backend.strategies.strategy_roboquant.params import QLDipBuyParams, QLGoldMacroParams, QLIBSParams
+from backend.strategies.strategy_roboquant.params import QLDipBuyParams, QLGoldMacroParams, QLIBSParams, VIDZeroLossParams
 
 CASH_OPEN, LAST_BAR = 930, 1530          # M30 bar OPEN times: 09:30 ... 15:30 (closes 16:00)
 
@@ -370,7 +371,7 @@ def gold_first_touch(state: dict, o: np.ndarray, h: np.ndarray, l: np.ndarray, s
     return False
 
 
-_TF_SEC = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600}
+_TF_SEC = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400}
 _NEEDS_USD = {"ALL>=3", "ALL>=4", "YIELDS+USD", "eurusd"}
 
 
@@ -445,4 +446,157 @@ class QLGoldMacro(_RQBase):
                 return self._close(position, "QL_GOLD_MACRO_DAY_END")
         if hhmm[0] >= p.window_end or hhmm[1] >= p.window_end or day[1] != day[0]:
             return self._close(position, "QL_GOLD_MACRO_WINDOW_END")
+        return None
+
+
+
+# ── Video port: "Zero Loss" LWMA / RSI(1) ────────────────────────────────────
+# Same arithmetic as scripts/vs_common.py / scripts/vs_strats.s3_zeroloss (tests/test_vid_zero_loss.py checks it
+# bar for bar). Everything except ATR depends only on the last ~140 bars; ATR(14) is Wilder-smoothed from the
+# window's first bar and has converged to the full-history value long before a 600-bar window's end.
+
+
+def _lwma(x: np.ndarray, n: int) -> np.ndarray:
+    w = np.arange(1, n + 1, dtype=float)
+    out = np.full(len(x), np.nan)
+    if len(x) >= n:
+        out[n - 1:] = np.lib.stride_tricks.sliding_window_view(x, n) @ w / w.sum()
+    return out
+
+
+def _sma(x: np.ndarray, n: int) -> np.ndarray:
+    out = np.full(len(x), np.nan)
+    if len(x) >= n:
+        cs = np.cumsum(np.insert(x, 0, 0.0))
+        out[n - 1:] = (cs[n:] - cs[:-n]) / n
+    return out
+
+
+def _wilder_atr(h: np.ndarray, l: np.ndarray, cl: np.ndarray, n: int = 14) -> np.ndarray:
+    pc = np.roll(cl, 1)
+    pc[0] = cl[0]
+    tr = np.maximum(h - l, np.maximum(abs(h - pc), abs(l - pc)))
+    out = np.empty(len(tr))
+    out[0] = tr[0]
+    for i in range(1, len(tr)):
+        out[i] = (out[i - 1] * (n - 1) + tr[i]) / n
+    return out
+
+
+def zero_loss_lines(h: np.ndarray, l: np.ndarray, cl: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(black, blue, ao_pct): LWMA(10) of the close; LWMA(10) of RSI(1) shifted one bar (NaN where unknown);
+    the Awesome Oscillator's position in its 100-bar range, 0-100 (50 where the range is flat)."""
+    black = _lwma(cl, 10)
+    d = np.diff(cl, prepend=cl[0])
+    r1 = np.where(d > 0, 100.0, np.where(d < 0, 0.0, 50.0))        # Wilder RSI with n = 1
+    lb = _lwma(r1, 10)
+    blue = np.full(len(cl), np.nan)
+    blue[1:] = lb[:-1]
+    m = (h + l) / 2
+    ao = _sma(m, 5) - _sma(m, 34)
+    lo = pd.Series(ao).rolling(100).min().to_numpy()
+    hi = pd.Series(ao).rolling(100).max().to_numpy()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        aop = np.where(hi > lo, (ao - lo) / (hi - lo) * 100, 50.0)
+    return black, blue, aop
+
+
+def zero_loss_entry(h: np.ndarray, l: np.ndarray, cl: np.ndarray, p: VIDZeroLossParams) -> tuple[int, float, float] | None:
+    """Signal on the LAST bar: (side, stop price or 0.0, ATR(14) at the bar), side +1 buy / -1 sell, else None.
+    stop is 0.0 for an "atr<K>" stop (measured from the entry by the caller)."""
+    i = len(cl) - 1
+    if i < 120:
+        return None
+    black, blue, aop = zero_loss_lines(h, l, cl)
+    w = max(1, int(p.lookback))
+    b = np.nan_to_num(blue[i - w + 1:i + 1], nan=50.0)
+    a = np.nan_to_num(aop[i - w + 1:i + 1], nan=50.0)
+    if np.isnan(black[i]) or np.isnan(black[i - 1]):
+        return None
+    up = cl[i] > black[i] and cl[i - 1] <= black[i - 1]
+    dn = cl[i] < black[i] and cl[i - 1] >= black[i - 1]
+    q = p.ao_pct
+    side = 0
+    if up and b.min() <= p.blue_level and (q >= 100 or a.min() <= q):
+        side = 1
+    elif dn and b.max() >= 100 - p.blue_level and (q >= 100 or a.max() >= 100 - q):
+        side = -1
+    if side == 0:
+        return None
+    atr = float(_wilder_atr(h, l, cl)[i])
+    if p.stop == "swing":
+        stop = float(l[i - 9:i + 1].min() - 0.1 * atr) if side > 0 else float(h[i - 9:i + 1].max() + 0.1 * atr)
+    else:
+        stop = 0.0
+    return side, stop, atr
+
+
+@register_strategy("VID_ZeroLoss_v1")
+class VIDZeroLoss(_RQBase):
+    """See VIDZeroLossParams."""
+    strategy_id = "VID_ZeroLoss_v1"
+    PARAMS_ATTR = "vid_zero_loss"
+    PARAMS_CLS = VIDZeroLossParams
+    WINDOW = 600
+
+    @property
+    def POSITION_BAR_WINDOW(self) -> int:  # noqa: N802 - read by both backtesters and live
+        # enough bars to count a hold up to max_hold_bars (bars held = window bars since the entry)
+        return max(64, int(self.params.max_hold_bars or 0) + 10)
+
+    def _stop_k(self) -> float | None:
+        s = str(self.params.stop)
+        if s == "swing":
+            return None
+        try:
+            k = float(s[3:]) if s.startswith("atr") else float("nan")
+        except ValueError:
+            k = float("nan")
+        if not np.isfinite(k) or k <= 0:
+            raise ValueError(f"VID_ZeroLoss_v1: stop must be 'swing' or 'atr<K>' with K > 0, got {s!r}")
+        return k
+
+    async def on_bar(self, symbol, timeframe, candles):
+        p = self.params
+        if not self._start(symbol, timeframe, candles, 130):
+            return None
+        h, l, cl = (candles[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
+        got = zero_loss_entry(h, l, cl, p)
+        if not self.gate("cross", got is not None, "no close back across the LWMA(10) after a blue extreme"):
+            return None
+        side, stop, atr = got
+        entry = float(cl[-1])
+        k = self._stop_k()
+        if k is not None:
+            stop = entry - side * k * atr
+        risk = (entry - stop) * side
+        if not self.gate("risk", risk > 0, f"stop {stop:.5f} not beyond the close {entry:.5f}"):
+            return None
+        return self._signal(symbol, timeframe, candles, "BUY" if side > 0 else "SELL", entry, stop,
+                            entry + side * 40.0 * risk, atr=atr, stop_kind=str(p.stop))
+
+    def on_position_bar(self, symbol, timeframe, candles, position):
+        """Out at the close of the first bar after the fill bar where blue reaches exit_blue (100 - exit_blue for a
+        sell), or after max_hold_bars."""
+        p = self.params
+        if candles is None or len(candles) < 20:
+            return None
+        entry = to_epoch(position.get("entry_time"))
+        if entry is None:
+            return None
+        t = c.epochs(candles)
+        tf_sec = _TF_SEC.get(timeframe, int(np.median(np.diff(t[-20:]))))
+        # bars held = closed bars after the fill bar. Counted by bar END so a live fill a few seconds after the
+        # bar opened (entry_time 10:00:03) and a backtest fill at the open (10:00:00) count the same.
+        held = int((t + tf_sec > int(entry)).sum()) - 1
+        if held < 1:
+            return None
+        h, l, cl = (candles[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
+        _, blue, _ = zero_loss_lines(h, l, cl)
+        b = float(np.nan_to_num(blue[-1], nan=50.0))
+        long_pos = str(position.get("direction", "BUY")).upper() == "BUY"
+        if (long_pos and b >= p.exit_blue) or (not long_pos and b <= 100 - p.exit_blue):
+            return self._close(position, "VID_ZL_BLUE_EXIT")
+        if p.max_hold_bars and held >= p.max_hold_bars:
+            return self._close(position, "VID_ZL_TIME_EXIT")
         return None

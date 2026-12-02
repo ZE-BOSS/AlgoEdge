@@ -425,6 +425,7 @@ STRATEGY_PARAM_SECTION: dict[str, str] = {
     "QL_IBS_v1": "ql_ibs",
     "QL_DipBuy_v1": "ql_dipbuy",
     "QL_GoldMacro_v1": "ql_gold_macro",
+    "VID_ZeroLoss_v1": "vid_zero_loss",
     "RQ_DailyVWAP_v1": "rq_daily_vwap",
     "RQ_FridayRevisit_v1": "rq_friday_revisit",
     "RQ_M30ORB_v1": "rq_m30_orb",
