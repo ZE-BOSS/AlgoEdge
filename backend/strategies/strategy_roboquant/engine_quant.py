@@ -389,7 +389,11 @@ class QLGoldMacro(_RQBase):
         p = self.params
         d = _date(day // 10000, day // 100 % 100, day % 100)
         data = await md.yields_vix(d)
-        if p.signal in _NEEDS_USD:
+        base = p.signal
+        for pre in ("SHORT_IF_", "SHORT_UNLESS_", "LONG_IF_"):
+            if base.startswith(pre):
+                base = base[len(pre):]
+        if base in _NEEDS_USD:
             data["eurusd"] = await md.eurusd(d)
         return md.side_for(data, d, p.signal, p.lookback_days), md.votes(data, d, p.lookback_days)
 

@@ -243,7 +243,18 @@ def side_for(data: dict[str, pd.Series], day: date, signal: str, n: int) -> int:
         ALL>=3 / ALL>=4   at least 3 / 4 of the five series agree (net votes)
         FRED>=3           at least 3 of real10, nom10, be10, vix agree
         YIELDS+USD        real yields and the dollar agree
-        real10 / nom10 / be10 / vix / eurusd   that series alone"""
+        real10 / nom10 / be10 / vix / eurusd   that series alone
+        SHORT / LONG      every day (gold has tended to fall during US hours: the drift control)
+        SHORT_IF_<s>      sell only on days <s> says sell;  SHORT_UNLESS_<s>  sell unless <s> says buy;
+        LONG_IF_<s>       buy only on days <s> says buy"""
+    if signal == "SHORT":
+        return -1
+    if signal == "LONG":
+        return 1
+    for pre, f in (("SHORT_IF_", lambda x: -1 if x == -1 else 0), ("SHORT_UNLESS_", lambda x: -1 if x != 1 else 0),
+                   ("LONG_IF_", lambda x: 1 if x == 1 else 0)):
+        if signal.startswith(pre):
+            return f(side_for(data, day, signal[len(pre):], n))
     v = votes(data, day, n)
     if signal.startswith("ALL>="):
         k = int(signal[5:])

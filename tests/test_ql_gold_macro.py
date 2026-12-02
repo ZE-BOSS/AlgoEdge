@@ -58,6 +58,20 @@ def test_side_reads_only_days_before():
         md.side_for(data, day, "nope", 3)
 
 
+def test_drift_combinations():
+    data = _data()
+    day = date(2026, 12, 1)
+    assert md.side_for(data, day, "SHORT", 3) == -1 and md.side_for(data, day, "LONG", 3) == 1
+    assert md.side_for(data, day, "eurusd", 3) == 1
+    assert md.side_for(data, day, "SHORT_IF_eurusd", 3) == 0          # dollar says buy: no short
+    assert md.side_for(data, day, "SHORT_UNLESS_eurusd", 3) == 0
+    assert md.side_for(data, day, "LONG_IF_eurusd", 3) == 1
+    assert md.side_for(data, day, "SHORT_UNLESS_ALL>=3", 3) == -1     # ALL>=3 neutral (net +2): still sell
+    assert md.side_for(data, day, "SHORT_IF_ALL>=3", 3) == 0
+    data["eurusd"] = data["eurusd"][::-1].set_axis(data["eurusd"].index)   # dollar now stronger: sell
+    assert md.side_for(data, day, "SHORT_IF_eurusd", 3) == -1
+
+
 def test_ny_close_is_the_last_bar_before_four():
     t = np.array([datetime(2026, 11, 30, h, m, tzinfo=ET).timestamp() for h, m in ((15, 30), (15, 59), (16, 0))],
                  dtype="int64")

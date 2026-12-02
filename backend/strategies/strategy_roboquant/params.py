@@ -374,7 +374,8 @@ class QLGoldMacroParams:
     window's end. At most one trade a day."""
     timeframe: str = "M5"
     signal: str = "ALL>=3"
-    """ALL>=3, ALL>=4, FRED>=3, YIELDS+USD, real10, nom10, be10, vix or eurusd."""
+    """ALL>=3, ALL>=4, FRED>=3, YIELDS+USD, real10, nom10, be10, vix, eurusd; SHORT / LONG (every day); or
+    SHORT_IF_<one of those>, SHORT_UNLESS_<...>, LONG_IF_<...> (see macro_daily.side_for)."""
     lookback_days: int = 3
     window_start: int = 930
     """HHMM New York time."""
