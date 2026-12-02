@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 FW = ROOT / "data" / "flow_windows"
+FL = [("ext", 1.5, 0.0), ("ext", 1.0, 0.0), ("delta", 1.0, 0.1), ("delta", 1.0, 0.2), ("delta", 2.0, 0.1)]
 FUT = {"XAU": "GC.v.0", "TECH": "NQ.v.0", "NAS": "NQ.v.0", "WALL": "YM.v.0", "US30": "YM.v.0"}
 
 
@@ -49,7 +50,8 @@ def load_flow(fut):
         return None
     df = pd.concat(parts)
     df = df[~df.index.duplicated(keep="last")].sort_index()
-    df.index = (pd.to_datetime(df.index).astype("int64") // 10**9).astype(np.int64)
+    idx = pd.to_datetime(df.index)
+    df.index = ((idx - pd.Timestamp("1970-01-01")) // pd.Timedelta(seconds=1)).astype(np.int64)
     return df
 
 
@@ -86,8 +88,11 @@ def run_trade(D, j, d, SL, t_mult, end):
     return (px - E) * d / risk
 
 
-def absorbs(F, ep, d, base_vol, v, use_flow):
-    """Is the futures minute at epoch `ep` an absorption in favour of direction d?"""
+def absorbs(F, ep, d, base_vol, v, use_flow, how="ext", q=0.15):
+    """Is the futures minute at epoch `ep` an absorption in favour of direction d?
+    how='ext':   heavy aggression AT the minute's extreme against d (>= 20% of the minute's volume traded within
+                 a tick of that extreme, >= 60% of it by the aggressors against us) and the minute closed in our half.
+    how='delta': the whole minute's delta ran against d by >= q of its volume, yet it closed in our half."""
     if ep not in F.index:
         return False
     r = F.loc[ep]
@@ -101,11 +106,25 @@ def absorbs(F, ep, d, base_vol, v, use_flow):
         return True
     if r["volume"] < v * base_vol:
         return False
+    if how == "delta":
+        dl = (r["buy"] - r["sell"]) / r["volume"] if r["volume"] > 0 else 0.0
+        return dl <= -q if d > 0 else dl >= q
     if d > 0:
         ext, agg = r["vol_lo"], r["sell_lo"]
     else:
         ext, agg = r["vol_hi"], r["buy_hi"]
     return ext >= 0.2 * r["volume"] and agg >= 0.6 * ext
+
+
+def sanity(F, name):
+    """If 'buy' really is buyer-initiated, minute delta and minute return move together."""
+    ret = (F["close"] - F["open"]).to_numpy(float)
+    dl = (F["buy"] - F["sell"]).to_numpy(float)
+    ok = np.isfinite(ret) & np.isfinite(dl)
+    cor = float(np.corrcoef(ret[ok], dl[ok])[0, 1]) if ok.sum() > 10 else float("nan")
+    ts = pd.to_datetime(F.index[[0, -1]], unit="s")
+    print(f"  flow {name}: {len(F):,} minutes {ts[0]} .. {ts[1]}, corr(delta, minute return) {cor:+.2f}, "
+          f"median volume {F['volume'].median():.0f}", flush=True)
 
 
 def stats(rs):
@@ -122,7 +141,7 @@ def report(title, res, min_n=20):
     ok.sort(key=lambda x: -np.mean(x[1]))
     print(f"\n  {title}", flush=True)
     for g, tr, te in ok[:8]:
-        print(f"    {str(g):58s} TRAIN {stats(tr)} | TEST {stats(te)}", flush=True)
+        print(f"    {str(g):70s} TRAIN {stats(tr)} | TEST {stats(te)}", flush=True)
     hw = sorted([x for x in ok if np.mean([r > 0 for r in x[1]]) >= 0.65], key=lambda x: -np.mean(x[1]))
     for g, tr, te in hw[:3]:
         print(f"    WR65 {str(g):53s} TRAIN {stats(tr)} | TEST {stats(te)}", flush=True)
@@ -143,12 +162,13 @@ def part_releases(mt5, syms, start, end, cut_frac):
             continue
         D = deriv(mt5, sym, start - timedelta(days=1), end)
         t = D["t"]
+        sanity(F, future_of(sym))
         print(f"\n######## releases, {sym}: {len(F):,} flow minutes, train before "
               f"{datetime.fromtimestamp(cut, timezone.utc):%Y-%m-%d}", flush=True)
         res = {"absorb": [], "price-only": [], "cont+delta": [], "cont, no delta": []}
-        for w, k, v, b, tm, mode in itertools.product((1, 2, 3), (3.0, 5.0), (1.5, 3.0), (0.0, 0.25),
+        for w, k, v, b, tm, mode in itertools.product((1, 2, 3), (3.0, 5.0), FL, (0.0, 0.25),
                                                       (1.0, 2.0, 3.0, 0), ("fade", "cont")):
-            for use_flow in (True, False):
+            for use_flow in ((True, False) if v == FL[0] else (True,)):
                 tr, te = [], []
                 for e in ev:
                     T = e["epoch"]
@@ -174,7 +194,7 @@ def part_releases(mt5, syms, start, end, cut_frac):
                         if mode == "fade" and ((di > 0 and D["h"][j] < D["h"][i0:j].max()) or
                                                (di < 0 and D["l"][j] > D["l"][i0:j].min())):
                             continue            # fade: only a minute that retested the extreme
-                        if absorbs(F, int(t[j]), d, base, v, use_flow):
+                        if absorbs(F, int(t[j]), d, base, v[1], use_flow, v[0], v[2]):
                             mr = D["h"][j] - D["l"][j]
                             SL = (D["l"][j] - b * mr) if d > 0 else (D["h"][j] + D["sp"][j] + b * mr)
                             r = run_trade(D, j + 1, d, SL, tm, j + 1 + 240)
@@ -184,10 +204,10 @@ def part_releases(mt5, syms, start, end, cut_frac):
                 key = ("absorb" if use_flow else "price-only") if mode == "fade" else \
                       ("cont+delta" if use_flow else "cont, no delta")
                 res[key].append(((w, k, v, b, tm), tr, te))
-        report("FADE the spike on ABSORPTION at the extreme (w, k, v, buffer b, target t)", res["absorb"], 15)
-        report("  same pattern, price only", res["price-only"], 15)
-        report("WITH the move, enter on ABSORPTION in the pullback", res["cont+delta"], 15)
-        report("  same pattern, price only", res["cont, no delta"], 15)
+        report("FADE the spike on ABSORPTION at the extreme (w, k, v, buffer b, target t)", res["absorb"], 8)
+        report("  same pattern, price only", res["price-only"], 8)
+        report("WITH the move, enter on ABSORPTION in the pullback", res["cont+delta"], 8)
+        report("  same pattern, price only", res["cont, no delta"], 8)
 
 
 def part_bias(mt5, syms, start, end, cut_frac):
@@ -213,6 +233,7 @@ def part_bias(mt5, syms, start, end, cut_frac):
             continue
         D = deriv(mt5, sym, start - timedelta(days=1), end)
         t = D["t"]
+        sanity(F, future_of(sym))
         kind = "gold" if "XAU" in sym.upper() else "index"
         days = sorted({datetime.fromtimestamp(x, timezone.utc).astimezone(ET).date() for x in t[::60]})
         days = [d for d in days if d.weekday() < 5 and d >= start.date()]
@@ -233,8 +254,8 @@ def part_bias(mt5, syms, start, end, cut_frac):
         print(f"\n######## daily bias + morning absorption, {sym}: {len(days)} days, train before {cut}", flush=True)
         for key, sg in sig.items():
             res_f, res_p = [], []
-            for v, b, tm in itertools.product((1.5, 2.5), (0.0, 0.25), (1.0, 2.0, 3.0, 0)):
-                for use_flow in (True, False):
+            for v, b, tm in itertools.product(FL, (0.0, 0.25), (1.0, 2.0, 3.0, 0)):
+                for use_flow in ((True, False) if v == FL[0] else (True,)):
                     tr, te = [], []
                     for day in days:
                         d = sg.get(day, 0)
@@ -257,7 +278,7 @@ def part_bias(mt5, syms, start, end, cut_frac):
                                 continue
                             if d < 0 and D["h"][j] < D["h"][j - 15:j].max():
                                 continue
-                            if absorbs(F, int(t[j]), d, base, v, use_flow):
+                            if absorbs(F, int(t[j]), d, base, v[1], use_flow, v[0], v[2]):
                                 mr = D["h"][j] - D["l"][j]
                                 SL = (D["l"][j] - b * mr) if d > 0 else (D["h"][j] + D["sp"][j] + b * mr)
                                 r = run_trade(D, j + 1, d, SL, tm, i_cl)
@@ -266,8 +287,8 @@ def part_bias(mt5, syms, start, end, cut_frac):
                             (tr if day < cut else te).append(r)
                     (res_f if use_flow else res_p).append(((key, v, b, tm), tr, te))
             if key[0] in ("ALL>=3", "ALWAYS LONG") or key[1] in (3, 20):
-                report(f"{key[0]} {key[1]}d bias, absorption entry", res_f, 15)
-                report(f"{key[0]} {key[1]}d bias, price-only entry", res_p, 15)
+                report(f"{key[0]} {key[1]}d bias, absorption entry", res_f, 10)
+                report(f"{key[0]} {key[1]}d bias, price-only entry", res_p, 10)
 
 
 def main() -> int:
