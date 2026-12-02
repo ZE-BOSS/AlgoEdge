@@ -260,9 +260,12 @@ STRATEGY_DEFAULTS: dict[str, dict[str, Any]] = {
                     "+209% PF 1.92 DD 14%; Deriv 2024-26 NAS PF 1.99, SPX PF 2.10 after financing.",
     },
     "QL_GoldMacro_v1": {
-        "tp_count": 1, "tp1_rr": 1.0, "min_rr": 1.0,
+        "tp_count": 1, "tp1_rr": round(1.5 / 0.4, 4), "min_rr": round(1.5 / 0.4, 4),
         "be_mode": "NONE", "trail_method_tp1": "NONE", "trail_mode": "NONE",
-        "evidence": "PENDING scripts/gold_macro_study.py",
+        "evidence": "scripts/gold_macro_study.py, Deriv XAUUSD M5 Jan-Dec 2026, spread paid: sell at 03:00 NY when "
+                    ">=3 of real yield / 10y yield / breakeven / VIX / EURUSD (5-day changes, data before the day) "
+                    "point down; stop 0.4x, target 1.5x the avg 03:00-16:00 range, out at 16:00. 54 trades, 65% "
+                    "win, +34.4R, PF 3.14, DD 2.2R; +0.60/+0.69R per trade before/after 15 Jul.",
     },
     "RQ_SigmaBreakout_v1": {
         "tp_count": 1, "tp1_rr": 40.0,

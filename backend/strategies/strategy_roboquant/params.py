@@ -371,19 +371,25 @@ class QLGoldMacroParams:
     pullback of `pullback_atr` x the `atr_days`-day average window range from the window's
     first open (filled at the next bar's open; 0 = enter at the window's open), with a stop
     `stop_atr` and a target `target_atr` x that range (0 = no target), and closed at the
-    window's end. At most one trade a day."""
+    window's end. At most one trade a day.
+
+    Defaults = the version that held up best (scripts/gold_macro_study.py, Deriv XAUUSD M5, Jan-Dec 2026):
+    sell gold at 03:00 New York on days when at least 3 of the 5 series, over 5 days, point down; stop 0.4 x
+    the average 03:00-16:00 range, target 1.5 x, else out at 16:00. 54 trades, 65% won, +34.4R, PF 3.14,
+    max drawdown 2.2R; +0.60 / +0.69R per trade before / after 15 Jul, and +0.44 / +0.47R per trade better
+    than selling every day with the same entry and exit (gold tended to fall in US hours in 2026)."""
     timeframe: str = "M5"
-    signal: str = "ALL>=3"
+    signal: str = "SHORT_IF_ALL>=3"
     """ALL>=3, ALL>=4, FRED>=3, YIELDS+USD, real10, nom10, be10, vix, eurusd; SHORT / LONG (every day); or
     SHORT_IF_<one of those>, SHORT_UNLESS_<...>, LONG_IF_<...> (see macro_daily.side_for)."""
-    lookback_days: int = 3
-    window_start: int = 930
+    lookback_days: int = 5
+    window_start: int = 300
     """HHMM New York time."""
     window_end: int = 1600
     entry_until: int = 0
     """HHMM New York time after which no new entry is taken; 0 = the window's end."""
-    pullback_atr: float = 0.1
-    stop_atr: float = 0.25
-    target_atr: float = 0.25
+    pullback_atr: float = 0.0
+    stop_atr: float = 0.40
+    target_atr: float = 1.5
     atr_days: int = 14
     min_atr_days: int = 5
