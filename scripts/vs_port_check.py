@@ -24,17 +24,20 @@ from vs_strats import s1_qml, s2_jude, s3_zeroloss, s4_smc  # noqa: E402
 
 V10, V75, NAS, EU = "Volatility 10 Index", "Volatility 75 Index", "US Tech 100", "EURUSD"
 
+BTC, GOLD = "BTCUSD", "XAUUSD"
 SETUPS = [
-    ("jude", s2_jude, V10, "M15", "H4", dict(n=5, entry="mid", tp=3.0, strict=True, htf=True, fib=True, exp=72)),
-    ("jude", s2_jude, "BTCUSD", "H1", "H4", dict(n=5, entry="mid", tp=3.0, strict=True, htf=False, fib=True, exp=72)),
-    ("qml", s1_qml, V75, "H1", None, dict(n=3, entry="qml", tp=3.0, exp=48)),
-    ("smc", s4_smc, NAS, "H1", "H4", dict(n=3, strict=False, liq=False, tp=3.0, exp=96)),
-    ("zl", s3_zeroloss, EU, "H1", None, dict(w=3, lvl=20, ao=100, sl="swing", tp="ind")),
-    ("zl", s3_zeroloss, EU, "H1", None, dict(w=3, lvl=20, ao=100, sl="swing", tp="ind50")),
-    ("zl", s3_zeroloss, EU, "H1", None, dict(w=3, lvl=20, ao=100, sl="swing", tp="ind90")),
-    ("zl", s3_zeroloss, V10, "H1", None, dict(w=5, lvl=10, ao=100, sl="swing", tp="ind")),
-    ("zl", s3_zeroloss, V10, "H1", None, dict(w=5, lvl=10, ao=100, sl="swing", tp="ind50")),
-    ("zl", s3_zeroloss, V10, "H1", None, dict(w=5, lvl=10, ao=100, sl="swing", tp="ind90")),
+    ("qml", s1_qml, EU, "M15", None, dict(n=5, entry="qml", tp=3.0, exp=48)),
+    ("qml", s1_qml, BTC, "H1", None, dict(n=3, entry="qml", tp=3.0, exp=48)),
+    ("qml", s1_qml, NAS, "H1", None, dict(n=3, entry="qml", tp=3.0, exp=48)),
+    ("qml", s1_qml, GOLD, "H1", None, dict(n=3, entry="qml", tp=3.0, exp=48)),
+    ("qml", s1_qml, EU, "H1", None, dict(n=3, entry="qml", tp=3.0, exp=48)),
+    ("zl", s3_zeroloss, NAS, "H1", None, dict(w=5, lvl=10, ao=100, sl="atr1", tp="ind")),
+    ("zl", s3_zeroloss, NAS, "H1", None, dict(w=5, lvl=10, ao=100, sl="atr1", tp="ind90")),
+    ("zl", s3_zeroloss, GOLD, "H1", None, dict(w=3, lvl=20, ao=100, sl="swing", tp="ind90")),
+    ("zl", s3_zeroloss, BTC, "H1", None, dict(w=3, lvl=20, ao=100, sl="swing", tp="ind90")),
+    ("zl", s3_zeroloss, NAS, "H1", None, dict(w=3, lvl=20, ao=100, sl="swing", tp="ind90")),
+    ("zl", s3_zeroloss, "GBPUSD", "H1", None, dict(w=3, lvl=20, ao=100, sl="swing", tp="ind90")),
+    ("zl", s3_zeroloss, "USDJPY", "H1", None, dict(w=3, lvl=20, ao=100, sl="swing", tp="ind90")),
 ]
 
 
