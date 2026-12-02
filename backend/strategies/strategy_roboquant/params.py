@@ -356,3 +356,33 @@ class QLDipBuyParams:
     disaster_stop_pct: float = 10.0
     """Crash guard only; the published rules have no stop."""
 
+
+
+@dataclass
+class QLGoldMacroParams:
+    """Gold macro bias (quant lab, Dec 2026; scripts/gold_macro_study.py).
+
+    The day's side comes only from data dated BEFORE the trading day: the change over
+    `lookback_days` observations of the 10-year real yield (down = gold up), the 10-year
+    yield (down = up), breakeven inflation (up = up), VIX (up = up) and EURUSD's 16:00 New
+    York close (up = weaker dollar = up), combined by `signal` (see
+    backend.marketdata.macro_daily.side_for). Inside the New York-time window
+    [`window_start`, `window_end`) the trade is entered on the first bar that reaches a
+    pullback of `pullback_atr` x the `atr_days`-day average window range from the window's
+    first open (filled at the next bar's open; 0 = enter at the window's open), with a stop
+    `stop_atr` and a target `target_atr` x that range (0 = no target), and closed at the
+    window's end. At most one trade a day."""
+    timeframe: str = "M5"
+    signal: str = "ALL>=3"
+    """ALL>=3, ALL>=4, FRED>=3, YIELDS+USD, real10, nom10, be10, vix or eurusd."""
+    lookback_days: int = 3
+    window_start: int = 930
+    """HHMM New York time."""
+    window_end: int = 1600
+    entry_until: int = 0
+    """HHMM New York time after which no new entry is taken; 0 = the window's end."""
+    pullback_atr: float = 0.1
+    stop_atr: float = 0.25
+    target_atr: float = 0.25
+    atr_days: int = 14
+    min_atr_days: int = 5

@@ -6,6 +6,7 @@ on the same stateless window framework as the roboquant ports.
 
     QL_IBS_v1     IBS mean reversion at the US cash close            M30 (US index CFDs)
     QL_DipBuy_v1  IBS / cumulative RSI(2) / 3-down union, SMA5 exit  M30 (US index CFDs)
+    QL_GoldMacro_v1  yesterday's yields / VIX / dollar set the day's side, pullback entry  M5 (gold)
 
 Everything is recomputed from the window on every call (the US cash-session
 daily bars are rebuilt from M30 bars), so the live feed and a backtest that
@@ -21,7 +22,7 @@ from backend.strategies.core.trail import to_epoch
 from backend.strategies.registry import register_strategy
 from backend.strategies.strategy_roboquant import common as c
 from backend.strategies.strategy_roboquant.engine import _RQBase
-from backend.strategies.strategy_roboquant.params import QLDipBuyParams, QLIBSParams
+from backend.strategies.strategy_roboquant.params import QLDipBuyParams, QLGoldMacroParams, QLIBSParams
 
 CASH_OPEN, LAST_BAR = 930, 1530          # M30 bar OPEN times: 09:30 ... 15:30 (closes 16:00)
 
@@ -293,3 +294,150 @@ class QLDipBuy(_RQBase):
             return None
         return int(c.et_parts(np.array([ts]))[0][0])
 
+
+
+# ── Gold macro bias ──────────────────────────────────────────────────────────
+
+
+def _hhmm_add(hhmm: int, minutes: int) -> int:
+    m = (hhmm // 100) * 60 + hhmm % 100 + minutes
+    return (m // 60) * 100 + m % 60
+
+
+def gold_window_state(t: np.ndarray, o: np.ndarray, h: np.ndarray, l: np.ndarray, p: QLGoldMacroParams,
+                      tf_sec: int, atr_cache: dict | None = None) -> dict | None:
+    """Where the LAST bar stands in the day's trading window, from the bars alone.
+
+    Returns None when the last bar cannot start a trade, else a dict with
+      day    the trading day (ET calendar date as YYYYMMDD) the decision belongs to,
+      mode   "open"  - p.pullback_atr == 0 and this bar closes exactly at the window's start (enter at the open);
+             "touch" - this bar is inside the window, before p.entry_until, and not the window's last bar,
+      atrd   the average window range of the previous p.atr_days days that had a window (>= 12 bars), at least
+             p.min_atr_days of them,
+      first / bars  ("touch" only) absolute indices of today's first window bar / of today's window bars so far.
+    `atr_cache` (keyed by trading day) may hold atrd from an earlier call: it depends only on earlier days' bars."""
+    n = len(t)
+    if n < 20:
+        return None
+    i = n - 1
+    ws, we = p.window_start, p.window_end
+    until = p.entry_until or we
+    step = tf_sec // 60
+    tail = min(n, 24 * 3600 // tf_sec + 2)          # today's bars are all inside the last 24 hours
+    tday_, thh = c.et_parts(t[n - tail:])
+    if p.pullback_atr <= 0:
+        nd, nh = c.et_parts(np.array([t[i] + tf_sec]))
+        if int(nh[0]) != ws:
+            return None
+        tday, mode = int(nd[0]), "open"
+    else:
+        if not (ws <= thh[-1] < we) or thh[-1] >= until:
+            return None
+        if _hhmm_add(int(thh[-1]), step) >= we:
+            return None                       # the fill would be outside the window
+        tday, mode = int(tday_[-1]), "touch"
+    key = (tday, ws, we, p.atr_days, p.min_atr_days)
+    atrd = atr_cache.get(key) if atr_cache is not None else None
+    if atrd is None:
+        day, hhmm = c.et_parts(t)
+        in_win = (hhmm >= ws) & (hhmm < we)
+        ranges = []
+        for d in np.unique(day[in_win & (day < tday)])[::-1]:
+            m = in_win & (day == d)
+            if m.sum() >= 12:
+                ranges.append(float(h[m].max() - l[m].min()))
+            if len(ranges) == p.atr_days:
+                break
+        if len(ranges) < p.min_atr_days:
+            return None
+        atrd = float(np.mean(ranges))
+        if atr_cache is not None:
+            atr_cache[key] = atrd
+    out = {"day": tday, "mode": mode, "atrd": atrd}
+    if mode == "touch":
+        today = np.where((thh >= ws) & (thh < we) & (tday_ == tday))[0] + (n - tail)
+        out["first"] = int(today[0])
+        out["bars"] = today
+    return out
+
+
+def gold_first_touch(state: dict, o: np.ndarray, h: np.ndarray, l: np.ndarray, side: int, pullback_atr: float) -> bool:
+    """True when the last bar is the FIRST of today's window bars to reach the pullback level."""
+    lvl = o[state["first"]] - side * pullback_atr * state["atrd"]
+    for k in state["bars"]:
+        if (side > 0 and l[k] <= lvl) or (side < 0 and h[k] >= lvl):
+            return k == len(o) - 1
+    return False
+
+
+_TF_SEC = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600}
+_NEEDS_USD = {"ALL>=3", "ALL>=4", "YIELDS+USD", "eurusd"}
+
+
+@register_strategy("QL_GoldMacro_v1")
+class QLGoldMacro(_RQBase):
+    """See QLGoldMacroParams."""
+    strategy_id = "QL_GoldMacro_v1"
+    PARAMS_ATTR = "ql_gold_macro"
+    PARAMS_CLS = QLGoldMacroParams
+    WINDOW = 5200                      # 16+ trading days of M5 bars for the average window range
+    POSITION_BAR_WINDOW = 64
+
+    async def macro_side(self, day: int) -> tuple[int, dict]:
+        from datetime import date as _date
+        from backend.marketdata import macro_daily as md
+        p = self.params
+        d = _date(day // 10000, day // 100 % 100, day % 100)
+        data = await md.yields_vix(d)
+        if p.signal in _NEEDS_USD:
+            data["eurusd"] = await md.eurusd(d)
+        return md.side_for(data, d, p.signal, p.lookback_days), md.votes(data, d, p.lookback_days)
+
+    async def on_bar(self, symbol, timeframe, candles):
+        p = self.params
+        if not self._start(symbol, timeframe, candles, 300):
+            return None
+        t = c.epochs(candles)
+        tf_sec = _TF_SEC.get(timeframe, int(np.median(np.diff(t[-20:]))))
+        hh = c.et_hhmm_one(int(t[-1]))
+        # cheap clock test before converting the whole window
+        if p.pullback_atr > 0:
+            if not (p.window_start <= hh < p.window_end):
+                return None
+        elif c.et_hhmm_one(int(t[-1]) + tf_sec) != p.window_start:
+            return None
+        o, h, l, cl = (candles[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close"))
+        cache = self.__dict__.setdefault("_atr_cache", {})
+        st = gold_window_state(t, o, h, l, p, tf_sec, cache.setdefault(symbol, {}))
+        if not self.gate("window", st is not None, "not an entry bar of the window (or too few days for the range)"):
+            return None
+        side, votes = await self.macro_side(st["day"])
+        if not self.gate("macro_side", side != 0, f"{p.signal} over {p.lookback_days}d gives no side {votes}"):
+            return None
+        if st["mode"] == "touch" and not self.gate(
+                "pullback", gold_first_touch(st, o, h, l, side, p.pullback_atr),
+                f"not the first bar at the {p.pullback_atr} x range pullback"):
+            return None
+        entry = float(cl[-1])
+        risk = p.stop_atr * st["atrd"]
+        reward = p.target_atr * st["atrd"] if p.target_atr > 0 else 40.0 * risk
+        return self._signal(symbol, timeframe, candles, "BUY" if side > 0 else "SELL", entry, entry - side * risk,
+                            entry + side * reward, macro_day=st["day"], window_range=float(st["atrd"]),
+                            votes=votes)
+
+    def on_position_bar(self, symbol, timeframe, candles, position):
+        """Close at the end of the window the trade was opened in."""
+        p = self.params
+        if candles is None or len(candles) < 2:
+            return None
+        t = c.epochs(candles)
+        tf_sec = _TF_SEC.get(timeframe, int(np.median(np.diff(t[-20:]))))
+        entry = to_epoch(position.get("entry_time"))
+        day, hhmm = c.et_parts(np.array([t[-1], t[-1] + tf_sec]))
+        if entry is not None:
+            eday, _ = c.et_parts(np.array([int(entry)]))
+            if int(day[0]) > int(eday[0]):
+                return self._close(position, "QL_GOLD_MACRO_DAY_END")
+        if hhmm[0] >= p.window_end or hhmm[1] >= p.window_end or day[1] != day[0]:
+            return self._close(position, "QL_GOLD_MACRO_WINDOW_END")
+        return None

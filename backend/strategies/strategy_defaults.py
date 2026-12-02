@@ -259,6 +259,11 @@ STRATEGY_DEFAULTS: dict[str, dict[str, Any]] = {
                     "above SMA5 (max 10 sessions). QQQ 1999-2026 +250% PF 1.90 73% win DD 18%; SPY 1993-2026 "
                     "+209% PF 1.92 DD 14%; Deriv 2024-26 NAS PF 1.99, SPX PF 2.10 after financing.",
     },
+    "QL_GoldMacro_v1": {
+        "tp_count": 1, "tp1_rr": 1.0, "min_rr": 1.0,
+        "be_mode": "NONE", "trail_method_tp1": "NONE", "trail_mode": "NONE",
+        "evidence": "PENDING scripts/gold_macro_study.py",
+    },
     "RQ_SigmaBreakout_v1": {
         "tp_count": 1, "tp1_rr": 40.0,
         "be_mode": "NONE", "trail_method_tp1": "NONE", "trail_mode": "NONE",
