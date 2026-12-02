@@ -393,3 +393,7 @@ class QLGoldMacroParams:
     target_atr: float = 1.5
     atr_days: int = 14
     min_atr_days: int = 5
+    yields_lag_days: int = 2
+    """Yields (real, nominal, breakeven) are read up to this many business days before the trading day: 2 =
+    what FRED has published by 03:00 New York (Treasury itself refuses the VPS). VIX and EURUSD use the day
+    before."""

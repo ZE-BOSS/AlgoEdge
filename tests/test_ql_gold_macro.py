@@ -186,3 +186,28 @@ def test_position_closes_at_the_window_end():
             closes.append(int(hhmm[i]))
             break
     assert closes == [1555]                     # the last bar that opens inside the window
+
+
+def test_yields_lag_matches_fred_timing():
+    data = _data()
+    day = date(2026, 12, 1)                                   # Tuesday
+    lag2 = md.lagged(data, day, 2)
+    assert lag2["real10"].index.max() == date(2026, 11, 27)   # Monday 11/30 not yet published at 03:00 Tue
+    assert lag2["eurusd"].index.max() == date(2026, 12, 1)    # untouched (side_for still cuts at the day)
+    assert md.lagged(data, day, 1) is data
+    assert md.business_days_back(date(2026, 11, 30), 1) == date(2026, 11, 27)
+
+
+def test_failed_download_is_not_retried_every_call(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(md, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(md, "_mem", {})
+    monkeypatch.setattr(md, "_last_try", {})
+
+    def boom(name, start):
+        calls.append(name)
+        raise RuntimeError("offline")
+    monkeypatch.setattr(md, "_download", boom)
+    for _ in range(5):
+        s = md._series_sync("real10", date(2026, 12, 1), date(2026, 8, 1))
+    assert calls == ["real10"] and len(s) == 0

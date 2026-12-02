@@ -395,6 +395,7 @@ class QLGoldMacro(_RQBase):
                 base = base[len(pre):]
         if base in _NEEDS_USD:
             data["eurusd"] = await md.eurusd(d)
+        data = md.lagged(data, d, p.yields_lag_days)
         return md.side_for(data, d, p.signal, p.lookback_days), md.votes(data, d, p.lookback_days)
 
     async def on_bar(self, symbol, timeframe, candles):

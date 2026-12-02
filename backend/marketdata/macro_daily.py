@@ -9,10 +9,11 @@ Daily US macro series for the gold macro-bias strategy (MB_GoldMacro_v1):
     vix      CBOE VIX close                  CBOE VIX_History.csv
     eurusd   EURUSD close at 16:00 New York  this app's own bars (Databento futures / MT5)
 
-Treasury posts each business day's curves the same afternoon and CBOE the VIX close the same evening, so a value
-dated D-1 is known before day D's session opens; the strategy only ever reads values dated before the trading
-day (side_for(day) filters `index < day`). Where Treasury or CBOE cannot be reached, FRED's copies of the same
-series (DFII10, DGS10, VIXCLS) are used.
+Treasury posts each business day's curves the same afternoon and CBOE the VIX close the same evening. The strategy
+only ever reads values dated before the trading day (side_for(day) filters `index < day`). Treasury refuses the VPS
+(404 to every request from its address), so there the yields come from FRED's copies (DFII10, DGS10), which FRED
+posts a day late: at 03:00 New York on day D the latest yield is D-2's. The strategy therefore reads yields with a
+2-business-day lag (QLGoldMacroParams.yields_lag_days) in backtests as well, so both see the same numbers.
 
 Downloads are cached in <app>/data/macro/*.csv and refreshed at most every REFRESH_S seconds, and only when the
 cache does not yet hold the last business day before the day being asked about.
@@ -53,10 +54,20 @@ _mem: dict[str, pd.Series] = {}
 
 # ------------------------------------------------------------------------------------------ download
 def _get(url: str) -> str:
+    """GET as text. curl over IPv4 first: on the VPS Python's HTTPS stalls on IPv6 (FRED read-timed out every
+    time), curl -4 does not. requests is the fallback where curl is missing."""
+    import shutil
+    import subprocess
+    if shutil.which("curl"):
+        r = subprocess.run(["curl", "-4", "-sSL", "--fail", "--max-time", str(TIMEOUT_S), "-A",
+                            "Mozilla/5.0 (AlgoEdge macro)", url], capture_output=True, text=True, timeout=TIMEOUT_S + 5)
+        if r.returncode == 0 and r.stdout:
+            return r.stdout
+        raise RuntimeError(f"curl exit {r.returncode}: {r.stderr.strip()[:160]}")
     import requests
-    r = requests.get(url, timeout=TIMEOUT_S, headers={"User-Agent": "Mozilla/5.0 (AlgoEdge macro)"})
-    r.raise_for_status()
-    return r.text
+    resp = requests.get(url, timeout=TIMEOUT_S, headers={"User-Agent": "Mozilla/5.0 (AlgoEdge macro)"})
+    resp.raise_for_status()
+    return resp.text
 
 
 def parse_treasury(text: str, column: str) -> pd.Series:
@@ -151,8 +162,8 @@ def _series_sync(name: str, need_through: date, start: date) -> pd.Series:
     if covered:
         return s
     now = time.time()
-    if now - _last_try.get(name, 0.0) < REFRESH_S and len(s):
-        return s
+    if now - _last_try.get(name, 0.0) < REFRESH_S:
+        return s                       # tried recently (whether it worked or not): never retry on every bar
     _last_try[name] = now
     try:
         got = _download(name, min(start, s.index.min()) if len(s) else start)
@@ -227,6 +238,26 @@ def change_before(series: pd.Series, day: date, n: int) -> float | None:
     if len(s) <= n:
         return None
     return float(s.iloc[-1] - s.iloc[-1 - n])
+
+
+def business_days_back(d: date, k: int) -> date:
+    """The date k business days before d (weekends skipped; k = 0 returns d)."""
+    for _ in range(k):
+        d = prev_business_day(d)
+    return d
+
+
+def lagged(data: dict[str, pd.Series], day: date, yields_lag_days: int) -> dict[str, pd.Series]:
+    """`data` with the yield series cut so only values dated <= `yields_lag_days` business days before `day` remain
+    (1 = everything before the day, as side_for already does; 2 = FRED's timing)."""
+    if yields_lag_days <= 1:
+        return data
+    cut = business_days_back(day, yields_lag_days - 1)          # keep index < cut
+    out = dict(data)
+    for k in ("real10", "nom10", "be10"):
+        if out.get(k) is not None and len(out[k]):
+            out[k] = out[k][out[k].index < cut]
+    return out
 
 
 def votes(data: dict[str, pd.Series], day: date, n: int) -> dict[str, int]:
