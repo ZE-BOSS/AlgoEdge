@@ -112,7 +112,7 @@ def simulate(trades: list[dict], risk_of: dict[str, float], balance: float) -> d
         if risk_of.get(t["src"], 0) <= 0:
             continue
         ev.append((t["t_in"], 1, k))
-        ev.append((max(t["t_out"], t["t_in"]), 0, k))
+        ev.append((max(t["t_out"], t["t_in"] + 1e-3), 0, k))     # a trade opens before it closes
     ev.sort()
     eq = peak = float(balance)
     dd_pct = dd_usd = 0.0
@@ -368,8 +368,17 @@ async def main_async(a) -> int:
                 seen.add(k)
                 slots.append(s)
     inp0 = {**inputs[0], "slots": slots}
-    strat_trades, eng = await strategies(inp0, a.start, end.strftime("%Y-%m-%dT%H:%M:%S"), a.balance, a.save)
-    copy_trades, ch_info = await channels(inputs, start_dt)
+    raw = Path(a.out).with_suffix(".raw.json")
+    if a.reuse and raw.exists():
+        rj = json.loads(raw.read_text())
+        strat_trades, eng, copy_trades, ch_info = rj["s"], rj["eng"], rj["c"], rj["ch"]
+        end = datetime.fromisoformat(rj["end"])
+        print(f"  reused {raw}", flush=True)
+    else:
+        strat_trades, eng = await strategies(inp0, a.start, end.strftime("%Y-%m-%dT%H:%M:%S"), a.balance, a.save)
+        copy_trades, ch_info = await channels(inputs, start_dt)
+        raw.write_text(json.dumps({"s": strat_trades, "eng": eng, "c": copy_trades, "ch": ch_info, "end": end.isoformat()},
+                                  default=str))
     trades = sorted(strat_trades + copy_trades, key=lambda t: t["t_in"])
     trades = [t for t in trades if t["t_in"] >= start_dt.timestamp()]
 
@@ -433,6 +442,7 @@ def main() -> int:
     ap.add_argument("--target-dd", type=float, default=20.0)
     ap.add_argument("--out", default="/tmp/port_full.json")
     ap.add_argument("--save", default=None)
+    ap.add_argument("--reuse", action="store_true", help="reuse the trades of the last run (<out>.raw.json)")
     a = ap.parse_args()
     import backend  # noqa: F401
     import MetaTrader5 as mt5
