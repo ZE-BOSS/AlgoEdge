@@ -345,6 +345,20 @@ def _f(v, fmt="{:,.2f}", none="-"):
     return none if v is None else fmt.format(v)
 
 
+def _m(v, signed=False, none="-"):
+    """Money that fits a table cell: $16.6B, $1.65M, $27,391."""
+    if v is None:
+        return none
+    a, sg = abs(v), ("-" if v < 0 else "+" if signed else "")
+    if a >= 1e9:
+        return f"{sg}${a / 1e9:,.1f}B"
+    if a >= 1e7:
+        return f"{sg}${a / 1e6:,.1f}M"
+    if a >= 1e6:
+        return f"{sg}${a / 1e6:,.2f}M"
+    return f"{sg}${a:,.0f}"
+
+
 def _charts(rep: dict) -> dict[str, bytes]:
     import io
 
@@ -362,8 +376,9 @@ def _charts(rep: dict) -> dict[str, bytes]:
         plt.close(fig)
         out[name] = b.getvalue()
 
+    drawn = {k: v for k, v in rep["versions"].items() if v["series"]["days"]}
     fig, ax = plt.subplots(figsize=(10, 4))
-    for k, v in rep["versions"].items():
+    for k, v in drawn.items():
         ds = [datetime.fromisoformat(d) for d, _, _ in v["series"]["days"]]
         ax.plot(ds, [e for _, e, _ in v["series"]["days"]], label=f"{k}", color=colors.get(k), lw=1.6)
     ax.set_yscale("log")
@@ -374,7 +389,7 @@ def _charts(rep: dict) -> dict[str, bytes]:
     save(fig, "equity")
 
     fig, ax = plt.subplots(figsize=(10, 3))
-    for k, v in rep["versions"].items():
+    for k, v in drawn.items():
         ds = [datetime.fromisoformat(d) for d, _, _ in v["series"]["days"]]
         ax.plot(ds, [-x for _, _, x in v["series"]["days"]], label=k, color=colors.get(k), lw=1.2)
     ax.set_title("Drawdown from the running high (%)", fontsize=11)
@@ -383,7 +398,7 @@ def _charts(rep: dict) -> dict[str, bytes]:
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%b"))
     save(fig, "drawdown")
 
-    vs = list(rep["versions"])
+    vs = [k for k in rep["versions"] if k in drawn]
     months = sorted({m for v in rep["versions"].values() for m in v["series"]["months_pct"]})
     fig, ax = plt.subplots(figsize=(10, 3.4))
     w = 0.8 / max(1, len(vs))
@@ -409,7 +424,7 @@ def _charts(rep: dict) -> dict[str, bytes]:
     ax.grid(axis="x", alpha=.3)
     save(fig, "sources")
 
-    k0 = "B" if "B" in rep["versions"] else vs[0]
+    k0 = "B" if "B" in drawn else vs[0]
     dp = rep["versions"][k0]["series"]["daily_pct"]
     ds = [datetime.fromisoformat(d) for d, _, _ in rep["versions"][k0]["series"]["days"]]
     fig, ax = plt.subplots(figsize=(10, 2.8))
@@ -483,7 +498,7 @@ def render_pdf(rep: dict, include_trades: bool = True) -> bytes:
     V = rep["versions"]
     # 1 summary
     pdf.add_page()
-    h1("Portfolio backtest report")
+    h1(rep.get("title") or "Portfolio backtest report")
     para(f"{rep['start']} to {rep['end']} UTC - start balance ${rep['balance']:,.0f} - {len(rep['sources'])} sources, "
          f"{rep['all'].get('trades', 0)} trades, net {rep['all'].get('net_r', 0):+.2f}R, win rate {rep['all'].get('win_rate', 0)}%, "
          f"profit factor {rep['all'].get('pf')}")
@@ -495,9 +510,9 @@ def render_pdf(rep: dict, include_trades: bool = True) -> bytes:
     rows, sg = [], []
     for k, v in V.items():
         m = v["metrics"]
-        rows.append([f"{k} - {v['label'][:38]}", f"${m['end']:,.0f}", f"{m['return_pct']:+,.1f}%", f"{m['max_dd_pct']:.1f}%",
-                     f"${m['max_dd_usd']:,.0f}", _f(m["longest_dd_days"], "{:.1f}"), _f(m["best_day_pct"], "{:+.1f}%"),
-                     _f(m["worst_day_pct"], "{:+.1f}%"), f"{m['losing_days']}/{m['trading_days']}", _f(m["calmar"], "{:.2f}"),
+        rows.append([f"{k} - {v['label'][:38]}", _m(m["end"]), (f"{m['return_pct'] / 1e6:+,.1f}M%" if abs(m["return_pct"]) >= 1e6 else
+                     f"{m['return_pct']:+,.0f}%" if abs(m["return_pct"]) >= 1e4 else f"{m['return_pct']:+,.1f}%"), f"{m['max_dd_pct']:.1f}%", _m(m["max_dd_usd"]), _f(m["longest_dd_days"], "{:.1f}"), _f(m["best_day_pct"], "{:+.1f}%"),
+                     _f(m["worst_day_pct"], "{:+.1f}%"), f"{m['losing_days']}/{m['trading_days']}", ("n/m" if (m["calmar"] or 0) >= 1e5 else _f(m["calmar"], "{:,.0f}" if (m["calmar"] or 0) >= 1000 else "{:.2f}")),
                      _f(m["sharpe_daily_ann"], "{:.2f}"), _f(m["sortino_daily_ann"], "{:.2f}"), str(m["max_concurrent"]),
                      f"{m['max_concurrent_risk_pct']:.1f}%", str(m["trades"])])
         sg.append([None, None, m["return_pct"]] + [None] * 12)
@@ -550,7 +565,7 @@ def render_pdf(rep: dict, include_trades: bool = True) -> bytes:
     rows, sg = [], []
     for s in rep["sources"]:
         rows.append([s["source"][:44]] + [_f(s["risk"].get(k), "{:.2f}%", "out") for k in V]
-                    + [_f(s["pnl"].get(k), "{:+,.0f}") for k in V])
+                    + [_m(s["pnl"].get(k), signed=True) for k in V])
         sg.append([None] + [None] * len(V) + [s["pnl"].get(k) for k in V])
     table(head, rows, [66] + [22] * len(V) + [26] * len(V), signs=sg)
     pdf.add_page()
@@ -569,7 +584,7 @@ def render_pdf(rep: dict, include_trades: bool = True) -> bytes:
     # 5 daily
     pdf.add_page()
     h2("Day by day")
-    vk = [k for k in ("N", "B") if k in V]
+    vk = [k for k in ("N", "B") if k in V and V[k]["series"]["days"]]
     dd = {k: {d: (e, x) for d, e, x in V[k]["series"]["days"]} for k in vk}
     dp = {k: dict(zip([d for d, _, _ in V[k]["series"]["days"]], V[k]["series"]["daily_pct"])) for k in vk}
     head = ["Date", "Trades", "Wins", "Losses", "Net R"] + sum([[f"{k} day %", f"{k} balance", f"{k} fall %"] for k in vk], [])
@@ -577,7 +592,7 @@ def render_pdf(rep: dict, include_trades: bool = True) -> bytes:
     for r in rep["daily"]:
         d = r["date"]
         rows.append([d, str(r["trades"]), str(r["wins"]), str(r["losses"]), f"{r['r']:+.2f}"]
-                    + sum([[_f(dp[k].get(d), "{:+.2f}%"), _f((dd[k].get(d) or (None,))[0], "${:,.0f}"),
+                    + sum([[_f(dp[k].get(d), "{:+.2f}%"), _m((dd[k].get(d) or (None,))[0]),
                             _f((dd[k].get(d) or (None, None))[1], "{:.1f}%")] for k in vk], []))
         sg.append([None, None, None, None, r["r"]] + sum([[dp[k].get(d), None, None] for k in vk], []))
     table(head, rows, [24, 14, 12, 14, 16] + [22, 28, 18] * len(vk), size=7, signs=sg)
