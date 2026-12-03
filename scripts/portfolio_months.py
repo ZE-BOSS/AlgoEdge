@@ -106,7 +106,10 @@ async def main_async(a):
         rows = list((await db.execute(select(BacktestTrade).where(BacktestTrade.backtest_id == run.id)
                                       .order_by(BacktestTrade.exit_time))).scalars())
     snap = json.loads(run.params_snapshot or "{}")
-    start_bal = float(snap.get("initial_balance") or 10000)
+    first = min((t for t in rows if t.entry_time is not None and t.balance_before), key=lambda t: t.entry_time, default=None)
+    start_bal = float(snap.get("initial_balance") or (first.balance_before if first else 10000))
+    if not snap.get("risk_per_trade_pct"):
+        snap["risk_per_trade_pct"] = a.risk
     print(f"######## {run.title} ({run.id[:8]}) {run.start_date:%Y-%m-%d}..{run.end_date:%Y-%m-%d}: {len(rows)} trades, "
           f"risk {snap.get('risk_per_trade_pct')}% of the balance per trade, start ${start_bal:,.0f}")
     tr = []
@@ -227,6 +230,7 @@ async def main_async(a):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("run")
+    ap.add_argument("--risk", type=float, default=5.0, help="the run's risk %% when its saved settings lack it")
     a = ap.parse_args()
     import backend  # noqa: F401
     asyncio.run(main_async(a))
