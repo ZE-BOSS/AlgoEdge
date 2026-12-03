@@ -1,0 +1,149 @@
+//@version=6
+// AlgoEdge video strategy 3 - "Zero Loss" V75: LWMA(10) of price (black), LWMA(10) of RSI(1) shifted 1 bar (blue),
+// Awesome Oscillator. Same rules as scripts/vs_strats.py s3_zeroloss, for a TradingView cross-check.
+// Buy: blue <= lvl and AO in the bottom q% of its 100-bar range within the last w bars, then a close back above
+// black. Exits at bar close: half when blue >= 50, the rest when blue >= 90 (tp=ind); stop = swing (last 10 bars'
+// low - 0.1 ATR) or k x ATR from the fill; 200-bar time limit. Sells are the mirror. 1R = $100 risk per trade.
+strategy("AE VS3 Zero-Loss", overlay = true, process_orders_on_close = true,
+     initial_capital = 100000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0,
+     commission_value = 0, slippage = 0, calc_on_every_tick = false, max_bars_back = 2000,
+     max_labels_count = 500, max_lines_count = 500)
+startT = input.time(timestamp("UTC", 2026, 1, 1, 0, 0), "Trade from")
+riskCash = 100.0
+canTrade = time >= startT
+// ===== R bookkeeping, same as AlgoEdge: 1R = |fill - stop| at entry; partial exits add their share =====
+type RS
+    int n = 0
+    int w = 0
+    float sum = 0.0
+    float peak = 0.0
+    float dd = 0.0
+    float gw = 0.0
+    float gl = 0.0
+    int cw = 0
+    int cl = 0
+    int bw = 0
+    int bl = 0
+    float best = na
+    float worst = na
+method fin(RS s, float r) =>
+    s.n += 1
+    s.sum += r
+    if r > 0
+        s.w += 1
+        s.gw += r
+        s.cw += 1
+        s.cl := 0
+    else
+        s.gl -= r
+        s.cl += 1
+        s.cw := 0
+    s.bw := math.max(s.bw, s.cw)
+    s.bl := math.max(s.bl, s.cl)
+    s.peak := math.max(s.peak, s.sum)
+    s.dd := math.max(s.dd, s.peak - s.sum)
+    s.best := na(s.best) ? r : math.max(s.best, r)
+    s.worst := na(s.worst) ? r : math.min(s.worst, r)
+var RS rs = RS.new()
+var map<string, float> mStop = map.new<string, float>()
+var map<string, float> mQty = map.new<string, float>()
+var int nSeen = 0
+var string curId = ""
+var float curR = 0.0
+var int firstT = time
+w = input.int(3, "Look-back bars w")
+lvl = input.int(10, "Blue level (buy <= lvl, sell >= 100-lvl)")
+q = input.int(10, "AO bottom/top % (100 = off)")
+slMode = input.string("swing", "Stop", options = ["swing", "atr1", "atr2"])
+tpMode = input.string("ind", "Exit", options = ["ind", "ind50", "ind90", "r2"])
+hold = input.int(200, "Max bars held")
+
+atrv = ta.rma(ta.tr(true), 14)
+black = ta.wma(close, 10)
+d1 = close - close[1]
+r1 = na(d1) ? 50.0 : d1 > 0 ? 100.0 : d1 < 0 ? 0.0 : 50.0
+blue = nz(ta.wma(r1, 10)[1], 50)
+ao = ta.sma(hl2, 5) - ta.sma(hl2, 34)
+aLo = ta.lowest(ao, 100)
+aHi = ta.highest(ao, 100)
+aop = nz(aHi > aLo ? (ao - aLo) / (aHi - aLo) * 100 : 50.0, 50)
+upX = close > black and close[1] <= black[1]
+dnX = close < black and close[1] >= black[1]
+buy = upX and ta.lowest(blue, w) <= lvl and (q >= 100 or ta.lowest(aop, w) <= q)
+sell = dnX and ta.highest(blue, w) >= 100 - lvl and (q >= 100 or ta.highest(aop, w) >= 100 - q)
+
+lo10 = ta.lowest(low, 10)
+hi10 = ta.highest(high, 10)
+var float stp = na
+var bool hit1 = false
+var int fillBar = na
+var string eid = ""
+flat = strategy.position_size == 0
+if flat and canTrade and (buy or sell)
+    d = buy ? 1 : -1
+    stp := slMode == "swing" ? (d > 0 ? lo10 - 0.1 * atrv : hi10 + 0.1 * atrv) : close - d * (slMode == "atr1" ? 1.0 : 2.0) * atrv
+    risk = math.abs(close - stp)
+    if risk > 0
+        qty = riskCash / risk
+        eid := (d > 0 ? "L" : "S") + str.tostring(bar_index)
+        mStop.put(eid, stp)
+        mQty.put(eid, qty)
+        strategy.entry(eid, d > 0 ? strategy.long : strategy.short, qty = qty)
+        strategy.exit("x" + eid, eid, stop = stp, limit = tpMode == "r2" ? close + d * 2 * risk : na)
+        hit1 := false
+        fillBar := bar_index
+if not flat
+    d = strategy.position_size > 0 ? 1 : -1
+    E = strategy.position_avg_price
+    tp = tpMode == "r2" ? E + d * 2 * math.abs(E - stp) : na
+    strategy.exit("x" + eid, eid, stop = stp, limit = tp)
+    if bar_index > fillBar
+        x1 = tpMode == "ind90" ? (d > 0 ? blue >= 90 : blue <= 10) : (d > 0 ? blue >= 50 : blue <= 50)
+        x2 = d > 0 ? blue >= 90 : blue <= 10
+        if tpMode == "ind"
+            if not hit1 and x1
+                strategy.close(eid, qty_percent = 50, comment = "blue 50")
+                hit1 := true
+            else if hit1 and x2
+                strategy.close(eid, comment = "blue 90")
+        else if tpMode != "r2" and x1
+            strategy.close(eid, comment = "blue exit")
+    if bar_index - fillBar >= hold
+        strategy.close(eid, comment = "time")
+plot(black, "Black LWMA(10)", color = color.white)
+if strategy.closedtrades > nSeen
+    for k = nSeen to strategy.closedtrades - 1
+        id = strategy.closedtrades.entry_id(k)
+        if id != curId and curId != ""
+            rs.fin(curR)
+            curR := 0.0
+        curId := id
+        st = mStop.contains(id) ? mStop.get(id) : na
+        qq = mQty.contains(id) ? mQty.get(id) : na
+        ep = strategy.closedtrades.entry_price(k)
+        curR += (na(st) or na(qq) or qq == 0 or ep == st) ? 0.0 : strategy.closedtrades.profit(k) / (qq * math.abs(ep - st))
+    nSeen := strategy.closedtrades
+if barstate.islast
+    RS f = rs.copy()
+    if strategy.opentrades == 0 and curId != ""
+        f.fin(curR)
+    var table tb = table.new(position.top_right, 2, 9, bgcolor = color.new(color.black, 10), border_width = 1)
+    table.cell(tb, 0, 0, "AlgoEdge-style stats", text_color = color.yellow)
+    table.cell(tb, 1, 0, "from " + str.format_time(firstT, "yyyy-MM-dd", "UTC"), text_color = color.yellow)
+    table.cell(tb, 0, 1, "Trades", text_color = color.white)
+    table.cell(tb, 1, 1, str.tostring(f.n), text_color = color.white)
+    table.cell(tb, 0, 2, "Win rate", text_color = color.white)
+    table.cell(tb, 1, 2, str.tostring(f.n > 0 ? 100.0 * f.w / f.n : 0, "0.0") + "%", text_color = color.white)
+    table.cell(tb, 0, 3, "Net R", text_color = color.white)
+    table.cell(tb, 1, 3, str.tostring(f.sum, "+0.0;-0.0"), text_color = color.white)
+    table.cell(tb, 0, 4, "R per trade", text_color = color.white)
+    table.cell(tb, 1, 4, str.tostring(f.n > 0 ? f.sum / f.n : 0, "+0.00;-0.00"), text_color = color.white)
+    table.cell(tb, 0, 5, "Profit factor", text_color = color.white)
+    table.cell(tb, 1, 5, str.tostring(f.gl > 0 ? f.gw / f.gl : 0, "0.00"), text_color = color.white)
+    table.cell(tb, 0, 6, "Max drawdown (R)", text_color = color.white)
+    table.cell(tb, 1, 6, str.tostring(f.dd, "0.0"), text_color = color.white)
+    table.cell(tb, 0, 7, "Longest win / loss run", text_color = color.white)
+    table.cell(tb, 1, 7, str.tostring(f.bw) + " / " + str.tostring(f.bl), text_color = color.white)
+    table.cell(tb, 0, 8, "Best / worst trade (R)", text_color = color.white)
+    table.cell(tb, 1, 8, str.tostring(nz(f.best), "+0.00;-0.00") + " / " + str.tostring(nz(f.worst), "+0.00;-0.00"), text_color = color.white)
+

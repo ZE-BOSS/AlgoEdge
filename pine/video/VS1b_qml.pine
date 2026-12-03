@@ -1,0 +1,261 @@
+//@version=6
+// AlgoEdge video strategy 1b - PalmBeachTraders quasimodo (QML), scripts/vs_strats.py s1_qml.
+// Buy setup: swing low L1, swing high H1, a LOWER low L2, then a close above H1. Entry 'confirm' (the video): the
+// first bullish candle that taps the QM line (H1) and closes back above it, within 'exp' bars, unless price first
+// trades below L2 -> market at the next open. 'qml' = limit at the QM line, 'fib50' = limit at 50% of the L2 ->
+// break leg. Stop 0.1 ATR beyond L2, target tp R. Sells are the mirror. 1R = $100 risk per trade.
+strategy("AE VS1b Quasimodo (QML)", overlay = true, process_orders_on_close = false,
+     initial_capital = 100000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0,
+     commission_value = 0, slippage = 0, calc_on_every_tick = false, max_bars_back = 2000,
+     max_labels_count = 500, max_lines_count = 500)
+startT = input.time(timestamp("UTC", 2026, 1, 1, 0, 0), "Trade from")
+riskCash = 100.0
+canTrade = time >= startT
+// ===== R bookkeeping, same as AlgoEdge: 1R = |fill - stop| at entry; partial exits add their share =====
+type RS
+    int n = 0
+    int w = 0
+    float sum = 0.0
+    float peak = 0.0
+    float dd = 0.0
+    float gw = 0.0
+    float gl = 0.0
+    int cw = 0
+    int cl = 0
+    int bw = 0
+    int bl = 0
+    float best = na
+    float worst = na
+method fin(RS s, float r) =>
+    s.n += 1
+    s.sum += r
+    if r > 0
+        s.w += 1
+        s.gw += r
+        s.cw += 1
+        s.cl := 0
+    else
+        s.gl -= r
+        s.cl += 1
+        s.cw := 0
+    s.bw := math.max(s.bw, s.cw)
+    s.bl := math.max(s.bl, s.cl)
+    s.peak := math.max(s.peak, s.sum)
+    s.dd := math.max(s.dd, s.peak - s.sum)
+    s.best := na(s.best) ? r : math.max(s.best, r)
+    s.worst := na(s.worst) ? r : math.min(s.worst, r)
+var RS rs = RS.new()
+var map<string, float> mStop = map.new<string, float>()
+var map<string, float> mQty = map.new<string, float>()
+var int nSeen = 0
+var string curId = ""
+var float curR = 0.0
+var int firstT = time
+n = input.int(5, "Swing bars each side")
+entryMode = input.string("confirm", "Entry", options = ["confirm", "qml", "fib50"])
+tpR = input.float(2.0, "Target (R)")
+expB = input.int(48, "Setup life (bars)")
+// swing points exactly as AlgoEdge's pivots(): the middle of 2n+1 bars is the highest (earlier bars strictly
+// lower, later bars not higher); known n bars later
+f_ph(int n) =>
+    float m = high[n]
+    bool ok = not na(high[2 * n])
+    for k = 0 to 2 * n
+        if k > n and high[k] >= m
+            ok := false
+        if k < n and high[k] > m
+            ok := false
+    ok ? m : na
+f_pl(int n) =>
+    float m = low[n]
+    bool ok = not na(low[2 * n])
+    for k = 0 to 2 * n
+        if k > n and low[k] <= m
+            ok := false
+        if k < n and low[k] < m
+            ok := false
+    ok ? m : na
+atrv = ta.rma(ta.tr(true), 14)
+ph = f_ph(n)
+pl = f_pl(n)
+var array<int> pI = array.new<int>()
+var array<int> pT = array.new<int>()
+var array<float> pP = array.new<float>()
+if not na(ph)
+    pI.push(bar_index - n)
+    pT.push(1)
+    pP.push(ph)
+if not na(pl)
+    pI.push(bar_index - n)
+    pT.push(-1)
+    pP.push(pl)
+var map<int, bool> used = map.new<int, bool>()
+// active setups
+var array<int> sD = array.new<int>()
+var array<float> sQ = array.new<float>()
+var array<float> sE = array.new<float>()
+var array<float> sS = array.new<float>()
+var array<int> sB = array.new<int>()
+var array<int> sZ = array.new<int>()
+int newD = 0
+float newQ = na
+float newE = na
+float newS = na
+int newZ = na
+if pI.size() >= 3
+    sz = pI.size()
+    tx = pT.get(sz - 3)
+    ty = pT.get(sz - 2)
+    tz = pT.get(sz - 1)
+    yI = pI.get(sz - 2)
+    if not used.contains(yI)
+        if tx == -1 and ty == 1 and tz == -1 and pP.get(sz - 1) < pP.get(sz - 3) and close > pP.get(sz - 2)
+            newD := 1
+        else if tx == 1 and ty == -1 and tz == 1 and pP.get(sz - 1) > pP.get(sz - 3) and close < pP.get(sz - 2)
+            newD := -1
+        if newD != 0
+            used.put(yI, true)
+            newQ := pP.get(sz - 2)
+            newE := pP.get(sz - 1)
+            newS := newE - newD * 0.1 * atrv
+            newZ := pI.get(sz - 1)
+
+// pending orders, as AlgoEdge's simulator: each lives 'life' bars and dies if its stop trades first; the first to
+// fill opens the trade and every other one is dropped; signals during a trade are ignored
+var array<string> pId = array.new<string>()
+var array<int> pBar = array.new<int>()
+var array<float> pSt = array.new<float>()
+var array<int> pDir = array.new<int>()
+var array<int> pLife = array.new<int>()
+var string eid = ""
+var int fillBar = na
+addPend(string id, float st, int d, int life) =>
+    pId.push(id)
+    pBar.push(bar_index)
+    pSt.push(st)
+    pDir.push(d)
+    pLife.push(life)
+clearPend() =>
+    if pId.size() > 0
+        for k = 0 to pId.size() - 1
+            strategy.cancel(pId.get(k))
+    pId.clear()
+    pBar.clear()
+    pSt.clear()
+    pDir.clear()
+    pLife.clear()
+flat = strategy.position_size == 0
+if not flat and pId.size() > 0
+    eid := strategy.opentrades.entry_id(0)
+    fillBar := strategy.opentrades.entry_bar_index(0)
+    clearPend()
+if flat and pId.size() > 0
+    for k = pId.size() - 1 to 0
+        dd = pDir.get(k)
+        dead = dd > 0 ? low <= pSt.get(k) : high >= pSt.get(k)
+        if bar_index - pBar.get(k) >= pLife.get(k) or dead
+            strategy.cancel(pId.get(k))
+            pId.remove(k)
+            pBar.remove(k)
+            pSt.remove(k)
+            pDir.remove(k)
+            pLife.remove(k)
+// place one order: limit/stop when lvl is given, else market at the next open; target tpPx (na = none)
+place(int d, float st, float lvl, string kind, float tpPx, int life, string tag) =>
+    float ref = na(lvl) ? close : lvl
+    float risk = math.abs(ref - st)
+    string id = ""
+    if risk > 0 and (st - ref) * d < 0
+        qty = riskCash / risk
+        id := tag + (d > 0 ? "L" : "S") + str.tostring(bar_index)
+        mStop.put(id, st)
+        mQty.put(id, qty)
+        dir = d > 0 ? strategy.long : strategy.short
+        if kind == "limit"
+            strategy.entry(id, dir, qty = qty, limit = lvl)
+        else if kind == "stop"
+            strategy.entry(id, dir, qty = qty, stop = lvl)
+        else
+            strategy.entry(id, dir, qty = qty)
+        strategy.exit("x" + id, id, stop = st, limit = tpPx)
+        if kind != "market"
+            addPend(id, st, d, life)
+    id
+if newD != 0 and canTrade
+    if entryMode == "confirm"
+        sD.push(newD)
+        sQ.push(newQ)
+        sE.push(newE)
+        sS.push(newS)
+        sB.push(bar_index)
+        sZ.push(newZ)
+    else if flat
+        float lvl = newQ
+        if entryMode == "fib50"
+            float top = newD > 0 ? high : low
+            for k = 0 to bar_index - newZ
+                top := newD > 0 ? math.max(top, high[k]) : math.min(top, low[k])
+            lvl := top - newD * 0.5 * math.abs(top - newE)
+        place(newD, newS, lvl, "limit", lvl + newD * tpR * math.abs(lvl - newS), expB, "Q")
+// confirm entries: work through every live setup
+bool took = false
+if sD.size() > 0
+    for k = sD.size() - 1 to 0
+        d = sD.get(k)
+        age = bar_index - sB.get(k)
+        bool drop = age > expB
+        if not drop and age >= 1
+            ext = sE.get(k)
+            qm = sQ.get(k)
+            if (d > 0 and low <= ext) or (d < 0 and high >= ext)
+                drop := true
+            else if (d > 0 and low <= qm and close > open and close > qm) or (d < 0 and high >= qm and close < open and close < qm)
+                drop := true
+                if flat and not took
+                    place(d, sS.get(k), na, "market", close + d * tpR * math.abs(close - sS.get(k)), 0, "C")
+                    took := true
+        if drop
+            sD.remove(k)
+            sQ.remove(k)
+            sE.remove(k)
+            sS.remove(k)
+            sB.remove(k)
+            sZ.remove(k)
+plotshape(newD == 1, "QM buy setup", shape.triangleup, location.belowbar, color.lime, size = size.tiny)
+plotshape(newD == -1, "QM sell setup", shape.triangledown, location.abovebar, color.red, size = size.tiny)
+if strategy.closedtrades > nSeen
+    for k = nSeen to strategy.closedtrades - 1
+        id = strategy.closedtrades.entry_id(k)
+        if id != curId and curId != ""
+            rs.fin(curR)
+            curR := 0.0
+        curId := id
+        st = mStop.contains(id) ? mStop.get(id) : na
+        qq = mQty.contains(id) ? mQty.get(id) : na
+        ep = strategy.closedtrades.entry_price(k)
+        curR += (na(st) or na(qq) or qq == 0 or ep == st) ? 0.0 : strategy.closedtrades.profit(k) / (qq * math.abs(ep - st))
+    nSeen := strategy.closedtrades
+if barstate.islast
+    RS f = rs.copy()
+    if strategy.opentrades == 0 and curId != ""
+        f.fin(curR)
+    var table tb = table.new(position.top_right, 2, 9, bgcolor = color.new(color.black, 10), border_width = 1)
+    table.cell(tb, 0, 0, "AlgoEdge-style stats", text_color = color.yellow)
+    table.cell(tb, 1, 0, "from " + str.format_time(firstT, "yyyy-MM-dd", "UTC"), text_color = color.yellow)
+    table.cell(tb, 0, 1, "Trades", text_color = color.white)
+    table.cell(tb, 1, 1, str.tostring(f.n), text_color = color.white)
+    table.cell(tb, 0, 2, "Win rate", text_color = color.white)
+    table.cell(tb, 1, 2, str.tostring(f.n > 0 ? 100.0 * f.w / f.n : 0, "0.0") + "%", text_color = color.white)
+    table.cell(tb, 0, 3, "Net R", text_color = color.white)
+    table.cell(tb, 1, 3, str.tostring(f.sum, "+0.0;-0.0"), text_color = color.white)
+    table.cell(tb, 0, 4, "R per trade", text_color = color.white)
+    table.cell(tb, 1, 4, str.tostring(f.n > 0 ? f.sum / f.n : 0, "+0.00;-0.00"), text_color = color.white)
+    table.cell(tb, 0, 5, "Profit factor", text_color = color.white)
+    table.cell(tb, 1, 5, str.tostring(f.gl > 0 ? f.gw / f.gl : 0, "0.00"), text_color = color.white)
+    table.cell(tb, 0, 6, "Max drawdown (R)", text_color = color.white)
+    table.cell(tb, 1, 6, str.tostring(f.dd, "0.0"), text_color = color.white)
+    table.cell(tb, 0, 7, "Longest win / loss run", text_color = color.white)
+    table.cell(tb, 1, 7, str.tostring(f.bw) + " / " + str.tostring(f.bl), text_color = color.white)
+    table.cell(tb, 0, 8, "Best / worst trade (R)", text_color = color.white)
+    table.cell(tb, 1, 8, str.tostring(nz(f.best), "+0.00;-0.00") + " / " + str.tostring(nz(f.worst), "+0.00;-0.00"), text_color = color.white)
+

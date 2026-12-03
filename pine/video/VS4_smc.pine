@@ -1,0 +1,327 @@
+//@version=6
+// AlgoEdge video strategy 4 - HCNFX smart-money order block (scripts/vs_strats.py s4_smc), gold.
+// The 4H structure gives the side. On this timeframe, after a break of structure that way, a limit at the order
+// block that broke it (it must have left a fair value gap), stop 0.1 ATR beyond the block, target tp R ('swing' =
+// back to the high/low the break made). 'liq' (the video): only after a liquidity sweep - a fresh internal swing
+// (2 bars each side) formed after the break is taken out before price taps the block; the limit then works from the
+// next bar. Order life 'exp' bars. Sells are the mirror. 1R = $100 risk per trade.
+strategy("AE VS4 HCNFX SMC order block", overlay = true, process_orders_on_close = false,
+     initial_capital = 100000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0,
+     commission_value = 0, slippage = 0, calc_on_every_tick = false, max_bars_back = 2000,
+     max_labels_count = 500, max_lines_count = 500)
+startT = input.time(timestamp("UTC", 2026, 1, 1, 0, 0), "Trade from")
+riskCash = 100.0
+canTrade = time >= startT
+// ===== R bookkeeping, same as AlgoEdge: 1R = |fill - stop| at entry; partial exits add their share =====
+type RS
+    int n = 0
+    int w = 0
+    float sum = 0.0
+    float peak = 0.0
+    float dd = 0.0
+    float gw = 0.0
+    float gl = 0.0
+    int cw = 0
+    int cl = 0
+    int bw = 0
+    int bl = 0
+    float best = na
+    float worst = na
+method fin(RS s, float r) =>
+    s.n += 1
+    s.sum += r
+    if r > 0
+        s.w += 1
+        s.gw += r
+        s.cw += 1
+        s.cl := 0
+    else
+        s.gl -= r
+        s.cl += 1
+        s.cw := 0
+    s.bw := math.max(s.bw, s.cw)
+    s.bl := math.max(s.bl, s.cl)
+    s.peak := math.max(s.peak, s.sum)
+    s.dd := math.max(s.dd, s.peak - s.sum)
+    s.best := na(s.best) ? r : math.max(s.best, r)
+    s.worst := na(s.worst) ? r : math.min(s.worst, r)
+var RS rs = RS.new()
+var map<string, float> mStop = map.new<string, float>()
+var map<string, float> mQty = map.new<string, float>()
+var int nSeen = 0
+var string curId = ""
+var float curR = 0.0
+var int firstT = time
+n = input.int(5, "Swing bars each side")
+strict = input.bool(true, "Gap must be the candle right after the block")
+liq = input.bool(true, "Wait for a liquidity sweep first")
+tpMode = input.string("3.0", "Target", options = ["2.0", "3.0", "swing"])
+expB = input.int(96, "Order life (bars)")
+// swing points exactly as AlgoEdge's pivots(): the middle of 2n+1 bars is the highest (earlier bars strictly
+// lower, later bars not higher); known n bars later
+f_ph(int n) =>
+    float m = high[n]
+    bool ok = not na(high[2 * n])
+    for k = 0 to 2 * n
+        if k > n and high[k] >= m
+            ok := false
+        if k < n and high[k] > m
+            ok := false
+    ok ? m : na
+f_pl(int n) =>
+    float m = low[n]
+    bool ok = not na(low[2 * n])
+    for k = 0 to 2 * n
+        if k > n and low[k] <= m
+            ok := false
+        if k < n and low[k] < m
+            ok := false
+    ok ? m : na
+// break of structure exactly as AlgoEdge's structure_events(): a close beyond the latest confirmed swing (each
+// swing used once); the leg's origin = lowest low (up) / highest high (down) from that swing to the break
+f_trend(int n) =>
+    var float lH = na
+    var int lHi = na
+    var float lL = na
+    var int lLi = na
+    var int uH = -1
+    var int uL = -1
+    var int st = 0
+    h0 = f_ph(n)
+    l0 = f_pl(n)
+    if not na(h0)
+        lH := h0
+        lHi := bar_index - n
+    if not na(l0)
+        lL := l0
+        lLi := bar_index - n
+    if not na(lH) and lHi != uH and close > lH
+        st := 1
+        uH := lHi
+    if not na(lL) and lLi != uL and close < lL
+        st := -1
+        uL := lLi
+    st
+// the 4H trend as known at this bar (the last 4H bar that has closed), from 4H bars
+htfTrend = request.security(syminfo.tickerid, "240", f_trend(3), lookahead = barmerge.lookahead_off)
+
+// order block = last opposite candle at/just before the leg's origin that left a fair value gap in the leg
+f_ob(int d, int origin, int brk, bool strict) =>
+    int ob = na
+    for k = origin to math.max(origin - 5, 1)
+        off = bar_index - k
+        if (d > 0 and close[off] < open[off]) or (d < 0 and close[off] > open[off])
+            ob := k
+            break
+    int res = na
+    if not na(ob) and ob + 2 <= brk
+        int last = strict ? ob + 2 : brk
+        for k = ob + 2 to last
+            off = bar_index - k
+            if (d > 0 and low[off] > high[off + 2]) or (d < 0 and high[off] < low[off + 2])
+                res := ob
+                break
+    res
+atrv = ta.rma(ta.tr(true), 14)
+var float lH = na
+var int lHi = na
+var float lL = na
+var int lLi = na
+var int uH = -1
+var int uL = -1
+h0 = f_ph(n)
+l0 = f_pl(n)
+if not na(h0)
+    lH := h0
+    lHi := bar_index - n
+if not na(l0)
+    lL := l0
+    lLi := bar_index - n
+int evD = 0
+int evO = na
+int evD2 = 0
+int evO2 = na
+if not na(lH) and lHi != uH and close > lH
+    int o = lHi
+    float m = low[bar_index - lHi]
+    for k = lHi to bar_index
+        if low[bar_index - k] < m
+            m := low[bar_index - k]
+            o := k
+    evD := 1
+    evO := o
+    uH := lHi
+if not na(lL) and lLi != uL and close < lL
+    int o = lLi
+    float m = high[bar_index - lLi]
+    for k = lLi to bar_index
+        if high[bar_index - k] > m
+            m := high[bar_index - k]
+            o := k
+    evD2 := -1
+    evO2 := o
+    uL := lLi
+ish = f_ph(2)
+isl = f_pl(2)
+// pending orders, as AlgoEdge's simulator: each lives 'life' bars and dies if its stop trades first; the first to
+// fill opens the trade and every other one is dropped; signals during a trade are ignored
+var array<string> pId = array.new<string>()
+var array<int> pBar = array.new<int>()
+var array<float> pSt = array.new<float>()
+var array<int> pDir = array.new<int>()
+var array<int> pLife = array.new<int>()
+var string eid = ""
+var int fillBar = na
+addPend(string id, float st, int d, int life) =>
+    pId.push(id)
+    pBar.push(bar_index)
+    pSt.push(st)
+    pDir.push(d)
+    pLife.push(life)
+clearPend() =>
+    if pId.size() > 0
+        for k = 0 to pId.size() - 1
+            strategy.cancel(pId.get(k))
+    pId.clear()
+    pBar.clear()
+    pSt.clear()
+    pDir.clear()
+    pLife.clear()
+flat = strategy.position_size == 0
+if not flat and pId.size() > 0
+    eid := strategy.opentrades.entry_id(0)
+    fillBar := strategy.opentrades.entry_bar_index(0)
+    clearPend()
+if flat and pId.size() > 0
+    for k = pId.size() - 1 to 0
+        dd = pDir.get(k)
+        dead = dd > 0 ? low <= pSt.get(k) : high >= pSt.get(k)
+        if bar_index - pBar.get(k) >= pLife.get(k) or dead
+            strategy.cancel(pId.get(k))
+            pId.remove(k)
+            pBar.remove(k)
+            pSt.remove(k)
+            pDir.remove(k)
+            pLife.remove(k)
+// place one order: limit/stop when lvl is given, else market at the next open; target tpPx (na = none)
+place(int d, float st, float lvl, string kind, float tpPx, int life, string tag) =>
+    float ref = na(lvl) ? close : lvl
+    float risk = math.abs(ref - st)
+    string id = ""
+    if risk > 0 and (st - ref) * d < 0
+        qty = riskCash / risk
+        id := tag + (d > 0 ? "L" : "S") + str.tostring(bar_index)
+        mStop.put(id, st)
+        mQty.put(id, qty)
+        dir = d > 0 ? strategy.long : strategy.short
+        if kind == "limit"
+            strategy.entry(id, dir, qty = qty, limit = lvl)
+        else if kind == "stop"
+            strategy.entry(id, dir, qty = qty, stop = lvl)
+        else
+            strategy.entry(id, dir, qty = qty)
+        strategy.exit("x" + id, id, stop = st, limit = tpPx)
+        if kind != "market"
+            addPend(id, st, d, life)
+    id
+// sweep watches (liq): side, break bar, block edge/bottom/top, stop, internal swing, swing target
+var array<int> wD = array.new<int>()
+var array<int> wB = array.new<int>()
+var array<float> wEdge = array.new<float>()
+var array<float> wDead = array.new<float>()
+var array<float> wSt = array.new<float>()
+var array<float> wInt = array.new<float>()
+var array<float> wTop = array.new<float>()
+tpFor(int d, float px, float st, float top) =>
+    tpMode == "swing" ? top : px + d * str.tonumber(tpMode) * math.abs(px - st)
+for e = 0 to 1
+    int d = e == 0 ? evD : evD2
+    int origin = e == 0 ? evO : evO2
+    if d == 0 or na(htfTrend) or htfTrend != d
+        continue
+    int ob = f_ob(d, origin, bar_index, strict)
+    if na(ob)
+        continue
+    float zt = high[bar_index - ob]
+    float zb = low[bar_index - ob]
+    float edge = d > 0 ? zt : zb
+    float st = d > 0 ? zb - 0.1 * atrv : zt + 0.1 * atrv
+    float top = d > 0 ? high : low
+    if liq
+        wD.push(d)
+        wB.push(bar_index)
+        wEdge.push(edge)
+        wDead.push(st)
+        wSt.push(st)
+        wInt.push(na)
+        wTop.push(top)
+    else if flat and canTrade
+        place(d, st, edge, "limit", tpFor(d, edge, st, top), expB, "B" + str.tostring(e))
+if wD.size() > 0
+    for k = wD.size() - 1 to 0
+        d = wD.get(k)
+        age = bar_index - wB.get(k)
+        bool drop = age > expB
+        if not drop and age >= 1
+            float iv = wInt.get(k)
+            // a 2-bar swing confirmed now (its bar = 2 bars ago) that formed after the break
+            if age - 2 > 0
+                if d > 0 and not na(isl) and isl > wEdge.get(k)
+                    iv := na(iv) ? isl : math.max(iv, isl)
+                if d < 0 and not na(ish) and ish < wEdge.get(k)
+                    iv := na(iv) ? ish : math.min(iv, ish)
+                wInt.set(k, iv)
+            bool swept = not na(iv) and ((d > 0 and low < iv) or (d < 0 and high > iv))
+            if (d > 0 and low <= wDead.get(k)) or (d < 0 and high >= wDead.get(k))
+                drop := true
+            else if swept
+                drop := true
+                if flat and canTrade
+                    place(d, wSt.get(k), wEdge.get(k), "limit", tpFor(d, wEdge.get(k), wSt.get(k), wTop.get(k)), expB, "W")
+        if drop
+            wD.remove(k)
+            wB.remove(k)
+            wEdge.remove(k)
+            wDead.remove(k)
+            wSt.remove(k)
+            wInt.remove(k)
+            wTop.remove(k)
+plotshape(evD == 1, "BOS up", shape.circle, location.belowbar, color.lime, size = size.tiny)
+plotshape(evD2 == -1, "BOS down", shape.circle, location.abovebar, color.red, size = size.tiny)
+plot(htfTrend, "4H trend", display = display.data_window)
+if strategy.closedtrades > nSeen
+    for k = nSeen to strategy.closedtrades - 1
+        id = strategy.closedtrades.entry_id(k)
+        if id != curId and curId != ""
+            rs.fin(curR)
+            curR := 0.0
+        curId := id
+        st = mStop.contains(id) ? mStop.get(id) : na
+        qq = mQty.contains(id) ? mQty.get(id) : na
+        ep = strategy.closedtrades.entry_price(k)
+        curR += (na(st) or na(qq) or qq == 0 or ep == st) ? 0.0 : strategy.closedtrades.profit(k) / (qq * math.abs(ep - st))
+    nSeen := strategy.closedtrades
+if barstate.islast
+    RS f = rs.copy()
+    if strategy.opentrades == 0 and curId != ""
+        f.fin(curR)
+    var table tb = table.new(position.top_right, 2, 9, bgcolor = color.new(color.black, 10), border_width = 1)
+    table.cell(tb, 0, 0, "AlgoEdge-style stats", text_color = color.yellow)
+    table.cell(tb, 1, 0, "from " + str.format_time(firstT, "yyyy-MM-dd", "UTC"), text_color = color.yellow)
+    table.cell(tb, 0, 1, "Trades", text_color = color.white)
+    table.cell(tb, 1, 1, str.tostring(f.n), text_color = color.white)
+    table.cell(tb, 0, 2, "Win rate", text_color = color.white)
+    table.cell(tb, 1, 2, str.tostring(f.n > 0 ? 100.0 * f.w / f.n : 0, "0.0") + "%", text_color = color.white)
+    table.cell(tb, 0, 3, "Net R", text_color = color.white)
+    table.cell(tb, 1, 3, str.tostring(f.sum, "+0.0;-0.0"), text_color = color.white)
+    table.cell(tb, 0, 4, "R per trade", text_color = color.white)
+    table.cell(tb, 1, 4, str.tostring(f.n > 0 ? f.sum / f.n : 0, "+0.00;-0.00"), text_color = color.white)
+    table.cell(tb, 0, 5, "Profit factor", text_color = color.white)
+    table.cell(tb, 1, 5, str.tostring(f.gl > 0 ? f.gw / f.gl : 0, "0.00"), text_color = color.white)
+    table.cell(tb, 0, 6, "Max drawdown (R)", text_color = color.white)
+    table.cell(tb, 1, 6, str.tostring(f.dd, "0.0"), text_color = color.white)
+    table.cell(tb, 0, 7, "Longest win / loss run", text_color = color.white)
+    table.cell(tb, 1, 7, str.tostring(f.bw) + " / " + str.tostring(f.bl), text_color = color.white)
+    table.cell(tb, 0, 8, "Best / worst trade (R)", text_color = color.white)
+    table.cell(tb, 1, 8, str.tostring(nz(f.best), "+0.00;-0.00") + " / " + str.tostring(nz(f.worst), "+0.00;-0.00"), text_color = color.white)
+
