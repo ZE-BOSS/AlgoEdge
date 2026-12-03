@@ -28,6 +28,7 @@ default distance) instead.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -139,6 +140,17 @@ def _side_and_type(up: str) -> tuple[str | None, str]:
 
 
 def _entry(up: str, side: str | None) -> tuple[float | None, float | None, float | None]:
+    # the digits of a synthetic index's name are not a price: "Buy v75 1s / SL 7351" has no entry
+    for pat, _ in _SYNTH:
+        up = re.sub(r"(?<![A-Z])" + pat, " SYMBOL ", up)
+    # "GOLD BUY 2 / Entry Zone: 3898": a labelled entry beats a number written after BUY/SELL
+    lab = re.search(r"\bENTRY\s*(?:ZONES?|PRICE|POINT)?\s*[:=@]\s*" + NUM + r"(?:\s*(?:-|/|TO|~)\s*" + NUM + r")?(?!\s*PIPS?\b)", up)
+    if lab:
+        a = _num(lab.group(1))
+        b = _num(lab.group(2)) if lab.group(2) else a
+        lo, hi = min(a, b), max(a, b)
+        if hi / max(lo, 1e-9) < 1.05:
+            return (hi if side == "BUY" else lo), lo, hi
     zone = re.search(r"(?:ENTRY|ENTER|@|AT|PRICE|ZONE|BUY|SELL|NOW|LIMIT)\b(?:(?!\b(?:SL|S/L|STOP|TP\d*|T/P|TARGETS?|TAKE)\b)[^\d]){0,24}?" + NUM + r"\s*(?:-|–|/|TO|~)\s*" + NUM, up)
     if zone:
         a, b = _num(zone.group(1)), _num(zone.group(2))
@@ -160,7 +172,28 @@ def _sl(up: str) -> float | None:
     return _num(m.group(1)) if m else None
 
 
+def _tp_pips(up: str) -> list[float]:
+    """Targets written as a distance: "TP: 50PIPS / TP: 100PIPS" -> [50, 100] (pips)."""
+    return [_num(x) for x in re.findall(r"\bT\.?P\s*\d{0,2}\s*[:=.]?\s*(\d{1,4})\s*\+?\s*PIPS?\b", up)]
+
+
+def pip_size(symbol: str | None) -> float | None:
+    """One pip in price, for the symbols where traders agree what a pip is (gold 0.1, FX 0.0001 /
+    JPY 0.01). None elsewhere - indices and synthetics are written in points that differ by channel."""
+    if not symbol:
+        return None
+    if symbol == "XAUUSD":
+        return 0.1
+    if symbol == "XAGUSD":
+        return 0.01
+    if len(symbol) == 6 and symbol[:3] in _FX and symbol[3:] in _FX:
+        return 0.01 if "JPY" in symbol else 0.0001
+    return None
+
+
 def _tps(up: str) -> tuple[list[float], bool]:
+    # "TP: 50PIPS" is a distance, not a price (see _tp_pips)
+    up = re.sub(r"\bT\.?P\s*\d{0,2}\s*[:=.]?\s*\d{1,4}\s*\+?\s*PIPS?\b", " ", up)
     found: dict[int, float] = {}
     # the index must be followed by a separator or a space before the price:
     # "TP1 2355", "TP 2: 2360", "TP3=2370", "TP1: .. 2230,843" (filler dots) - never "TP 14900" read as TP14 = 900
@@ -254,8 +287,22 @@ def _strip_promo(text: str) -> str:
     return "\n".join(x for x in out if x.strip())
 
 
+# Hangul fillers and other blank-looking letters some channels pad messages with ("ᅠ ￴￴￴￴ᅠᅠ")
+_BLANKS = dict.fromkeys(map(ord, "\u115f\u1160\u3164\uffa0\u2800"), " ")
+
+
+def _plain(text: str) -> str:
+    """Styled Unicode to plain text: "𝙓𝘼𝙐𝙐𝙎𝘿 𝙎𝙀𝙇𝙇 𝙉𝙊𝙒" -> "XAUUSD SELL NOW", "𝐓𝐏𝟏" -> "TP1",
+    "Tp¹" -> "Tp1" (NFKC), with invisible and filler characters dropped. TRADE WITH JAMES
+    (Dec 2026) writes its headers in math-bold letters; read raw they parsed as a stop move."""
+    t = unicodedata.normalize("NFKC", text).translate(_BLANKS)
+    return "".join(c for c in t if unicodedata.category(c) not in ("Cf", "Cn", "Co", "Cs"))
+
+
 def _norm(text: str) -> str:
-    up = text.upper().replace("—", "-").replace("–", "-").replace("’", "'").replace("‘", "'")
+    up = _plain(text).upper()
+    # an emoji between a label and its number: "SL🔴4035", "TP✅4055", "SL:🔴 4022" -> "SL 4035"
+    up = re.sub(r"(?<=[A-Z:=@])\s*[^\x00-\x7f\w\s]+\s*(?=\d)", " ", up).replace("—", "-").replace("–", "-").replace("’", "'").replace("‘", "'")
     # "4495Stop Loss 4483TP1 4497TP2" (line breaks lost when copied): split number|word
     up = re.sub(r"(\d)([A-Z])", r"\1 \2", up).replace("_", " ")
     up = " ".join(up.split())
@@ -352,11 +399,18 @@ def _management(up: str) -> ParsedSignal | None:
                 re.search(r"\b(CLOSE|CLOSING)\b\s*(IT|NOW|EVERYTHING)?\s*(NOW)?\s*$", now) or \
                 re.search(r"\bALL\s+(MY\s+|THE\s+|OUR\s+)?(ENTRIES|POSITIONS|TRADES)\s+(ARE\s+|NOW\s+)?CLOSED\b|"
                           r"\bI\s*(HAVE\s+|'VE\s+)?(JUST\s+)?CLOSED\s+(ALL|EVERYTHING)\b(?!\s+(MY\s+|THE\s+|OUR\s+|OF\s+(MY|THE)\s+)?(TOP|WORST|BOTTOM|BEST|BAD)\b)", now) or \
-                _FLAT.search(now):
+                _FLAT.search(now) or \
+                re.search(r"\bCOLLECT\w*\s+(ALL|EVERYTHING)\b(?!\s+OR\b)", now):
+            # TRADE WITH JAMES: "Collect all of the layers now and enjoy the profit"
             frac = 1.0
-        elif (m2 := re.search(r"\b(CLOS\w*|TAKE|TAKING|TOOK|SECURE\w*|BOOK\w*)\b[^|]{0,25}?\b(HALF|(\d{2})\s*%)", now)):
+        elif (m2 := re.search(r"\b(CLOS\w*|TAKE|TAKING|TOOK|SECURE\w*|BOOK\w*|COLLECT\w*)\b[^|]{0,25}?\b(HALF|(\d{2})\s*%)", now)):
+            # "close half", "take 60%", "Collect another half layers now and hold 1-2 layers to TP2"
             frac = 0.5 if m2.group(2) == "HALF" else int(m2.group(3)) / 100.0
-        elif re.search(r"\b(CLOS\w*)\b[^|]{0,15}\b(WORST|TOP|BOTTOM|BAD)\s+(ENTR\w*|POSITIONS?)", now):
+        elif re.search(r"\b(TAKE|TAKING)\s+(SOME\s+)?PARTIALS?\b|\bTAKE\s+PROFITS?\s+AS\s+TP\s*\d", now):
+            # Volatility 75 STUNNER: "Take partial profits as TP1", "Take profits as TP2" - its signals carry
+            # no targets, these posts are them
+            frac = 0.5
+        elif re.search(r"\b(CLOS\w*)\b[^|]{0,15}\b(WORST|TOP|BOTTOM|BAD)\s+(ENTR\w*|POSITIONS?|LAYERS?)", now):
             frac = 0.5
         elif re.search(r"\bCLOS\w*\b[^|]{0,10}\bMOST\b", now):
             frac = 0.75
@@ -380,7 +434,9 @@ def _management(up: str) -> ParsedSignal | None:
         r"|" + BE_WORD + r"\s+ON\s+ALL\b|\bRISK[\s-]*FREE\b|\bZERO+\s*RISK\w*|\bREDUCE\s*(THE\s*)?RISK\b[^|]{0,15}\bZERO\b"
         r"|\bNO MORE RISK\b|\bSL\b[^|]{0,15}\b(ABOVE|BELOW)\b[^|]{0,15}\bENTR\w*"
         r"|\bMAKE SURE\b[^|]{0,30}" + BE_WORD + r"|^\W*" + BE_WORD + r"\W*(NOW+)?\W*$|(?:^|\|)\W*" + BE_WORD + r"\W*NOW+\W*(?=\||$)"
-        r"|\b(ON|AT|RUNNING|ABOVE|BELOW)\s+" + BE_WORD, now)
+        r"|\b(ON|AT|RUNNING|ABOVE|BELOW)\s+" + BE_WORD +
+        # TRADE WITH JAMES: "Scalpers secure ur Profits & BE+ ur entries"
+        r"|\bBE\s*\+\s*(UR|YOUR|ALL|THE|OUR)\s+(ENTR\w*|POSITIONS?|TRADES?|LAYERS?)", now)
     if be and not _NEGATED.search(now):
         p.kind = "BREAKEVEN"
         return p
@@ -414,11 +470,13 @@ _PROMO = re.compile(
 def parse_message(text: str) -> ParsedSignal:
     if not text or not text.strip():
         return ParsedSignal()
+    text = _plain(text)
     up = _norm(text)
     symbol = find_symbol(up)
     side, otype = _side_and_type(up)
     sl = _sl(up)
     tps, tp_open = _tps(up)
+    tp_pips = [] if tps else _tp_pips(up)
     # An OPEN names a side and at least a stop or a target; otherwise it is a
     # follow-up (or chat).
     if side and (sl is not None or tps) and not re.search(
@@ -436,9 +494,20 @@ def parse_message(text: str) -> ParsedSignal:
         p = ParsedSignal(kind="OPEN", symbol=symbol, side=side, order_type=otype, sl=sl, tps=tps, tp_open=tp_open,
                          add_on=bool(re.match(r"^\W*ADD(ING)?\s+(MORE\s+)?(BUY|SELL)", up)))
         p.entry, p.entry_low, p.entry_high = _entry(up, side)
+        if p.entry is not None and sl is not None and not 0.5 < p.entry / max(sl, 1e-9) < 2:
+            # "Sell v75 1s / SL 7001.80": a number that cannot be this market's price is not the entry
+            p.notes.append(f"entry {p.entry} is not near the stop {sl} - ignored")
+            p.entry = p.entry_low = p.entry_high = None
         p.now = otype == "MARKET" and bool(re.search(r"\b(?:BUY|SELL)\s*(?:NOW|MARKET|INSTANT\w*)\b|\bCMP\b|\b(?:ENTER|ENTRY)\s*NOW\b", up))
         if otype == "MARKET" and p.entry is None:
             p.notes.append("market entry, no price written")
+        ps = pip_size(symbol)
+        if tp_pips and ps and p.entry is not None:
+            sgn = 1 if side == "BUY" else -1
+            p.tps = sorted({round(p.entry + sgn * x * ps, 6) for x in tp_pips}, key=lambda t: (t - p.entry) * sgn)
+            p.notes.append(f"targets written in pips {tp_pips} - priced from entry {p.entry}")
+        elif tp_pips:
+            p.notes.append(f"targets written in pips {tp_pips} - no entry or pip size to price them, ignored")
         p.confidence = 0.4 + 0.2 * bool(symbol) + 0.2 * (sl is not None) + 0.2 * bool(tps)
         if p.add_on and sl is not None:
             p.confidence = max(p.confidence, 0.8)   # symbol and targets come from the trade it adds to
