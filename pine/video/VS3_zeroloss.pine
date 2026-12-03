@@ -70,8 +70,13 @@ aHi = ta.highest(ao, 100)
 aop = nz(aHi > aLo ? (ao - aLo) / (aHi - aLo) * 100 : 50.0, 50)
 upX = close > black and close[1] <= black[1]
 dnX = close < black and close[1] >= black[1]
-buy = upX and ta.lowest(blue, w) <= lvl and (q >= 100 or ta.lowest(aop, w) <= q)
-sell = dnX and ta.highest(blue, w) >= 100 - lvl and (q >= 100 or ta.highest(aop, w) >= 100 - q)
+// every ta.* call at top level: inside and/or Pine skips it on some bars and its look-back breaks
+bLoW = ta.lowest(blue, w)
+bHiW = ta.highest(blue, w)
+aLoW = ta.lowest(aop, w)
+aHiW = ta.highest(aop, w)
+buy = upX and bLoW <= lvl and (q >= 100 or aLoW <= q)
+sell = dnX and bHiW >= 100 - lvl and (q >= 100 or aHiW >= 100 - q)
 
 lo10 = ta.lowest(low, 10)
 hi10 = ta.highest(high, 10)
