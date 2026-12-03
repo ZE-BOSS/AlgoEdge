@@ -4,7 +4,8 @@ scripts/ct_set_channel_rules.py - set copy-trading rules on named channels of th
     scripts/r.sh live ct_set_channel_rules.py '<json {"title part": {"key": value, ...}}>' [--apply]
 
 Prints each change first; --apply writes it, after a backup of every channel's rules to
-data/ct_rules_backup_<time>.json. Only keys the copier knows (copytrade.rules.DEFAULT_RULES) are accepted.
+data/ct_rules_backup_<time>.json. Only keys the copier knows (copytrade.rules.DEFAULT_RULES) are accepted,
+plus "enabled": true/false to switch a channel's copying on or off (not deleted).
 The copier reads channel rules from the database on every signal and every management round, so a change
 applies at once - also to trades already open - without a restart.
 """
@@ -39,6 +40,8 @@ async def main() -> int:
                                      for c in chans}, indent=1, default=str))
             print(f"backup: {p.resolve()}")
         for part, keys in spec.items():
+            keys = dict(keys)
+            en = keys.pop("enabled", None)
             bad = [k for k in keys if k not in DEFAULT_RULES]
             if bad:
                 print(f"  {part}: unknown keys {bad} - nothing changed for it")
@@ -51,8 +54,12 @@ async def main() -> int:
             old = dict(c.rules or {})
             new = {**old, **keys}
             diff = {k: (old.get(k), v) for k, v in keys.items() if old.get(k) != v}
+            if en is not None and bool(en) != bool(c.enabled):
+                diff["enabled"] = (c.enabled, bool(en))
+                if apply:
+                    c.enabled = bool(en)
             print(f"  {c.title[:36]:36s} {'(no change)' if not diff else ', '.join(f'{k}: {a!r} -> {b!r}' for k, (a, b) in diff.items())}")
-            if apply and diff:
+            if apply and any(k != "enabled" for k in diff):
                 c.rules = new
                 flag_modified(c, "rules")
         if apply:
