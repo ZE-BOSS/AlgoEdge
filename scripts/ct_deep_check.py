@@ -240,7 +240,7 @@ async def main() -> int:
     res_cur = run_replays(items_cur, cfg_cur)
     print(f"\n== 2. signals: {len(items_cur)} with prices, current rules")
     print("   when        side  entry      SL        TPs  f-ups        status   exit             R     MFE   MAE  reachedTP1-before-SL")
-    raw_tp1 = raw_sl = raw_none = 0
+    raw_tp1 = raw_sl = raw_none = raw_late = 0
     for (x, b, sp, spec), r in zip(items_cur, res_cur):
         # the provider's own edge: from the message, did price touch TP1 before their stop? (no fill rules)
         T, H, L = b["time"], b["high"], b["low"]
@@ -249,7 +249,10 @@ async def main() -> int:
         verdict = "-"
         if i0 is not None and x.tps:
             tp1 = x.tps[0]
-            for i in range(i0, min(len(T), i0 + 7 * 1440)):
+            o0 = b["open"][i0]
+            if (o0 - tp1) * (1 if x.side == "BUY" else -1) >= 0:
+                verdict = "past TP1 at post"
+            for i in range(i0, min(len(T), i0 + 7 * 1440)) if verdict == "-" else ():
                 hit_tp = H[i] >= tp1 if x.side == "BUY" else L[i] <= tp1
                 hit_sl = L[i] <= x.sl if x.side == "BUY" else H[i] >= x.sl
                 if hit_sl and hit_tp:
@@ -264,13 +267,15 @@ async def main() -> int:
         raw_tp1 += verdict == "TP1 first"
         raw_sl += verdict == "SL first"
         raw_none += verdict in ("-", "same bar")
+        raw_late += verdict == "past TP1 at post"
         ent = f"{x.zone_lo:.2f}-{x.zone_hi:.2f}" if x.zone_lo is not None else (f"{x.entry:.2f}" if x.entry else "mkt")
         rv = (sum(w * lr for w, lr in zip(r.weights or _weights(cfg_cur['scheme'], len(r.leg_r)), r.leg_r))
               / max(1e-9, sum(r.weights or _weights(cfg_cur['scheme'], len(r.leg_r))))) if r.leg_r else 0.0
         print(f"   {fmt_t(x.t)} {x.side:4s} {ent:17s} {x.sl:<9.2f} {len(x.tps):3d}  "
               f"{','.join(e[1][:5] for e in x.events)[:12]:12s} {r.status:8s} {(r.exit_reason or '')[:15]:15s} "
               f"{rv:+5.2f} {r.mfe_r:5.1f} {r.mae_r:5.1f}  {verdict}")
-    print(f"   provider's raw edge: TP1 before SL {raw_tp1}, SL before TP1 {raw_sl}, neither/unclear {raw_none}")
+    print(f"   provider's raw edge: TP1 before SL {raw_tp1}, SL before TP1 {raw_sl}, price already past TP1 when posted "
+          f"{raw_late}, neither/unclear {raw_none}")
     m_cur = sim(items_cur, res_cur, cfg_cur, float(rules.get("risk_pct") or 5.0))
     print(f"   CURRENT at {rules.get('risk_pct')}%: {line(m_cur)}")
 
