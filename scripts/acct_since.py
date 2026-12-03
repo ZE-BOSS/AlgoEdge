@@ -26,7 +26,9 @@ def main() -> int:
     mt5.initialize()
     acc = mt5.account_info()
     since = datetime.fromisoformat(a.since).replace(tzinfo=timezone.utc)
-    deals = mt5.history_deals_get(since, datetime.now(timezone.utc)) or []
+    deals = mt5.history_deals_get(int(since.timestamp()), int(datetime.now(timezone.utc).timestamp()) + 86400) or []
+    if not deals:
+        deals = mt5.history_deals_get(since.replace(tzinfo=None), datetime.utcnow()) or []
     dep = wd = 0.0
     by_kind, by_sym, by_month = defaultdict(lambda: [0, 0.0]), defaultdict(lambda: [0, 0.0]), defaultdict(float)
     seq = []
