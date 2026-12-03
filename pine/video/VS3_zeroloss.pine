@@ -3,13 +3,14 @@
 // Awesome Oscillator. Same rules as scripts/vs_strats.py s3_zeroloss, for a TradingView cross-check.
 // Buy: blue <= lvl and AO in the bottom q% of its 100-bar range within the last w bars, then a close back above
 // black. Exits at bar close: half when blue >= 50, the rest when blue >= 90 (tp=ind); stop = swing (last 10 bars'
-// low - 0.1 ATR) or k x ATR from the fill; 200-bar time limit. Sells are the mirror. 1R = $100 risk per trade.
+// low - 0.1 ATR) or k x ATR from the fill; 200-bar time limit. Sells are the mirror. 1R = 1% of the $10M test balance (TradingView's P&L % = R).
 strategy("AE VS3 Zero-Loss", overlay = true, process_orders_on_close = true,
-     initial_capital = 100000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0,
+     initial_capital = 10000000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0,
+     margin_long = 0, margin_short = 0,
      commission_value = 0, slippage = 0, calc_on_every_tick = false, max_bars_back = 2000,
      max_labels_count = 500, max_lines_count = 500)
 startT = input.time(timestamp("01 Jan 2026 00:00 +0000"), "Trade from")
-riskCash = 100.0
+riskCash = 100000.0  // 1R = 1% of the starting balance, so TradingView's P&L % reads as R
 canTrade = time >= startT
 // ===== R bookkeeping, same as AlgoEdge: 1R = |fill - stop| at entry; partial exits add their share =====
 type RS

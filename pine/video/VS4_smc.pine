@@ -4,13 +4,14 @@
 // block that broke it (it must have left a fair value gap), stop 0.1 ATR beyond the block, target tp R ('swing' =
 // back to the high/low the break made). 'liq' (the video): only after a liquidity sweep - a fresh internal swing
 // (2 bars each side) formed after the break is taken out before price taps the block; the limit then works from the
-// next bar. Order life 'exp' bars. Sells are the mirror. 1R = $100 risk per trade.
+// next bar. Order life 'exp' bars. Sells are the mirror. 1R = 1% of the $10M test balance (TradingView's P&L % = R).
 strategy("AE VS4 HCNFX SMC order block", overlay = true, process_orders_on_close = false,
-     initial_capital = 100000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0,
+     initial_capital = 10000000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0,
+     margin_long = 0, margin_short = 0,
      commission_value = 0, slippage = 0, calc_on_every_tick = false, max_bars_back = 2000,
      max_labels_count = 500, max_lines_count = 500)
 startT = input.time(timestamp("01 Jan 2026 00:00 +0000"), "Trade from")
-riskCash = 100.0
+riskCash = 100000.0  // 1R = 1% of the starting balance, so TradingView's P&L % reads as R
 canTrade = time >= startT
 // ===== R bookkeeping, same as AlgoEdge: 1R = |fill - stop| at entry; partial exits add their share =====
 type RS

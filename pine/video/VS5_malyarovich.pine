@@ -4,13 +4,14 @@
 // above the 20 SMA and shows support (bullish close or a lower tail >= 40% of the range) -> buy stop above it for 2
 // bars, stop 0.05 ATR below it. Skip if price was > ext ATR from the 20 SMA in the last 20 bars, or a 200 SMA sits
 // within 1.5 x the risk ahead. Target tp R, or 'trail' = close back through the 20 SMA. NY cash session for
-// indices/gold. Shorts are the mirror. 1R = $100 risk per trade.
+// indices/gold. Shorts are the mirror. 1R = 1% of the $10M test balance (TradingView's P&L % = R).
 strategy("AE VS5 Malyarovich 9/20/200", overlay = true, process_orders_on_close = true,
-     initial_capital = 100000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0,
+     initial_capital = 10000000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0,
+     margin_long = 0, margin_short = 0,
      commission_value = 0, slippage = 0, calc_on_every_tick = false, max_bars_back = 2000,
      max_labels_count = 500, max_lines_count = 500)
 startT = input.time(timestamp("01 Jan 2026 00:00 +0000"), "Trade from")
-riskCash = 100.0
+riskCash = 100000.0  // 1R = 1% of the starting balance, so TradingView's P&L % reads as R
 canTrade = time >= startT
 // ===== R bookkeeping, same as AlgoEdge: 1R = |fill - stop| at entry; partial exits add their share =====
 type RS

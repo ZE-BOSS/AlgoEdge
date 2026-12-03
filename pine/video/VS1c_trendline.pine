@@ -2,13 +2,14 @@
 // AlgoEdge video strategy 1c - PalmBeachTraders liquidity grab + trendline break (scripts/vs_strats.py s1_trendline).
 // Buy: a falling line through the last two lower swing highs; price sweeps below the latest swing low (which formed
 // after the second high), then closes above the line -> buy at the next open, stop 0.1 ATR below the sweep low,
-// target tp R. Sells are the mirror. 1R = $100 risk per trade.
+// target tp R. Sells are the mirror. 1R = 1% of the $10M test balance (TradingView's P&L % = R).
 strategy("AE VS1c Liquidity grab + trendline", overlay = true, process_orders_on_close = false,
-     initial_capital = 100000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0,
+     initial_capital = 10000000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 0,
+     margin_long = 0, margin_short = 0,
      commission_value = 0, slippage = 0, calc_on_every_tick = false, max_bars_back = 2000,
      max_labels_count = 500, max_lines_count = 500)
 startT = input.time(timestamp("01 Jan 2026 00:00 +0000"), "Trade from")
-riskCash = 100.0
+riskCash = 100000.0  // 1R = 1% of the starting balance, so TradingView's P&L % reads as R
 canTrade = time >= startT
 // ===== R bookkeeping, same as AlgoEdge: 1R = |fill - stop| at entry; partial exits add their share =====
 type RS
