@@ -107,7 +107,20 @@ async def main_async(a) -> None:
             print(f"  {sid:22s} {sym:22s} n {n:3d} wins {w:3d} pnl {p:+10.2f}")
 
     hdr(f"4. MT5 deals since {a.since} (broker numbers), netted per position")
-    deals = mt5.history_deals_get(since, datetime.now(timezone.utc) + timedelta(hours=1)) or []
+    to = datetime.now(timezone.utc) + timedelta(hours=1)
+    deals = None
+    for args in ((since, to), (since.replace(tzinfo=None), to.replace(tzinfo=None)),
+                 (int(since.timestamp()), int(to.timestamp())), (datetime(2020, 1, 1), datetime(2030, 1, 1))):
+        try:
+            deals = mt5.history_deals_get(*args)
+        except Exception as e:  # noqa: BLE001
+            print("  history_deals_get", type(args[0]).__name__, "raised", e)
+            deals = None
+        print(f"  history_deals_get({type(args[0]).__name__}): {None if deals is None else len(deals)} "
+              f"last_error {mt5.last_error()}")
+        if deals:
+            break
+    deals = [d for d in (deals or []) if d.time >= int(since.timestamp())]
     pos = defaultdict(lambda: {"net": 0.0, "sym": "", "cmt": "", "t0": None, "t1": None, "dir": "", "vol": 0.0,
                                "px_in": None, "px_out": None})
     cash = 0.0
