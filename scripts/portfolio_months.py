@@ -120,6 +120,9 @@ async def main_async(a):
                    "t1": t.exit_time.replace(tzinfo=timezone.utc).timestamp(), "R": float(t.pnl_r or 0),
                    "pnl": float(t.pnl or 0), "b0": t.balance_before, "b1": t.balance_after,
                    "m": month(t.exit_time)})
+    print("  balances seen by the first trades (one book per slot, or one shared account?):")
+    for t in sorted(rows, key=lambda t: t.entry_time or datetime.max)[:8]:
+        print(f"    {t.entry_time:%m-%d %H:%M} {name(t.strategy_id, t.symbol):12s} before {t.balance_before} after {t.balance_after} pnl {t.pnl}")
     # account at the start of each month (from the run's own balances, by exit order)
     by_exit = sorted(tr, key=lambda x: x["t1"])
     mstart, mend = {}, {}
