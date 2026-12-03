@@ -550,6 +550,24 @@ async def main_async(a) -> int:
                       for t in trades]}
     Path(a.out).write_text(json.dumps(out, default=str))
     print(f"\n-> {a.out}")
+    # the same report the app's Portfolio Report page builds, and its PDF
+    from backend.backtester import portfolio_report as PR
+    kinds = {t["src"]: ("Strategy" if t.get("kind") == "strategy" else "Copy channel") for t in trades}
+    notes = [f"Strategies: the portfolio backtester with every enabled slot as saved ({len(slots)} slots) and the account "
+             f"risk block from {inputs[0]['instance']}.",
+             "Copy channels: the copy-trading replay with each channel's live copy rules; M1 bars where the terminal "
+             "still has them, M5 before that. Each channel starts at its first stored message: "
+             + ", ".join(f"{c['title']} {c.get('first_message')}" for c in ch_info if c["rules_from"] == inputs[0]["instance"]) + "."]
+    rep = PR.build_report(trades, risk_as_set, a.balance, start_dt, end, a.target_dd, kinds, notes)
+    stem = Path(a.out).with_suffix("")
+    Path(f"{stem}.report.json").write_text(json.dumps(rep, default=str))
+    Path(f"{stem}.compact.json").write_text(json.dumps(PR.compact(rep, {"engine": eng, "channels": [
+        {k: c.get(k) for k in ("title", "rules_from", "risk_pct", "messages", "signals", "status", "first_message",
+                                "last_message", "rules")} | {"stats": {k: c["stats"].get(k) for k in (
+                                    "trades", "win_rate", "net_r", "pf", "max_dd_r")}} for c in ch_info]}),
+        separators=(",", ":"), ensure_ascii=True).replace("&", "and").replace("=", ":"))
+    Path(f"{stem}.pdf").write_bytes(PR.render_pdf(rep))
+    print(f"-> {stem}.report.json, {stem}.compact.json, {stem}.pdf")
     return 0
 
 
