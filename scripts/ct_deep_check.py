@@ -275,16 +275,49 @@ async def main() -> int:
     print(f"   CURRENT at {rules.get('risk_pct')}%: {line(m_cur)}")
 
     # ── 3. live ────────────────────────────────────────────────────────────
-    live = await bt._live_results(ch.chat_id, [x.msg_id for x, *_ in items_cur])
+    # every OPEN row of each message (an edit adds a row with the same msg_id - keep the one that traded)
+    from backend.copytrade.models import CopyTradeOrder
+    want = {x.msg_id for x, *_ in items_cur}
+    live = {}
+    async with async_session() as s3:
+        rows_ = (await s3.execute(select(CopyTradeSignal).where(CopyTradeSignal.chat_id == ch.chat_id,
+                 CopyTradeSignal.kind == "OPEN", CopyTradeSignal.msg_id.in_(want)).order_by(CopyTradeSignal.id))).scalars().all()
+        for sig in rows_:
+            orders = (await s3.execute(select(CopyTradeOrder).where(CopyTradeOrder.signal_id == sig.id))).scalars().all()
+            prev = live.get(sig.msg_id)
+            if prev and prev["orders"] and not orders:
+                prev["edits"] += 1
+                continue
+            live[sig.msg_id] = {"status": sig.status, "detail": sig.detail or "", "orders": orders,
+                                "edits": (prev["edits"] + 1) if prev else 0, "t": sig.created_at}
     print(f"\n== 3. what the copier did on this account: {len(live)} of {len(items_cur)} signals")
     tot = 0.0
-    for (x, *_), r in zip(items_cur, res_cur):
+    for (x, b, sp, spec), r in zip(items_cur, res_cur):
         lv = live.get(x.msg_id)
         if not lv:
+            print(f"   {fmt_t(x.t)} {x.side:4s} live: not seen")
             continue
-        tot += lv["net"] or 0.0
-        print(f"   {fmt_t(x.t)} {x.side:4s} live {lv['status']:9s} legs closed {lv['legs_closed']} net "
-              f"{lv['net'] if lv['net'] is not None else '-':>8} | backtest {r.status} {r.exit_reason[:14]} | {(lv['detail'] or '')[:70]}")
+        net, n = 0.0, 0
+        for o in lv["orders"]:
+            if o.status == "CLOSED" and o.ticket:
+                c = await mt5ops.closed_deal(o.ticket)
+                if c and c.get("net") is not None:
+                    net += c["net"]
+                    n += 1
+        tot += net
+        fills = [o.entry for o in lv["orders"] if o.status in ("OPEN", "CLOSED") and o.entry]
+        # the bars' clock vs the live fill: the M1 open at the message time, and where the fill price sits
+        T, O_ = b["time"], b["open"]
+        i = bisect.bisect_left(T, x.t + 5)
+        mk = O_[i] if i < len(T) else None
+        shift = ""
+        if fills and i < len(T):
+            f0 = fills[0]
+            near = min(range(max(0, i - 240), min(len(T), i + 240)), key=lambda k: abs(O_[k] - f0))
+            shift = f" fill {f0:.2f} vs M1 at msg {mk:.2f} (closest M1 open {(T[near] - x.t) / 60:+.0f} min)"
+        print(f"   {fmt_t(x.t)} {x.side:4s} live {lv['status']:9s} legs {len(lv['orders'])} closed {n} net "
+              f"{(f'{net:+.2f}' if n else '-'):>8} | bt {r.status} {r.exit_reason[:12]} |{shift} | {lv['detail'][:60]}"
+              + (f" (+{lv['edits']} edits)" if lv["edits"] else ""))
     print(f"   live net on this account from these signals: {tot:+.2f}")
 
     if a.nogrid:
@@ -348,8 +381,8 @@ async def main() -> int:
     print("\n== 5. the opposite trade, at market when the message arrives (follow-ups ignored)")
     for lab, k in (("stop at their TP1", 0), ("stop at their TP2", 1)):
         inv = []
-        for x, *_ in items_cur:
-            if len(x.tps) <= k:
+        for (x, *_), r0 in zip(items_cur, res_cur):
+            if len(x.tps) <= k or r0.status in ("PRICE_MISMATCH", "NO_DATA"):
                 continue
             inv.append(Sig(x.msg_id, x.t, "SELL" if x.side == "BUY" else "BUY", "MARKET", None, float(x.tps[k]),
                            [float(x.sl)], x.text, x.symbol))
