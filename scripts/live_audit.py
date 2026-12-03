@@ -112,7 +112,7 @@ async def main_async(a) -> None:
     for args in ((since, to), (since.replace(tzinfo=None), to.replace(tzinfo=None)),
                  (int(since.timestamp()), int(to.timestamp())), (datetime(2020, 1, 1), datetime(2030, 1, 1))):
         try:
-            deals = mt5.history_deals_get(*args)
+            deals = mt5.history_deals_get(date_from=args[0], date_to=args[1])
         except Exception as e:  # noqa: BLE001
             print("  history_deals_get", type(args[0]).__name__, "raised", e)
             deals = None
