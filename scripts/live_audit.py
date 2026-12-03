@@ -35,7 +35,8 @@ async def main_async(a) -> None:
 
     from backend.core.config_schema import UserConfigV2
     from backend.data.database import async_session
-    from backend.data.models import Trade, User, UserConfig
+    from backend.data.models import Trade, User
+    from backend.data.models import UserConfigModel as UserConfig
     since = datetime.fromisoformat(a.since).replace(tzinfo=timezone.utc)
     since_naive = since.replace(tzinfo=None)
 
