@@ -228,6 +228,7 @@ def main() -> int:
     ap.add_argument("--end", default="")
     ap.add_argument("--compare-days", type=int, default=7)
     a = ap.parse_args()
+    import backend  # noqa: F401 - installs the MetaTrader5 bridge module
     import MetaTrader5 as mt5
     mt5.initialize()
     asyncio.run(main_async(a))
