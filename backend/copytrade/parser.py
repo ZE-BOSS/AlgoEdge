@@ -312,6 +312,9 @@ def _plain(text: str) -> str:
 
 def _norm(text: str) -> str:
     up = _plain(text).upper()
+    # thousands separators with decimals: "51,100.00" -> "51100.00" (QAS VIP SIGNAL on Free Volatility Index FX
+    # Signals; read as 51.1 before). A bare "9,375" stays a decimal comma - it is ambiguous.
+    up = re.sub(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?=\.\d)", lambda m: m.group(0).replace(",", ""), up)
     # an emoji between a label and its number: "SL🔴4035", "TP✅4055", "SL:🔴 4022" -> "SL 4035"
     up = re.sub(r"(?<=[A-Z:=@])\s*[^\x00-\x7f\w\s]+\s*(?=\d)", " ", up).replace("—", "-").replace("–", "-").replace("’", "'").replace("‘", "'")
     # "4495Stop Loss 4483TP1 4497TP2" (line breaks lost when copied): split number|word

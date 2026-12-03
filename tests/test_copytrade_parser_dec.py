@@ -84,3 +84,9 @@ def test_stop_and_targets_in_pips():
     assert (p.entry, p.sl, p.tps) == (4025.0, 4019.0, [4035.0])
     p = parse_message("XAUUSD BUY 4000\nSL 3990\nTP1 50 pips\nTP2: 100 pips")
     assert p.tps == [4005.0, 4010.0]
+
+
+def test_thousands_separators_with_decimals():
+    p = parse_message("🔵 QAS VIP SIGNAL\nVolatility 75 Index — M15\nDirection: BUY 🔵\n"
+                      "Entry Zone: 51,100.00 – 51,200.00\nSL: 50,700.00\nTP1: 51,456.00\nTP2: 51,800.00")
+    assert (p.entry_low, p.entry_high, p.sl, p.tps) == (51100.0, 51200.0, 50700.0, [51456.0, 51800.0])
