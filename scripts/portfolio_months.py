@@ -47,24 +47,24 @@ def dd_of(seq):
     return dd
 
 
-def simulate(trades, risk_of, start_bal=3000.0, max_open=None, max_gold_open=None, day_stop_r=None):
-    """trades: dicts with t0, t1 (epoch), R, s (strategy), sym. risk_of(trade) -> % risk or 0 (skip).
-    Returns final, max DD %, monthly returns %, taken count."""
+def simulate(trades, risk_of, base=10000.0, max_open=None, max_gold_open=None, day_stop_r=None):
+    """trades: dicts with t0, t1 (epoch), R, s (strategy), sym. risk_of(trade) -> % of `base` risked (0 = skip).
+    Fixed money risk per trade (no compounding), so slot sets and caps compare on equal terms.
+    Returns (net %, max DD % of peak equity, {month: % of base}, trades taken)."""
     ev = []
     for i, t in enumerate(trades):
+        t1 = max(t["t1"], t["t0"] + 1e-3)          # a trade opened and closed on one bar still opens first
         ev.append((t["t0"], 1, i))
-        ev.append((t["t1"], 0, i))
+        ev.append((t1, 0, i))
     ev.sort()
-    bal = peak = start_bal
+    eq = peak = base
     mdd = 0.0
     open_ = {}
     day_r = defaultdict(float)
-    mon_start, mon_pnl = {}, defaultdict(float)
+    mon = defaultdict(float)
     taken = 0
     for ts, kind, i in ev:
         t = trades[i]
-        m = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m")
-        mon_start.setdefault(m, bal)
         if kind == 1:
             pct = risk_of(t)
             if pct <= 0:
@@ -76,19 +76,16 @@ def simulate(trades, risk_of, start_bal=3000.0, max_open=None, max_gold_open=Non
             d = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
             if day_stop_r is not None and day_r[d] <= -day_stop_r:
                 continue
-            open_[i] = bal * pct / 100.0
+            open_[i] = base * pct / 100.0
             taken += 1
         elif i in open_:
-            risk = open_.pop(i)
-            pnl = risk * t["R"]
-            bal += pnl
-            d = datetime.fromtimestamp(t["t0"], timezone.utc).strftime("%Y-%m-%d")
-            day_r[d] += t["R"]
-            mon_pnl[m] += pnl
-            peak = max(peak, bal)
-            mdd = max(mdd, (peak - bal) / peak * 100)
-    months = {m: 100 * mon_pnl[m] / mon_start[m] for m in sorted(mon_start)}
-    return bal, mdd, months, taken
+            pnl = open_.pop(i) * t["R"]
+            eq += pnl
+            day_r[datetime.fromtimestamp(t["t0"], timezone.utc).strftime("%Y-%m-%d")] += t["R"]
+            mon[datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m")] += pnl
+            peak = max(peak, eq)
+            mdd = max(mdd, (peak - eq) / peak * 100)
+    return 100 * (eq / base - 1), mdd, {m: 100 * v / base for m, v in sorted(mon.items())}, taken
 
 
 async def main_async(a):
@@ -199,35 +196,31 @@ async def main_async(a):
     for r, pct, n, m in sorted(cells)[:12]:
         print(f"  {n:12s} {m}: {r:+.1f}R  ({pct:+.1f}% of the account)")
 
-    print("\n######## What-ifs on the same trades (start $3,000, each trade risks a % of the balance at its entry)")
-    base_pct = float(snap.get("risk_per_trade_pct") or 1)
+    print("\n######## What-ifs on the same trades: fixed risk of a % of $10,000 per trade (no compounding)")
     variants = [
-        ("as run: every slot at %g%%" % base_pct, lambda t: base_pct, {}),
+        ("as run: every slot at 5%", lambda t: 5.0, {}),
         ("every slot at 2%", lambda t: 2.0, {}),
         ("every slot at 1%", lambda t: 1.0, {}),
         ("drop the 5 faded, rest at 2%", lambda t: 0.0 if t["s"] in FADED else 2.0, {}),
         ("faded at 1%, rest at 2%", lambda t: 1.0 if t["s"] in FADED else 2.0, {}),
         ("2%, max 1 gold trade open", lambda t: 2.0, {"max_gold_open": 1}),
-        ("2%, max 4 trades open", lambda t: 2.0, {"max_open": 4}),
+        ("2%, max 2 gold trades open", lambda t: 2.0, {"max_gold_open": 2}),
+        ("2%, max 6 trades open", lambda t: 2.0, {"max_open": 6}),
         ("2%, no new trades after -2R in a day", lambda t: 2.0, {"day_stop_r": 2.0}),
-        ("drop faded + max 1 gold + day stop -2R, 2%", lambda t: 0.0 if t["s"] in FADED else 2.0,
-         {"max_gold_open": 1, "day_stop_r": 2.0}),
-        ("drop faded + max 1 gold + day stop -2R, 3%", lambda t: 0.0 if t["s"] in FADED else 3.0,
-         {"max_gold_open": 1, "day_stop_r": 2.0}),
+        ("drop faded + max 2 gold + day stop -2R, 2%", lambda t: 0.0 if t["s"] in FADED else 2.0,
+         {"max_gold_open": 2, "day_stop_r": 2.0}),
+        ("drop faded + max 2 gold + day stop -2R, 3%", lambda t: 0.0 if t["s"] in FADED else 3.0,
+         {"max_gold_open": 2, "day_stop_r": 2.0}),
     ]
-    half = "2026-07"
-    print(f"  {'variant':46s} {'trades':>6s} {'end balance':>13s} {'return':>9s} {'max DD':>7s} {'worst mo':>9s} "
-          f"{'losing mo':>9s} {'Jul-Dec ret':>11s}")
+    print(f"  {'variant':46s} {'trades':>6s} {'net':>8s} {'max DD':>7s} {'worst mo':>9s} {'losing mo':>9s} "
+          f"{'Jul-Dec':>8s} {'net/DD':>7s}")
     for label, fn, kw in variants:
-        fin, mdd, mons, n = simulate(tr, fn, start_bal=start_bal, **kw)
+        net, mdd, mons, n = simulate(tr, fn, **kw)
         worst = min(mons.values()) if mons else 0
         lose = sum(1 for v in mons.values() if v < 0)
-        h2 = 1.0
-        for m, v in mons.items():
-            if m >= half:
-                h2 *= 1 + v / 100
-        print(f"  {label:46s} {n:6d} {fin:13,.0f} {100 * (fin / start_bal - 1):+8.0f}% {mdd:6.1f}% {worst:+8.1f}% "
-              f"{lose:>5d}/{len(mons)} {100 * (h2 - 1):+10.0f}%")
+        h2 = sum(v for m, v in mons.items() if m >= "2026-07")
+        print(f"  {label:46s} {n:6d} {net:+7.0f}% {mdd:6.1f}% {worst:+8.1f}% {lose:>5d}/{len(mons)} {h2:+7.0f}% "
+              f"{(net / mdd if mdd else 0):7.1f}")
 
 
 def main() -> int:
