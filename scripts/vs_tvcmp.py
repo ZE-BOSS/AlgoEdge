@@ -37,6 +37,7 @@ def main() -> int:
     ap.add_argument("--nocost", action="store_true")
     ap.add_argument("--tv", default="")
     ap.add_argument("--list", type=int, default=0, help="print the first N trades")
+    ap.add_argument("--bars", default="", help="comma-separated 'YYYY-MM-DD HH:MM' (UTC): print those bars' OHLC")
     a = ap.parse_args()
     import backend  # noqa: F401
     import MetaTrader5 as mt5
@@ -59,6 +60,13 @@ def main() -> int:
         ctx["htf_trend"] = htf_map(D, H, trend_state(H, 3))
     if plan.get("session_for_real") and a.sym in REAL and a.sym != BTC:
         ctx["session"] = ny_session_mask(D)
+    for ts in filter(None, a.bars.split(",")):
+        t = int(datetime.strptime(ts.strip(), "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp())
+        j = int(np.searchsorted(D["t"], t))
+        if j < len(D["t"]) and D["t"][j] == t:
+            print(f"  bar {ts.strip()}: O {D['o'][j]:.2f} H {D['h'][j]:.2f} L {D['l'][j]:.2f} C {D['c'][j]:.2f}")
+        else:
+            print(f"  bar {ts.strip()}: not found")
     sigs, x1, x2 = STRATS[plan["key"]](D, p, ctx)
     # TradingView only trades from its own first loaded bar: drop signals before the window
     sigs = [s for s in sigs if D["t"][s.i] >= int(t0.timestamp())]
