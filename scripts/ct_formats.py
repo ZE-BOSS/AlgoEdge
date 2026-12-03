@@ -28,6 +28,8 @@ NUM_RX = re.compile(r"\d{2,}(?:[.,]\d+)?")
 
 
 def shape(text: str) -> str:
+    import unicodedata
+    text = unicodedata.normalize("NFKC", text)
     t = re.sub(r"\d+(?:[.,]\d+)?", "#", text.upper())
     t = re.sub(r"[^\w#@:/\-+. ]+", " ", t)
     return " / ".join(" ".join(l.split()) for l in t.split("\n") if l.strip())[:110]
@@ -50,6 +52,7 @@ async def main() -> int:
     ap.add_argument("--skip", type=int, default=0)
     ap.add_argument("--w", type=int, default=230)
     ap.add_argument("--shapes", type=int, default=25)
+    ap.add_argument("--grep", default="", help="only messages matching this regex (case-insensitive, on NFKC text)")
     a = ap.parse_args()
     import backend  # noqa: F401
     from sqlalchemy import select
@@ -103,7 +106,10 @@ async def main() -> int:
         for s_, n in sh.most_common(a.shapes):
             print(f"{n:4d}  {s_}")
         return 0
-    sel = [x for x in out if x[0] == a.kind.upper() or (a.kind.upper() == "ALL")]
+    import unicodedata
+    gx = re.compile(a.grep, re.I) if a.grep else None
+    sel = [x for x in out if (x[0] == a.kind.upper() or a.kind.upper() == "ALL")
+           and (gx is None or gx.search(unicodedata.normalize("NFKC", x[3])))]
     print(f"\n{len(sel)} {a.kind.upper()}; showing {a.skip}..{a.skip + a.n}")
     for k2, m, pm, t in sel[a.skip:a.skip + a.n]:
         print(f"{m['date'][5:16]} #{m['id']} re{m.get('reply_to') or '-'} [{brief(pm)}] | "
