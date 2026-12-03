@@ -132,6 +132,9 @@ if sig != 0 and canTrade and strategy.position_size == 0
         strategy.exit("x" + id, id, stop = sigStop, limit = close + sig * tpR * risk)
 plotshape(sig == 1, "Buy", shape.triangleup, location.belowbar, color.lime, size = size.tiny)
 plotshape(sig == -1, "Sell", shape.triangledown, location.abovebar, color.red, size = size.tiny)
+// AlgoEdge closes a trade still open after 500 bars (its simulator's default time limit)
+if strategy.position_size != 0 and bar_index - strategy.opentrades.entry_bar_index(0) >= 500
+    strategy.close_all(comment = "time")
 if strategy.closedtrades > nSeen
     for k = nSeen to strategy.closedtrades - 1
         id = strategy.closedtrades.entry_id(k)

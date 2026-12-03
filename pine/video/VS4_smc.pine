@@ -290,6 +290,9 @@ if wD.size() > 0
 plotshape(evD == 1, "BOS up", shape.circle, location.belowbar, color.lime, size = size.tiny)
 plotshape(evD2 == -1, "BOS down", shape.circle, location.abovebar, color.red, size = size.tiny)
 plot(htfTrend, "4H trend", display = display.data_window)
+// AlgoEdge closes a trade still open after 500 bars (its simulator's default time limit)
+if strategy.position_size != 0 and bar_index - strategy.opentrades.entry_bar_index(0) >= 500
+    strategy.close_all(comment = "time")
 if strategy.closedtrades > nSeen
     for k = nSeen to strategy.closedtrades - 1
         id = strategy.closedtrades.entry_id(k)
