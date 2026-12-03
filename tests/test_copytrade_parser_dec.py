@@ -65,3 +65,22 @@ def test_stunner_partial_profits():
     for t in ("Take partial profits as TP1", "Take partial profits on v75 1s as TP2", "Take profits as TP2"):
         p = parse_message(t)
         assert (p.kind, p.close_fraction) == ("CLOSE", 0.5), t
+
+
+def test_promo_minutes_are_not_an_entry():
+    t = ("📊XAUUSD SELL 3540📊Sellllll\nhttps://t.me/x\n📊TP 3537📊\n📊TP 3534📊\n📊TP 3625📊\n📊SL. 3548📊\n"
+         "𝗩𝗜𝗣 𝗚𝗥𝗢𝗨𝗣 𝗢𝗣𝗘𝗡 3 𝗠𝗜𝗡𝗨𝗧𝗘𝗦 𝗝𝗢𝗹𝗡 𝗙𝗔𝗦𝗧")
+    p = parse_message(t)
+    assert (p.entry, p.sl, p.tps) == (3540.0, 3548.0, [3537.0, 3534.0])
+
+
+def test_a_stop_typo_far_from_entry_and_targets_is_dropped():
+    p = parse_message("⬆️ GOLD BUY NOW⬆️\n💸Entry @ 4352\n⏩ Targets: 4357 🔜4362\n🛑 STOP LOSS : 437")
+    assert (p.kind, p.entry, p.sl, p.complete) == ("OPEN", 4352.0, None, False)
+
+
+def test_stop_and_targets_in_pips():
+    p = parse_message("Gold BUY Now\nOpen trade 4019-4025\nSet TP 100+ Pips\nStop loss 60 Pips\nConfirm")
+    assert (p.entry, p.sl, p.tps) == (4025.0, 4019.0, [4035.0])
+    p = parse_message("XAUUSD BUY 4000\nSL 3990\nTP1 50 pips\nTP2: 100 pips")
+    assert p.tps == [4005.0, 4010.0]

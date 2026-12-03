@@ -158,7 +158,9 @@ def _entry(up: str, side: str | None) -> tuple[float | None, float | None, float
         if hi / max(lo, 1e-9) < 1.05:
             # a buy fills at the top of its zone first, a sell at the bottom
             return (hi if side == "BUY" else lo), lo, hi
-    single = re.search(r"(?:ENTRY|ENTER|@|AT|PRICE|OPEN)\s*[:=]?\s*" + NUM, up)
+    # "OPEN 3 MINUTES" (a promo line) is not an entry at 3
+    single = re.search(r"(?:ENTRY|ENTER|@|AT|PRICE|OPEN)\s*[:=]?\s*" + NUM
+                       + r"(?!\s*(?:MIN\w*|HOURS?|HRS?|SEC\w*|DAYS?|PEOPLE|SLOTS?|SPOTS?|PIPS?)\b)", up)
     if not single:
         single = re.search(r"\b(?:BUY|SELL|LONG|SHORT)\b(?:(?!\b(?:SL|S/L|STOP|TP\d*|T/P|TARGETS?|TAKE)\b)[^\d]){0,24}?" + NUM, up)
     if single:
@@ -167,14 +169,23 @@ def _entry(up: str, side: str | None) -> tuple[float | None, float | None, float
     return None, None, None
 
 
+_SL_LABEL = r"\b(?:SL|S/L|STOP\s*LOSS|STOPLOSS|STOP)\s*[:=@\-.]?\s*"
+
+
 def _sl(up: str) -> float | None:
-    m = re.search(r"\b(?:SL|S/L|STOP\s*LOSS|STOPLOSS|STOP)\s*[:=@\-.]?\s*" + NUM, up)
+    # "Stop loss 60 Pips" is a distance (see _sl_pips), not a price of 60
+    m = re.search(_SL_LABEL + NUM + r"(?![\d.,])(?!\s*\+?\s*PIPS?\b)", up)
+    return _num(m.group(1)) if m else None
+
+
+def _sl_pips(up: str) -> float | None:
+    m = re.search(_SL_LABEL + r"(\d{1,4})(?![\d.,])\s*\+?\s*PIPS?\b", up)
     return _num(m.group(1)) if m else None
 
 
 def _tp_pips(up: str) -> list[float]:
     """Targets written as a distance: "TP: 50PIPS / TP: 100PIPS" -> [50, 100] (pips)."""
-    return [_num(x) for x in re.findall(r"\bT\.?P\s*\d{0,2}\s*[:=.]?\s*(\d{1,4})\s*\+?\s*PIPS?\b", up)]
+    return [_num(x) for x in re.findall(r"\bT\.?P\s*(?:\d{1,2}\s*[:=.)]\s*|\d{1,2}\s+|[:=.]?\s*)(\d{1,4})(?![\d.,])\s*\+?\s*PIPS?\b", up)]
 
 
 def pip_size(symbol: str | None) -> float | None:
@@ -193,7 +204,7 @@ def pip_size(symbol: str | None) -> float | None:
 
 def _tps(up: str) -> tuple[list[float], bool]:
     # "TP: 50PIPS" is a distance, not a price (see _tp_pips)
-    up = re.sub(r"\bT\.?P\s*\d{0,2}\s*[:=.]?\s*\d{1,4}\s*\+?\s*PIPS?\b", " ", up)
+    up = re.sub(r"\bT\.?P\s*(?:\d{1,2}\s*[:=.)]\s*|\d{1,2}\s+|[:=.]?\s*)\d{1,4}(?![\d.,])\s*\+?\s*PIPS?\b", " ", up)
     found: dict[int, float] = {}
     # the index must be followed by a separator or a space before the price:
     # "TP1 2355", "TP 2: 2360", "TP3=2370", "TP1: .. 2230,843" (filler dots) - never "TP 14900" read as TP14 = 900
@@ -477,9 +488,10 @@ def parse_message(text: str) -> ParsedSignal:
     sl = _sl(up)
     tps, tp_open = _tps(up)
     tp_pips = [] if tps else _tp_pips(up)
+    sl_pips = None if sl is not None else _sl_pips(up)
     # An OPEN names a side and at least a stop or a target; otherwise it is a
     # follow-up (or chat).
-    if side and (sl is not None or tps) and not re.search(
+    if side and (sl is not None or tps or (sl_pips and tp_pips)) and not re.search(
             r"\b(CLOS\w*|CANCEL\w*|ADJUST\w* (BUY|SELL)|HIT|SMASHED)\b|^\s*OVER\s*\$", up):
         # A VIP teaser: a target label left blank ("Tp" with no number, the
         # target withheld) next to a sales line ("JOIN VIP GROUP", "ONLY 30
@@ -494,14 +506,23 @@ def parse_message(text: str) -> ParsedSignal:
         p = ParsedSignal(kind="OPEN", symbol=symbol, side=side, order_type=otype, sl=sl, tps=tps, tp_open=tp_open,
                          add_on=bool(re.match(r"^\W*ADD(ING)?\s+(MORE\s+)?(BUY|SELL)", up)))
         p.entry, p.entry_low, p.entry_high = _entry(up, side)
-        if p.entry is not None and sl is not None and not 0.5 < p.entry / max(sl, 1e-9) < 2:
-            # "Sell v75 1s / SL 7001.80": a number that cannot be this market's price is not the entry
-            p.notes.append(f"entry {p.entry} is not near the stop {sl} - ignored")
-            p.entry = p.entry_low = p.entry_high = None
+        near = lambda x, y: 0.5 < x / max(y, 1e-9) < 2   # noqa: E731
+        if p.entry is not None and sl is not None and not near(p.entry, sl):
+            if tps and near(p.entry, tps[0]) and not near(sl, tps[0]):
+                # "Entry @ 4352 / Targets: 4357 / STOP LOSS : 437": the stop is the typo - no stop
+                p.notes.append(f"stop {sl} is not near the entry {p.entry} or the targets - ignored")
+                p.sl = sl = None
+            else:
+                # "Sell v75 1s / SL 7001.80": a number that cannot be this market's price is not the entry
+                p.notes.append(f"entry {p.entry} is not near the stop {sl} - ignored")
+                p.entry = p.entry_low = p.entry_high = None
+        ps = pip_size(symbol)
+        if sl_pips and p.sl is None and ps and p.entry is not None:
+            p.sl = sl = round(p.entry - (1 if side == "BUY" else -1) * sl_pips * ps, 6)
+            p.notes.append(f"stop written in pips ({sl_pips:g}) - priced from entry {p.entry}")
         p.now = otype == "MARKET" and bool(re.search(r"\b(?:BUY|SELL)\s*(?:NOW|MARKET|INSTANT\w*)\b|\bCMP\b|\b(?:ENTER|ENTRY)\s*NOW\b", up))
         if otype == "MARKET" and p.entry is None:
             p.notes.append("market entry, no price written")
-        ps = pip_size(symbol)
         if tp_pips and ps and p.entry is not None:
             sgn = 1 if side == "BUY" else -1
             p.tps = sorted({round(p.entry + sgn * x * ps, 6) for x in tp_pips}, key=lambda t: (t - p.entry) * sgn)
