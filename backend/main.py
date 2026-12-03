@@ -404,7 +404,9 @@ app.include_router(_groups_routes.router)     # signal groups admin
 app.include_router(_vvip.portal)              # VVIP, investor audience
 app.include_router(_vvip.payments)            # Paystack webhook (off until keyed)
 from backend.api.routes import orderflow as _orderflow_routes   # noqa: E402
+from backend.api.routes import portfolio_report as _portfolio_report_routes   # noqa: E402
 app.include_router(_orderflow_routes.router)  # order-flow levels (Databento)
+app.include_router(_portfolio_report_routes.router)  # Portfolio Report: strategies + copy channels on one balance
 app.include_router(kronos.router)            # Kronos forecasts: jobs in their own process
 
 

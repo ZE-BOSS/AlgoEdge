@@ -24,6 +24,7 @@ import {
   WifiOff,
   X,
   Zap,
+  PieChart,
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { useBackendConnection, useWebSocket } from './hooks/useBackendConnection';
@@ -43,6 +44,7 @@ import UpdateBanner from './components/UpdateBanner';
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Journal = lazy(() => import('./pages/Journal'));
 const Backtester = lazy(() => import('./pages/Backtester'));
+const PortfolioReport = lazy(() => import('./pages/PortfolioReport'));
 const Analytics = lazy(() => import('./pages/Analytics'));
 const Signals = lazy(() => import('./pages/Signals'));
 const Analysis = lazy(() => import('./pages/Analysis'));
@@ -95,6 +97,7 @@ function Sidebar({ isCollapsed, setIsCollapsed, isNavOpen, closeNav }) {
     { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
     { to: '/journal', icon: BookOpen, label: 'Journal' },
     { to: '/backtester', icon: FlaskConical, label: 'Backtester' },
+    { to: '/portfolio-report', icon: PieChart, label: 'Portfolio Report' },
     { to: '/analytics', icon: BarChart3, label: 'Analytics' },
     { to: '/signals', icon: Zap, label: 'Signals' },
     { to: '/copy-trading', icon: Copy, label: 'Copy Trading' },
@@ -206,6 +209,7 @@ function AppContent() {
               <Route path="/" element={<Dashboard />} />
               <Route path="/journal" element={<Journal />} />
               <Route path="/backtester" element={<Backtester />} />
+              <Route path="/portfolio-report" element={<PortfolioReport />} />
               <Route path="/analytics" element={<Analytics />} />
               <Route path="/signals" element={<Signals />} />
               <Route path="/copy-trading" element={<CopyTrading />} />

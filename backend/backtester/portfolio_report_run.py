@@ -1,0 +1,367 @@
+"""
+backend/backtester/portfolio_report_run.py
+
+Gathers the trades of a combined portfolio for the Portfolio Report page, then builds the report
+(backend/backtester/portfolio_report.py). Three kinds of source, any mix:
+
+  current slots      every ENABLED slot in the user's saved Settings, run now through the Backtester's own
+                     portfolio route (so the result is exactly what Settings -> Run backtest gives, and it also
+                     becomes the Backtester page's latest result)
+  saved backtests    trades of portfolio / single backtests already saved in the Backtester
+  copy channels      the copy-trading replay (backend.copytrade.backtest) of each chosen channel with its own copy
+                     rules, on this terminal's bars: M1 where MT5 still has them, M5 before that. Messages are the
+                     copier's own store plus the channel's Telegram history fetched through the app's Telegram
+                     session, exactly as the Copy Trading page's backtest does
+
+Every source keeps the risk % it is set to trade at ("as set" sizing); the report adds the other sizings.
+"""
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from backend.utils.logger import get_logger
+
+logger = get_logger(__name__)
+UTC = timezone.utc
+REPORT_DIR = Path("data/portfolio_reports")
+
+# frontend/src/pages/Backtester.jsx LIVE_RISK_PASSTHROUGH: saved risk keys the portfolio request has no field for
+PASSTHROUGH = [
+    "trail_activation_rr", "atr_trail_multiplier_tp1", "atr_trail_multiplier_tp2", "atr_trail_multiplier_tp3",
+    "atr_trail_multiplier_tp4", "atr_trail_multiplier_tp5", "trail_pct", "trail_step_pips", "trail_structure_bars",
+    "min_stop_cost_multiple", "max_margin_utilisation_pct", "min_deployable_risk_pct", "min_stop_spread_multiple",
+    "confluence_risk_tiers", "reject_below_confluence", "post_split_risk_tolerance_pct", "exit_slippage_pips",
+    "open_risk_weight", "be_spread_multiple", "trail_require_be_first", "be_trigger_tp_level", "trail_trigger_tp_level",
+    "tp_volume_pcts", "max_cluster_risk_pct", "max_net_direction_risk_pct", "symbol_cluster_overrides",
+    "strategy_risk_budget_pct", "vol_target_annual_pct", "vol_target_lookback_bars", "vol_target_min_scale",
+    "vol_target_max_scale"]
+
+Progress = Callable[[str, float], Awaitable[None] | None]
+
+
+def _ep(x) -> float | None:
+    if x is None:
+        return None
+    if isinstance(x, datetime):
+        return (x if x.tzinfo else x.replace(tzinfo=UTC)).timestamp()
+    if isinstance(x, (int, float)):
+        return float(x) / (1000 if x > 1e11 else 1)
+    try:
+        d = datetime.fromisoformat(str(x).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (d if d.tzinfo else d.replace(tzinfo=UTC)).timestamp()
+
+
+async def _note(progress: Progress | None, msg: str, pct: float) -> None:
+    logger.info(f"[PF-REPORT] {msg}")
+    if progress:
+        r = progress(msg, pct)
+        if asyncio.iscoroutine(r):
+            await r
+
+
+# ── strategies ──────────────────────────────────────────────────────────────
+async def _saved_config(user_id: str):
+    from sqlalchemy import select
+
+    from backend.core.config_schema import UserConfigV2
+    from backend.data.database import async_session
+    from backend.data.models import UserConfigModel
+
+    async with async_session() as s:
+        row = (await s.execute(select(UserConfigModel).where(UserConfigModel.user_id == user_id))).scalars().first()
+    if not row or not row.config_json:
+        return None, {}
+    raw = json.loads(row.config_json)
+    return UserConfigV2.from_dict(json.loads(row.config_json)), raw.get("risk") or {}
+
+
+async def strategies_from_settings(user, start: datetime, end: datetime, balance: float,
+                                   progress: Progress | None = None) -> tuple[list[dict], dict[str, float], dict]:
+    """Every enabled slot, through the Backtester's portfolio route. Returns trades, risk % per source, a summary."""
+    import backend.api.routes.backtest as bt
+    from backend.risk.slot_book import slot_overrides_from
+
+    cfg, _raw_risk = await _saved_config(user.id)
+    if cfg is None:
+        raise RuntimeError("no saved Settings for this account")
+    slots = [sl for sl in (cfg.instrument_slots or []) if sl.enabled]
+    if not slots:
+        return [], {}, {"slots": 0}
+    risk = dataclasses.asdict(cfg.risk)
+    fields = bt.PortfolioBacktestRequest.model_fields
+    kw = {k: v for k, v in risk.items() if k in fields and v is not None}
+    if isinstance(kw.get("tp_splits"), (list, tuple)):
+        kw["tp_splits"] = ",".join(str(x) for x in kw["tp_splits"])
+    for k in list(kw):
+        try:
+            bt.PortfolioBacktestRequest.model_validate({"symbols": [], k: kw[k]})
+        except Exception:  # noqa: BLE001 - a saved value the request types differently stays at the request's default
+            kw.pop(k)
+    rows = []
+    risk_of: dict[str, float] = {}
+    for sl in slots:
+        over = slot_overrides_from(sl)
+        rows.append({"symbol": sl.symbol, "strategy_id": sl.strategy_id, "slot_id": sl.slot_id,
+                     "strategy_params": dict(sl.strategy_params_override or {}),
+                     "use_measured_params": bool(sl.use_measured_params), "tp1_rr": sl.tp1_rr, "tp_count": sl.tp_count,
+                     "risk": over})
+        risk_of[f"{sl.strategy_id} | {sl.symbol}"] = float(over.get("risk_per_trade_pct") or risk["risk_per_trade_pct"])
+    req = bt.PortfolioBacktestRequest(**{**kw, "symbols": rows, "start_date": start.strftime("%Y-%m-%dT%H:%M:%S"),
+                                         "end_date": end.strftime("%Y-%m-%dT%H:%M:%S"), "initial_balance": balance,
+                                         "replay_enabled": False,
+                                         "use_strategy_exit_defaults": bool(risk.get("use_strategy_exit_defaults", True)),
+                                         "risk_config": {k: risk[k] for k in PASSTHROUGH if risk.get(k) is not None}})
+
+    class _Tasks:
+        def __init__(self):
+            self.tasks = []
+
+        def add_task(self, fn, *a, **k):
+            self.tasks.append((fn, a, k))
+
+    tasks = _Tasks()
+    await _note(progress, f"Running the {len(rows)} enabled strategy slots through the portfolio backtester", 0.05)
+    await bt.run_portfolio_backtest_endpoint(req, tasks, current_user=user)
+    for fn, a, k in tasks.tasks:
+        await fn(*a, **k)
+    st = bt.USER_BACKTEST_STATE.get(user.id) or {}      # get_backtest_status() returns no result; the state does
+    res = st.get("result") or {}
+    if (st or {}).get("status") != "complete" or not res:
+        raise RuntimeError(f"the strategy backtest did not finish: {st.get('status')} "
+                           f"{str(st.get('error') or st.get('message') or '')[:300]}")
+    out = []
+    for t in res.get("grouped_trades") or res.get("trades") or []:
+        r = t.get("pnl_r")
+        if r is None:
+            r = t.get("realized_rr") or 0.0
+        ti = _ep(t.get("entry_time_iso") or t.get("entry_time"))
+        if ti is None:
+            continue
+        out.append({"src": f"{t.get('strategy_id')} | {t.get('symbol')}", "kind": "Strategy", "t_in": ti,
+                    "t_out": _ep(t.get("exit_time_iso") or t.get("exit_time")) or ti, "r": float(r or 0),
+                    "side": t.get("direction") or t.get("side"), "symbol": t.get("symbol"), "exit": t.get("exit_reason")})
+    rep = res.get("report") or {}
+    return out, risk_of, {"slots": len(rows), "engine_trades": len(out), "engine_win_rate": rep.get("win_rate"),
+                          "engine_profit_factor": rep.get("profit_factor"), "backtest_id": res.get("backtest_id")}
+
+
+async def strategies_from_saved(user_id: str, ids: list[str]) -> tuple[list[dict], dict[str, float], list[dict]]:
+    """Trades of backtests already saved in the Backtester, each at the risk % it was run with."""
+    from sqlalchemy import select
+
+    from backend.data.database import async_session
+    from backend.data.models import BacktestRun, BacktestTrade
+
+    out, risk_of, runs = [], {}, []
+    async with async_session() as s:
+        for br in (await s.execute(select(BacktestRun).where(BacktestRun.user_id == user_id,
+                                                              BacktestRun.id.in_(ids)))).scalars():
+            snap = json.loads(br.params_snapshot or "{}")
+            acct = float(snap.get("risk_per_trade_pct") or 1.0)
+            per_row = {f"{x.get('strategy_id')} | {x.get('symbol')}": float((x.get("risk") or {}).get("risk_per_trade_pct") or acct)
+                       for x in snap.get("symbols") or []}
+            n = 0
+            for t in (await s.execute(select(BacktestTrade).where(BacktestTrade.backtest_id == br.id))).scalars():
+                if t.pnl_r is None or not t.entry_time:
+                    continue
+                src = f"{t.strategy_id or br.strategy_id} | {t.symbol or br.symbol}"
+                risk_of.setdefault(src, per_row.get(src, acct))
+                out.append({"src": src, "kind": "Strategy", "t_in": _ep(t.entry_time), "t_out": _ep(t.exit_time or t.entry_time),
+                            "r": float(t.pnl_r), "side": t.direction, "symbol": t.symbol, "exit": t.exit_reason})
+                n += 1
+            runs.append({"id": br.id, "title": br.title or f"{br.strategy_id} {br.symbol}", "trades": n})
+    return out, risk_of, runs
+
+
+# ── copy channels ───────────────────────────────────────────────────────────
+async def load_bars(symbol: str, start: datetime) -> dict | None:
+    """M1 where this terminal still has it, M5 before that (MT5 keeps ~100,000 bars of each: M1 reaches back
+    ~10 weeks, M5 about a year). The replay walks bars in time order, so the two join without a seam."""
+    from backend.copytrade.backtest import _mt5, load_m1
+    from backend.mt5.executor import run_mt5
+
+    m1 = await load_m1(symbol, start)
+    first_m1 = m1["time"][0] if m1 and m1["time"] else None
+    if first_m1 and first_m1 <= start.timestamp() + 86400:
+        return m1
+    mt5 = await _mt5()
+    out: dict[str, Any] = {"time": [], "open": [], "high": [], "low": [], "close": []}
+    a = start
+    stop = datetime.fromtimestamp(first_m1, UTC) if first_m1 else datetime.now(UTC) + timedelta(hours=3)
+    while a < stop:
+        b = min(a + timedelta(days=20), stop)
+        r = await run_mt5(mt5.copy_rates_range, symbol, mt5.TIMEFRAME_M5, a, b)
+        for x in (r if r is not None else ()):
+            t = int(x["time"])
+            if (out["time"] and t <= out["time"][-1]) or (first_m1 and t >= first_m1):
+                continue
+            for k in ("open", "high", "low", "close"):
+                out[k].append(float(x[k]))
+            out["time"].append(t)
+        a = b
+        await asyncio.sleep(0.05)
+    if m1 and m1["time"]:
+        for k in ("time", "open", "high", "low", "close"):
+            out[k] += m1[k]
+    out["m5_until"] = first_m1
+    return out if out["time"] else None
+
+
+async def channels(user_id: str, channel_ids: list[int] | None, start: datetime,
+                   progress: Progress | None = None) -> tuple[list[dict], dict[str, float], list[dict]]:
+    """The chosen channels (None = every enabled one), each replayed with its own copy rules."""
+    from sqlalchemy import select
+
+    from backend.copytrade import backtest as ctbt
+    from backend.copytrade import mt5ops
+    from backend.copytrade.models import CopyTradeChannel, CopyTradeSettings, CopyTradeSignal
+    from backend.copytrade.replay import replay
+    from backend.copytrade.rules import merge_rules, resolve_symbol
+    from backend.data.database import async_session
+
+    async with async_session() as s:
+        st = await s.get(CopyTradeSettings, user_id)
+        q = select(CopyTradeChannel).where(CopyTradeChannel.user_id == user_id)
+        chans = [c for c in (await s.execute(q)).scalars()
+                 if (c.id in channel_ids if channel_ids else c.enabled)]
+    names = await mt5ops.available_symbols()
+    bars, spreads = {}, {}
+    trades, risk_of, info = [], {}, []
+    days = max(1, min(ctbt.MAX_DAYS, (datetime.now(UTC) - start).days + 2))
+    for i, ch in enumerate(chans):
+        title = ch.title or str(ch.chat_id)
+        await _note(progress, f"Copy channel {i + 1}/{len(chans)}: {title}", 0.55 + 0.35 * i / max(1, len(chans)))
+        rules = merge_rules(st.rules if st else None, ch.rules)
+        cfg = ctbt.settings_from_rules(rules)
+        msgs: dict[int, dict] = {}
+        async with async_session() as s:
+            for m in (await s.execute(select(CopyTradeSignal).where(
+                    CopyTradeSignal.channel_id == ch.id,
+                    CopyTradeSignal.created_at >= start.replace(tzinfo=None)))).scalars():
+                msgs[int(m.msg_id)] = {"id": int(m.msg_id), "date": m.created_at.replace(tzinfo=UTC).isoformat(),
+                                       "text": m.text or "", "reply_to": int(m.reply_to) if m.reply_to else None,
+                                       "from_admin": True}
+        try:
+            h = await ctbt.channel_history(user_id, ch.chat_id, days)
+            for m in h.get("messages") or []:
+                msgs.setdefault(int(m["id"]), m)
+        except Exception as e:  # noqa: BLE001 - Telegram not connected: the copier's own store still counts
+            logger.warning(f"[PF-REPORT] {title}: Telegram history unavailable ({e}); stored messages only")
+        allm = sorted((m for m in msgs.values() if datetime.fromisoformat(m["date"]) >= start), key=lambda m: m["date"])
+        sigs = ctbt.messages_to_signals(allm, cfg["only_admins"], cfg["follow"])
+        src = f"COPY | {title}"
+        risk_of[src] = float(rules.get("risk_pct") or 0)
+        status: dict[str, int] = {}
+        n = 0
+        for x in sigs:
+            sym = resolve_symbol(str(x.symbol).upper(), names, rules) or None
+            if sym and sym not in bars:
+                bars[sym] = await load_bars(sym, start - timedelta(days=1))
+                spreads[sym] = await ctbt.spread_price(sym) if bars[sym] else 0.0
+            b = bars.get(sym) if sym else None
+            r = replay(x, b, cfg["sl_fraction"], cfg["scheme"], cfg["be_after_tp1"], spreads.get(sym, 0.0),
+                       cfg["chase_rule"], cfg["tol_pct"], cfg["skip_if_tp1_passed"], **ctbt._exit_kw(cfg)) \
+                if b else ctbt.Result("NO_DATA")
+            status[r.status] = status.get(r.status, 0) + 1
+            if r.status == "FILLED" and r.fill_t and r.exit_t:
+                trades.append({"src": src, "kind": "Copy channel", "t_in": float(r.fill_t), "t_out": float(r.exit_t),
+                               "r": float(r.r_split), "side": x.side, "symbol": sym, "exit": r.exit_reason})
+                n += 1
+        info.append({"title": title, "risk_pct": risk_of[src], "messages": len(allm), "signals": len(sigs), "trades": n,
+                     "status": status, "first_message": allm[0]["date"][:10] if allm else None})
+    return trades, risk_of, info
+
+
+# ── the whole run ───────────────────────────────────────────────────────────
+async def run(user, start: datetime, end: datetime, balance: float = 10000.0, target_dd: float = 20.0,
+              include_slots: bool = True, strategy_backtest_ids: list[str] | None = None,
+              channel_ids: list[int] | None = None, include_channels: bool = True, title: str = "",
+              progress: Progress | None = None) -> dict:
+    from backend.backtester.portfolio_report import build_report
+
+    trades, risk_of, notes, meta = [], {}, [], {"channels": [], "saved_backtests": [], "slots": None}
+    if include_slots:
+        t, r, summ = await strategies_from_settings(user, start, end, balance, progress)
+        trades += t
+        risk_of.update(r)
+        meta["slots"] = summ
+        notes.append(f"Strategies: the Backtester's portfolio route with the {summ.get('slots', 0)} enabled slots exactly as "
+                     "saved in Settings and the account's saved risk settings.")
+    if strategy_backtest_ids:
+        t, r, runs = await strategies_from_saved(user.id, strategy_backtest_ids)
+        trades += t
+        for k, v in r.items():
+            risk_of.setdefault(k, v)
+        meta["saved_backtests"] = runs
+        notes.append("Saved backtests: " + ", ".join(f"{x['title']} ({x['trades']} trades)" for x in runs) + ".")
+    if include_channels:
+        await _note(progress, "Replaying the copy channels", 0.55)
+        t, r, info = await channels(user.id, channel_ids, start, progress)
+        trades += t
+        risk_of.update(r)
+        meta["channels"] = info
+        if info:
+            notes.append("Copy channels: the copy-trading replay with each channel's own copy rules, provider follow-ups "
+                         "applied when posted; M1 bars where the terminal still has them, M5 before that. History starts at "
+                         + ", ".join(f"{c['title']} {c['first_message'] or '-'}" for c in info) + ".")
+    notes.append("Sizing: N = each source's risk % of the STARTING balance (no compounding); A = the same % of the running "
+                 "balance (compounding); B = balanced by inverse volatility to the target worst fall; C = B with the "
+                 "profitable sources only (after the fact); D = B's sizing fixed on the first half, then unchanged.")
+    await _note(progress, "Building the report", 0.93)
+    rep = build_report(trades, risk_of, balance, start, end, target_dd, notes=notes)
+    rep["title"] = title or f"Portfolio backtest {start:%d %b %Y} - {end:%d %b %Y}"
+    rep["meta"] = meta
+    rep["created_at"] = datetime.now(UTC).isoformat()
+    return rep
+
+
+def save(user_id: str, rep: dict) -> str:
+    import uuid
+
+    rid = uuid.uuid4().hex[:12]
+    d = REPORT_DIR / str(user_id)
+    d.mkdir(parents=True, exist_ok=True)
+    rep["id"] = rid
+    (d / f"{rid}.json").write_text(json.dumps(rep, default=str))
+    return rid
+
+
+def load(user_id: str, rid: str) -> dict | None:
+    if not rid.isalnum():
+        return None
+    p = REPORT_DIR / str(user_id) / f"{rid}.json"
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def listing(user_id: str) -> list[dict]:
+    d = REPORT_DIR / str(user_id)
+    out = []
+    for p in sorted(d.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True) if d.exists() else []:
+        try:
+            r = json.loads(p.read_text())
+        except ValueError:
+            continue
+        v = r.get("versions") or {}
+        head = (v.get("N") or v.get("A") or {}).get("metrics") or {}
+        out.append({"id": r.get("id") or p.stem, "title": r.get("title"), "created_at": r.get("created_at"),
+                    "start": r.get("start"), "end": r.get("end"), "trades": (r.get("all") or {}).get("trades"),
+                    "net_r": (r.get("all") or {}).get("net_r"), "sources": len(r.get("sources") or []),
+                    "return_n": head.get("return_pct"), "max_dd_n": head.get("max_dd_pct")})
+    return out
+
+
+def delete(user_id: str, rid: str) -> bool:
+    if not rid.isalnum():
+        return False
+    p = REPORT_DIR / str(user_id) / f"{rid}.json"
+    if p.exists():
+        p.unlink()
+        return True
+    return False

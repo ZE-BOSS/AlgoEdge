@@ -609,3 +609,15 @@ export const copytrade = {
   backtestPoll: (jobId) => api.get(`${CT}/backtest/${jobId}`, { timeout: 60000 }),
   dailyReport: (send) => api.post(`${CT}/daily-report`, null, { params: { send }, timeout: 120000 }),
 };
+
+// ── Portfolio Report (strategies + copy channels on one balance) ───────────
+const PFR = '/portfolio-report';
+export const portfolioReport = {
+  run: (data) => api.post(`${PFR}/run`, data),
+  job: (id) => api.get(`${PFR}/jobs/${id}`),
+  list: () => api.get(PFR),
+  get: (id) => api.get(`${PFR}/${id}`, { timeout: 120000 }),
+  pdf: (id, trades = true) => api.get(`${PFR}/${id}/pdf`, { params: { trades }, responseType: 'blob', timeout: 300000 }),
+  csv: (id) => api.get(`${PFR}/${id}/trades.csv`, { responseType: 'blob', timeout: 120000 }),
+  remove: (id) => api.delete(`${PFR}/${id}`),
+};
