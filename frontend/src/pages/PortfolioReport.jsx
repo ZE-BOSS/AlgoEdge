@@ -44,7 +44,7 @@ const first = { textAlign: 'left', position: 'sticky', left: 0, background: 'var
 function Table({ head, rows, maxHeight = 420 }) {
   return (
     <div style={{ overflow: 'auto', maxHeight, border: '1px solid var(--border, #30363d)', borderRadius: 8 }}>
-      <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 12 }}>
+      <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 13 }}>
         <thead><tr>{head.map((h, i) => <th key={i} style={i === 0 ? { ...th, ...first, zIndex: 1 } : th}>{h}</th>)}</tr></thead>
         <tbody>
           {rows.map((r, i) => (
@@ -68,7 +68,7 @@ function Section({ title, note, children, right }) {
         <h3 className="card-title" style={{ margin: 0 }}>{title}</h3>
         {right}
       </div>
-      {note && <p style={{ color: 'var(--text-secondary, #8b949e)', fontSize: 12, margin: '6px 0 12px', maxWidth: 900 }}>{note}</p>}
+      {note && <p style={{ color: 'var(--text-secondary, #8b949e)', fontSize: 14, lineHeight: 1.5, margin: '6px 0 12px', maxWidth: 1000 }}>{note}</p>}
       {children}
     </div>
   );
@@ -195,7 +195,8 @@ function ReportView({ rep, onPdf, onCsv, pdfBusy }) {
   const months = [...new Set(keys.flatMap((k) => Object.keys(V[k].series?.months_pct || {})))].sort();
   const weeks = Object.entries(v.series?.weeks_pct || {}).map(([w, x]) => ({ w, x }));
   const dailyRows = rep.daily || [];
-  const dmap = Object.fromEntries(days.map(([d, e, x], i) => [d, { e, x, p: dpct[i] }]));
+  const dusd = v.series?.daily_usd || [];
+  const dmap = Object.fromEntries(days.map(([d, e, x], i) => [d, { e, x, p: dpct[i], u: dusd[i] }]));
   const srcs = [...(rep.sources || [])].sort((a, b) => (b[sortKey] ?? -1e9) - (a[sortKey] ?? -1e9));
   const trades = (rep.trades || []).filter((t) => !tradeSrc || t.source === tradeSrc);
   const PAGE = 100;
@@ -258,8 +259,8 @@ function ReportView({ rep, onPdf, onCsv, pdfBusy }) {
       )}
 
       <Section title="Monthly returns" note="Each month's change as a % of the balance at the start of that month.">
-        <Table head={['Month', ...keys.map((k) => VNAME[k] || k)]}
-          rows={months.map((mo) => [monthName(mo), ...keys.map((k) => { const x = V[k].series?.months_pct?.[mo]; return { v: pct(x), c: tone(x) }; })])} />
+        <Table head={['Month', `Profit · ${vk}`, ...keys.map((k) => VNAME[k] || k)]}
+          rows={months.map((mo) => { const u = V[vk].series?.months_usd?.[mo]; return [monthName(mo), { v: u == null ? '—' : money(u), c: tone(u) }, ...keys.map((k) => { const x = V[k].series?.months_pct?.[mo]; return { v: pct(x), c: tone(x) }; })]; })} />
         <div style={{ height: 220, marginTop: 12 }}>
           <ResponsiveContainer>
             <BarChart data={months.map((mo) => ({ mo: monthName(mo), x: V[vk].series?.months_pct?.[mo] ?? 0 }))}>
@@ -307,10 +308,10 @@ function ReportView({ rep, onPdf, onCsv, pdfBusy }) {
             </ResponsiveContainer>
           </div>
         )}
-        <Table head={['Date', 'Trades', 'Wins', 'Losses', 'Net R', 'Day %', 'Balance', 'Below high']}
+        <Table head={['Date', 'Trades', 'Wins', 'Losses', 'Net R', 'Profit', 'Day %', 'Balance', 'Below high']}
           rows={dailyRows.slice(dayPage * PAGE, dayPage * PAGE + PAGE).map((r) => {
             const x = dmap[r.date] || {};
-            return [r.date, r.trades, r.wins, r.losses, { v: rr(r.r), c: tone(r.r) }, { v: pct(x.p, 2), c: tone(x.p) }, money(x.e), x.x != null ? `${x.x}%` : '—'];
+            return [r.date, r.trades, r.wins, r.losses, { v: rr(r.r), c: tone(r.r) }, { v: x.u == null ? '—' : money(x.u), c: tone(x.u) }, { v: pct(x.p, 2), c: tone(x.p) }, money(x.e), x.x != null ? `${x.x}%` : '—'];
           })} />
         <Pager page={dayPage} setPage={setDayPage} total={dailyRows.length} size={PAGE} />
       </Section>
@@ -351,8 +352,8 @@ function ReportView({ rep, onPdf, onCsv, pdfBusy }) {
           {(rep.sources || []).map((s) => <option key={s.source} value={s.source}>{s.source}</option>)}
         </select>
       )}>
-        <Table head={['Source', 'Symbol', 'Side', 'Entry (UTC)', 'Exit (UTC)', 'R', 'Exit']}
-          rows={trades.slice(tradePage * PAGE, tradePage * PAGE + PAGE).map((t) => [t.source, t.symbol || '', t.side || '', t.entry, t.exit, { v: rr(t.r, 3), c: tone(t.r) }, t.how || ''])} />
+        <Table head={['Source', 'Symbol', 'Side', 'Entry (UTC)', 'Exit (UTC)', 'R', 'Risk (N)', 'Profit (N)', 'Exit']}
+          rows={trades.slice(tradePage * PAGE, tradePage * PAGE + PAGE).map((t) => [t.source, t.symbol || '', t.side || '', t.entry, t.exit, { v: rr(t.r, 3), c: tone(t.r) }, money(t.risk_usd), { v: money(t.pnl_usd), c: tone(t.pnl_usd) }, t.how || ''])} />
         <Pager page={tradePage} setPage={setTradePage} total={trades.length} size={PAGE} />
       </Section>
     </div>

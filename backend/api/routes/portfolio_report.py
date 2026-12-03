@@ -139,10 +139,10 @@ async def get_csv(rid: str, user: User = Depends(get_current_user)):
     rep = _get(user, rid)
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["source", "type", "symbol", "side", "entry_utc", "exit_utc", "r", "exit"])
+    w.writerow(["source", "type", "symbol", "side", "entry_utc", "exit_utc", "r", "risk_usd_n", "pnl_usd_n", "exit"])
     for t in rep.get("trades") or []:
         w.writerow([t.get("source"), t.get("kind"), t.get("symbol"), t.get("side"), t.get("entry"), t.get("exit"),
-                    t.get("r"), t.get("how")])
+                    t.get("r"), t.get("risk_usd"), t.get("pnl_usd"), t.get("how")])
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="portfolio_trades_{rid}.csv"'})
 

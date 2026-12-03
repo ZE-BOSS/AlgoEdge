@@ -424,6 +424,25 @@ def _month_rows(rep: dict, k: str) -> list[dict]:
     return out
 
 
+def _ensure_usd(rep: dict) -> None:
+    """Older saved reports carry % only: derive the dollar series from the daily balances."""
+    bal = float(rep["balance"])
+    for v in rep["versions"].values():
+        s = v["series"]
+        if s.get("daily_usd") and s.get("months_usd") and s.get("weeks_usd"):
+            continue
+        prev, du, mo, wk = bal, [], {}, {}
+        for d, e, _ in s["days"]:
+            du.append(round(e - prev, 2))
+            mo[d[:7]] = mo.get(d[:7], 0.0) + e - prev
+            w = "%d-W%02d" % datetime.fromisoformat(d).isocalendar()[:2]
+            wk[w] = wk.get(w, 0.0) + e - prev
+            prev = e
+        s.setdefault("daily_usd", du)
+        s["months_usd"] = s.get("months_usd") or {k: round(x, 2) for k, x in mo.items()}
+        s["weeks_usd"] = s.get("weeks_usd") or {k: round(x, 2) for k, x in wk.items()}
+
+
 def _charts(rep: dict) -> dict[str, bytes]:
     import io
 
@@ -469,7 +488,7 @@ def _charts(rep: dict) -> dict[str, bytes]:
     save(fig, "equity_head")
 
     # every version, log scale
-    fig, ax = plt.subplots(figsize=(11, 4.2))
+    fig, ax = plt.subplots(figsize=(11, 3.3))
     for k, v in drawn.items():
         s2 = v["series"]["days"]
         ax.plot([dt(d) for d, _, _ in s2], [e for _, e, _ in s2], color=PAL.get(k), lw=2.4 if k == head else 1.6,
@@ -601,17 +620,20 @@ def _charts(rep: dict) -> dict[str, bytes]:
 
     # distribution of trade results
     tr = rep.get("trades") or []
-    if tr:
-        rs = [t["r"] for t in tr]
+    hist, hrs = defaultdict(int), defaultdict(float)
+    for t in tr:
+        hist[round(max(-2, min(6, t["r"])) * 4) / 4] += 1
+        hrs[int(t["entry"][11:13])] += t["r"]
+    if not tr and rep.get("dist"):
+        hist.update({float(a): b for a, b in rep["dist"]["hist"]})
+        hrs.update({int(a): b for a, b in rep["dist"]["hour"].items()})
+    if hist:
         fig, axs = plt.subplots(1, 2, figsize=(11, 3.4))
-        bins = [x / 4 for x in range(-8, 25)]
-        axs[0].hist([min(max(r, -2), 6) for r in rs], bins=bins, color=PAL["N"], edgecolor="white")
+        xs = sorted(hist)
+        axs[0].bar(xs, [hist[x] for x in xs], width=.23, color=[GREEN if x > 0 else RED if x < 0 else MUTED for x in xs])
         axs[0].axvline(0, color=MUTED, lw=.8)
-        axs[0].set_title("Trade results (R)")
-        axs[0].set_xlabel("R per trade (capped at -2 and +6)")
-        hrs = defaultdict(float)
-        for t in tr:
-            hrs[int(t["entry"][11:13])] += t["r"]
+        axs[0].set_title("How trades ended (count by R)")
+        axs[0].set_xlabel("R per trade, in quarter-R steps (capped at -2 and +6)")
         hh = list(range(24))
         axs[1].bar(hh, [hrs.get(h, 0) for h in hh], color=[GREEN if hrs.get(h, 0) >= 0 else RED for h in hh])
         axs[1].set_title("Net R by entry hour (UTC)")
@@ -627,6 +649,7 @@ def render_pdf(rep: dict, include_trades: bool = True) -> bytes:
     import matplotlib
     from fpdf import FPDF
 
+    _ensure_usd(rep)
     charts = _charts(rep)
     ttf = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
     NAVY, BLUE, SOFT = (15, 23, 42), (37, 99, 235), (241, 245, 249)
@@ -753,6 +776,8 @@ def render_pdf(rep: dict, include_trades: bool = True) -> bytes:
     def table(head_, rows, widths, size=9, signs=None, bold_first=True, row_h=None):
         rh = row_h or size * 0.62
         widths = [w * W / sum(widths) for w in widths]
+        if pdf.get_y() + (rh + 1.4) + rh * min(3, len(rows)) > pdf.h - 16:
+            pdf.add_page()                                   # never leave a header alone at the foot of a page
 
         def header():
             pdf.set_font("D", "B", size - .5)
@@ -788,7 +813,7 @@ def render_pdf(rep: dict, include_trades: bool = True) -> bytes:
         h = w * im.height / im.width
         room = pdf.h - 14 - pdf.get_y()
         if h > room:
-            if room >= 0.6 * h:
+            if room >= 0.8 * h:
                 w, h = room * im.width / im.height, room          # shrink a little rather than leave a half-empty page
             else:
                 pdf.add_page()
@@ -814,7 +839,7 @@ def render_pdf(rep: dict, include_trades: bool = True) -> bytes:
     cards([
         ("End balance", _m(hm.get("end")), 0, f"from {_m(bal)}"),
         ("Net profit", _m(profit, True), 1 if profit > 0 else -1, f"{_pct(hm.get('return_pct'))} return"),
-        ("Worst fall", f"{hm.get('max_dd_pct', 0):.1f}%", -1, f"{_m(hm.get('max_dd_usd'))} below a high"),
+        ("Worst fall", f"{hm.get('max_dd_pct', 0):.1f}%", -1, f"largest $ fall {_m(hm.get('max_dd_usd'))}"),
         ("Win rate", f"{al.get('win_rate', 0):.1f}%", 0, f"{al.get('wins', 0)} of {al.get('trades', 0)} trades"),
         ("Profit factor", _f(al.get("pf"), "{:.2f}"), 0, "gross won / gross lost"),
         ("Net R", f"{al.get('net_r', 0):+.1f}R", 1 if al.get("net_r", 0) > 0 else -1, f"{al.get('avg_r', 0):+.3f}R a trade"),
@@ -860,7 +885,7 @@ def render_pdf(rep: dict, include_trades: bool = True) -> bytes:
         a = V["D"]["after_split"]
         callout(f"From {rep['split']} on, with sizing fixed beforehand, version D returned {_pct(a['return_pct'])} with a worst "
                 f"fall of {a['max_dd_pct']}% over {a['trades']} trades.", "The honest test")
-    img("equity_all")
+    img("equity_all", W * 0.82)
 
     # ── 3 month by month ──
     band("Month by month", f"{SHORT.get(head, head)} - dollars, % and trades each month")
@@ -881,12 +906,13 @@ def render_pdf(rep: dict, include_trades: bool = True) -> bytes:
             "version N the dollars at risk stay fixed while the balance grows, so the same R gives a smaller % later in "
             "the year. Deepest fall is how far below its previous high the balance got at any point that month.")
     img("months_head")
+    SV = [k for k in V if V[k]["series"]["days"]]             # versions with a day-by-day path
     h2("Monthly return, every version")
     months = sorted({m for v in V.values() for m in v["series"]["months_pct"]})
     rows = [[datetime.strptime(m, "%Y-%m").strftime("%B %Y")] + sum([[_m(V[k]["series"].get("months_usd", {}).get(m), True),
-            _f(V[k]["series"]["months_pct"].get(m), "{:+,.1f}%")] for k in V], []) for m in months]
-    sg = [[None] + sum([[V[k]["series"].get("months_usd", {}).get(m)] * 2 for k in V], []) for m in months]
-    table(["Month"] + sum([[f"{k} $", f"{k} %"] for k in V], []), rows, [26] + [14, 11] * len(V), size=9, signs=sg)
+            _f(V[k]["series"]["months_pct"].get(m), "{:+,.1f}%")] for k in SV], []) for m in months]
+    sg = [[None] + sum([[V[k]["series"].get("months_usd", {}).get(m)] * 2 for k in SV], []) for m in months]
+    table(["Month"] + sum([[f"{k} $", f"{k} %"] for k in SV], []), rows, [26] + [14, 11] * len(SV), size=9, signs=sg)
     img("months_all")
 
     # ── 4 weeks ──
@@ -894,11 +920,11 @@ def render_pdf(rep: dict, include_trades: bool = True) -> bytes:
     img("weeks_head")
     wks = sorted({w for v in V.values() for w in v["series"]["weeks_pct"]})
     rows = [[w] + sum([[_m(V[k]["series"].get("weeks_usd", {}).get(w), True), _f(V[k]["series"]["weeks_pct"].get(w), "{:+,.1f}%")]
-                       for k in V], []) for w in wks]
-    sg = [[None] + sum([[V[k]["series"].get("weeks_usd", {}).get(w)] * 2 for k in V], []) for w in wks]
+                       for k in SV], []) for w in wks]
+    sg = [[None] + sum([[V[k]["series"].get("weeks_usd", {}).get(w)] * 2 for k in SV], []) for w in wks]
     up_w = sum(1 for w in wks if (V[head]["series"].get("weeks_usd", {}).get(w) or 0) > 0)
     para(f"{up_w} of {len(wks)} weeks made money in {SHORT.get(head, head)}.", 10.5)
-    table(["Week"] + sum([[f"{k} $", f"{k} %"] for k in V], []), rows, [20] + [14, 11] * len(V), size=8.8, signs=sg)
+    table(["Week"] + sum([[f"{k} $", f"{k} %"] for k in SV], []), rows, [20] + [14, 11] * len(SV), size=8.8, signs=sg)
 
     # ── 5 drawdown and days ──
     band("Risk: drawdowns and daily swings")
