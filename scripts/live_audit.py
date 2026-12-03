@@ -106,39 +106,33 @@ async def main_async(a) -> None:
         for (sid, sym), (n, w, p) in sorted(per.items(), key=lambda kv: kv[1][2]):
             print(f"  {sid:22s} {sym:22s} n {n:3d} wins {w:3d} pnl {p:+10.2f}")
 
-    hdr(f"4. MT5 deals since {a.since} (broker numbers), netted per position")
-    to = datetime.now(timezone.utc) + timedelta(hours=1)
-    deals = None
-    for args in ((since, to), (since.replace(tzinfo=None), to.replace(tzinfo=None)),
-                 (int(since.timestamp()), int(to.timestamp())), (datetime(2020, 1, 1), datetime(2030, 1, 1))):
-        try:
-            deals = mt5.history_deals_get(date_from=args[0], date_to=args[1])
-        except Exception as e:  # noqa: BLE001
-            print("  history_deals_get", type(args[0]).__name__, "raised", e)
-            deals = None
-        print(f"  history_deals_get({type(args[0]).__name__}): {None if deals is None else len(deals)} "
-              f"last_error {mt5.last_error()}")
-        if deals:
-            break
-    deals = [d for d in (deals or []) if d.time >= int(since.timestamp())]
+    hdr(f"4. MT5 deals since {a.since} (broker numbers from the app's synced deal ledger), netted per position")
+    from backend.mt5.cash_models import MT5CashFlow
+    async with async_session() as db:
+        q = select(MT5CashFlow).where(MT5CashFlow.account_login == (ai.login if ai else 0),
+                                      MT5CashFlow.deal_time_utc >= since_naive).order_by(MT5CashFlow.deal_time_utc)
+        deals = list((await db.execute(q)).scalars())
+    print(f"  {len(deals)} deals in the ledger")
     pos = defaultdict(lambda: {"net": 0.0, "sym": "", "cmt": "", "t0": None, "t1": None, "dir": "", "vol": 0.0,
-                               "px_in": None, "px_out": None})
-    cash = 0.0
+                               "px_in": None, "px_out": None, "magic": None})
+    cash = defaultdict(float)
     for d in deals:
-        if d.type not in (0, 1):            # balance / credit operations
-            cash += d.profit
+        if d.deal_type not in (0, 1):            # balance / credit operations
+            cash[d.flow_class] += d.profit
             continue
         p = pos[d.position_id]
-        p["net"] += d.profit + d.commission + d.swap + getattr(d, "fee", 0.0)
+        p["net"] += (d.profit or 0) + (d.commission or 0) + (d.swap or 0) + (d.fee or 0)
         p["sym"] = d.symbol
-        if d.entry == 0:                     # in
+        t = int(d.deal_time_utc.replace(tzinfo=timezone.utc).timestamp())
+        if d.deal_entry == 0:                     # in
             p["cmt"] = d.comment or p["cmt"]
-            p["t0"] = d.time
-            p["dir"] = "BUY" if d.type == 0 else "SELL"
-            p["vol"] += d.volume
+            p["t0"] = t
+            p["dir"] = "BUY" if d.deal_type == 0 else "SELL"
+            p["vol"] += d.volume or 0
             p["px_in"] = d.price
+            p["magic"] = d.magic
         else:
-            p["t1"] = d.time
+            p["t1"] = t
             p["px_out"] = d.price
             if not p["cmt"]:
                 p["cmt"] = d.comment or ""
@@ -147,15 +141,15 @@ async def main_async(a) -> None:
         t0 = datetime.fromtimestamp(p["t0"], timezone.utc).strftime("%m-%d %H:%M") if p["t0"] else "?"
         t1 = datetime.fromtimestamp(p["t1"], timezone.utc).strftime("%m-%d %H:%M") if p["t1"] else "open"
         print(f"  {t0} -> {t1} {p['sym']:22s} {p['dir']:4s} vol {p['vol']:.2f} in {p['px_in']} out {p['px_out']} "
-              f"net {p['net']:+9.2f}  [{p['cmt']}]")
-        key = (p["cmt"].split("|")[0].split(" ")[0][:18], p["sym"])
+              f"net {p['net']:+9.2f}  magic {p['magic']} [{p['cmt']}]")
+        key = (f"{p['magic']}:{p['cmt'].split('|')[0].split(' ')[0][:14]}", p["sym"])
         grp[key][0] += 1
         grp[key][1] += p["net"] > 0
         grp[key][2] += p["net"]
     print("  -- totals by comment x symbol (broker)")
     for (c, sym), (n, w, net) in sorted(grp.items(), key=lambda kv: kv[1][2]):
         print(f"  {c:18s} {sym:22s} n {n:3d} wins {w:3d} net {net:+10.2f}")
-    print(f"  total net {sum(v[2] for v in grp.values()):+.2f}; deposits/withdrawals {cash:+.2f}")
+    print(f"  total net {sum(v[2] for v in grp.values()):+.2f}; non-trade deals {dict(cash)}")
 
     hdr(f"5. signal-sync files since {a.since}")
     d = Path(os.getenv("SIGNAL_SYNC_DIR", "/opt/algoedge/shared/signal_sync"))
