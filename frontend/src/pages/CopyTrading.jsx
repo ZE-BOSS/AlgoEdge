@@ -196,7 +196,7 @@ function parseMap(text) {
 }
 const mapText = (m) => Object.entries(m || {}).map(([k, v]) => `${k}=${v}`).join('\n');
 
-function Channels({ loggedIn, onHistory, historyId, onBacktest }) {
+function Channels({ loggedIn, onHistory, historyId, onBacktest, globalRules }) {
   const qc = useQueryClient();
   const { data: channels = [] } = useQuery({ queryKey: qk('ct-channels'), queryFn: () => copytrade.channels().then((r) => r.data) });
   const [adding, setAdding] = useState(false);
@@ -268,7 +268,7 @@ function Channels({ loggedIn, onHistory, historyId, onBacktest }) {
       ) : (
         <div className="ct-list">
           {[...channels].sort((a, b) => (b.enabled - a.enabled) || String(b.created_at).localeCompare(String(a.created_at))).map((c) => (
-            <ChannelRow key={c.id} c={c} active={historyId === c.id} onPatch={(d) => patch.mutate({ id: c.id, d })}
+            <ChannelRow key={c.id} c={c} g={globalRules || {}} active={historyId === c.id} onPatch={(d) => patch.mutate({ id: c.id, d })}
               onDelete={() => window.confirm(`Stop watching ${c.title}?`) && del.mutate(c.id)} onHistory={() => onHistory(c)}
               onBacktest={() => onBacktest(c)} />))}
         </div>
@@ -277,16 +277,37 @@ function Channels({ loggedIn, onHistory, historyId, onBacktest }) {
   );
 }
 
-function ChannelRow({ c, active, onPatch, onDelete, onHistory, onBacktest }) {
+// What a channel's trades are managed with: its own value when it has one, else the global rule.
+const eff = (c, g, k) => (c.rules?.[k] != null && c.rules?.[k] !== '' ? c.rules[k] : g?.[k]);
+const tri = (v) => (v === true ? 'on' : v === false ? 'off' : '');
+function exitSummary(c, g) {
+  const legs = Number(eff(c, g, 'max_legs') || 10);
+  const be = Number(eff(c, g, 'be_after_tp') || 0);
+  const ladder = !!eff(c, g, 'trail_ladder');
+  const slf = Number(eff(c, g, 'sl_fraction') ?? 1);
+  return [legs >= 10 ? 'all legs' : `${legs} leg${legs > 1 ? 's' : ''}`,
+    ladder ? 'ladder trail' : legs === 1 ? 'no breakeven (one leg)' : be ? `breakeven at TP${be}` : 'no auto breakeven',
+    slf !== 1 ? `stop ×${slf}` : null].filter(Boolean).join(', ');
+}
+
+function ChannelRow({ c, g, active, onPatch, onDelete, onHistory, onBacktest }) {
   const [open, setOpen] = useState(false);
   const [r, setR] = useState({
     risk_pct: c.rules?.risk_pct ?? '', split_weights: (c.rules?.split_weights || []).join(', '), symbol_map: mapText(c.rules?.symbol_map),
     default_symbol: c.rules?.default_symbol ?? '', allowed_senders: (c.rules?.allowed_senders || []).join(', '),
     allowed_symbols: (c.rules?.allowed_symbols || []).join(', '),
+    be_after_tp: c.rules?.be_after_tp ?? '', max_legs: c.rules?.max_legs ?? '', sl_fraction: c.rules?.sl_fraction ?? '',
+    trail_ladder: tri(c.rules?.trail_ladder), follow_breakeven: tri(c.rules?.follow_breakeven),
   });
   const save = () => {
     const rules = { ...c.rules };
     if (r.risk_pct === '') delete rules.risk_pct; else rules.risk_pct = Number(r.risk_pct);
+    for (const k of ['be_after_tp', 'max_legs', 'sl_fraction']) {
+      if (r[k] === '' || r[k] == null) delete rules[k]; else rules[k] = Number(r[k]);
+    }
+    for (const k of ['trail_ladder', 'follow_breakeven']) {
+      if (r[k] === '') delete rules[k]; else rules[k] = r[k] === 'on';
+    }
     const w = r.split_weights.split(',').map((x) => Number(x.trim())).filter((x) => x > 0);
     if (w.length) rules.split_weights = w; else delete rules.split_weights;
     const m = parseMap(r.symbol_map);
@@ -300,7 +321,8 @@ function ChannelRow({ c, active, onPatch, onDelete, onHistory, onBacktest }) {
     onPatch({ rules });
     setOpen(false);
   };
-  const overrides = ['risk_pct', 'split_weights', 'symbol_map', 'default_symbol', 'allowed_senders', 'allowed_symbols'].filter((k) => c.rules?.[k] != null).length;
+  const overrides = ['risk_pct', 'split_weights', 'symbol_map', 'default_symbol', 'allowed_senders', 'allowed_symbols',
+    'be_after_tp', 'max_legs', 'sl_fraction', 'trail_ladder', 'follow_breakeven'].filter((k) => c.rules?.[k] != null).length;
   return (
     <div className="ct-chan">
       <div className="ct-chan__row">
@@ -311,6 +333,7 @@ function ChannelRow({ c, active, onPatch, onDelete, onHistory, onBacktest }) {
             {c.username ? `@${c.username}` : 'private'}
             {c.rules?.risk_pct != null && ` · ${c.rules.risk_pct}% risk`}
             {c.rules?.allowed_symbols?.length > 0 && ` · only ${c.rules.allowed_symbols.join(', ')}`}
+            {` · ${exitSummary(c, g)}`}
             {overrides > 0 && ` · ${overrides} override${overrides > 1 ? 's' : ''}`}
           </div>
         </div>
@@ -350,6 +373,42 @@ function ChannelRow({ c, active, onPatch, onDelete, onHistory, onBacktest }) {
               <Field label="Only these senders" hint="Groups: @username or user id. Blank = the group's admins.">
                 <input className="ct-input ct-mono" placeholder="admins" value={r.allowed_senders}
                   onChange={(e) => setR({ ...r, allowed_senders: e.target.value })} />
+              </Field>
+            </div>
+            <div className="ct-group__title" style={{ marginTop: 4 }}>Exits for this channel (blank = the value in Rules)</div>
+            <div className="ct-row">
+              <Field label="Breakeven once TP n fills" hint={`0 = off. Rules: ${g?.be_after_tp || 0}. Needs 2+ legs: with one leg the trade simply runs to its target.`}>
+                <div className="ct-affix">
+                  <input className="ct-input" type="number" step="1" min="0" placeholder="default" value={r.be_after_tp}
+                    onChange={(e) => setR({ ...r, be_after_tp: e.target.value })} />
+                  <span className="ct-affix__unit">TP</span>
+                </div>
+              </Field>
+              <Field label="Max TP legs" hint={`10 = every target. The last leg always takes the farthest TP. Rules: ${g?.max_legs ?? 10}.`}>
+                <div className="ct-affix">
+                  <input className="ct-input" type="number" step="1" min="1" placeholder="default" value={r.max_legs}
+                    onChange={(e) => setR({ ...r, max_legs: e.target.value })} />
+                  <span className="ct-affix__unit">legs</span>
+                </div>
+              </Field>
+            </div>
+            <div className="ct-row">
+              <Field label="Stop as a fraction of the provider's" hint={`1 = his stop; 0.75 = tighter, bigger lot, same $ risk. Rules: ${g?.sl_fraction ?? 1}.`}>
+                <div className="ct-affix">
+                  <input className="ct-input" type="number" step="0.05" min="0.5" max="1" placeholder="default" value={r.sl_fraction}
+                    onChange={(e) => setR({ ...r, sl_fraction: e.target.value })} />
+                  <span className="ct-affix__unit">×</span>
+                </div>
+              </Field>
+              <Field label="Trail up the TP ladder" hint={`TP1 → breakeven, TP2 → TP1 … Rules: ${g?.trail_ladder ? 'on' : 'off'}.`}>
+                <select className="ct-select" value={r.trail_ladder} onChange={(e) => setR({ ...r, trail_ladder: e.target.value })}>
+                  <option value="">default</option><option value="on">on</option><option value="off">off</option>
+                </select>
+              </Field>
+              <Field label="Follow the channel's breakeven posts" hint={`Rules: ${g?.follow_breakeven === false ? 'off' : 'on'}.`}>
+                <select className="ct-select" value={r.follow_breakeven} onChange={(e) => setR({ ...r, follow_breakeven: e.target.value })}>
+                  <option value="">default</option><option value="on">on</option><option value="off">off</option>
+                </select>
               </Field>
             </div>
             <Field label="Only these symbols" hint="Copy just these from this channel, e.g. XAUUSD. Blank = every symbol (or the list in Rules).">
@@ -1059,7 +1118,7 @@ export default function CopyTrading() {
             ) : st && <TelegramLogin tg={tg} onDone={() => { refetch(); qc.invalidateQueries({ queryKey: qk('ct-dialogs') }); }} />}
           </Card>
           <Channels loggedIn={!!tg?.logged_in} onHistory={(c) => setHistory(history?.id === c.id ? null : c)} historyId={history?.id}
-            onBacktest={backtestChannel} />
+            onBacktest={backtestChannel} globalRules={st?.rules} />
         </div>
         <div className="ct-col">
           <ParseTester text={testText} setText={setTestText} channels={channels} />
