@@ -186,6 +186,66 @@ def simulate(trades: list[dict], risk_of: dict[str, float], balance: float) -> d
             "curve": dcurve}
 
 
+def series(trades, risk_of, balance, start, end):
+    """Day by day: closing balance, drawdown from the running high (trade by trade), P&L; plus weeks and months."""
+    ev = []
+    for k, t in enumerate(trades):
+        if risk_of.get(t["src"], 0) > 0:
+            ev.append((t["t_in"], 1, k))
+            ev.append((max(t["t_out"], t["t_in"] + 1e-3), 0, k))
+    ev.sort()
+    eq = peak = float(balance)
+    open_risk, close_by_day, dd_by_day = {}, {}, {}
+    for t, is_open, k in ev:
+        if is_open:
+            open_risk[k] = eq * risk_of[trades[k]["src"]] / 100.0
+            continue
+        eq += trades[k]["r"] * open_risk.pop(k)
+        peak = max(peak, eq)
+        d = day(t)
+        close_by_day[d] = eq
+        dd_by_day[d] = max(dd_by_day.get(d, 0.0), (peak - eq) / peak * 100)
+    days, cur, last = [], start, float(balance)
+    hi = float(balance)
+    while cur.date() <= end.date():
+        d = cur.strftime("%Y-%m-%d")
+        if d in close_by_day:
+            last = close_by_day[d]
+        hi = max(hi, last)
+        days.append([d, round(last, 2), round(max(dd_by_day.get(d, 0.0), (hi - last) / hi * 100), 2)])
+        cur += timedelta(days=1)
+    def bucket(keyf):
+        out, prev_end = {}, float(balance)
+        for d, e, _ in days:
+            out.setdefault(keyf(d), [prev_end, e])
+            out[keyf(d)][1] = e
+        res, prev = {}, float(balance)
+        for k in sorted(out):
+            res[k] = round((out[k][1] - prev) / prev * 100, 2) if prev else 0.0
+            prev = out[k][1]
+        return res
+    wk = bucket(lambda d: "%d-W%02d" % datetime.fromisoformat(d).isocalendar()[:2])
+    mo = bucket(lambda d: d[:7])
+    daily = []
+    prev = float(balance)
+    for d, e, dd in days:
+        daily.append(round((e - prev) / prev * 100, 3) if prev else 0.0)
+        prev = e
+    return {"days": days, "daily_pct": daily, "weeks_pct": wk, "months_pct": mo}
+
+
+def walk_forward(trades, sources, balance, target_dd, start, end, split):
+    """Weights and scale chosen on trades BEFORE split only, then traded unchanged on the whole period."""
+    first = [t for t in trades if t["t_in"] < split.timestamp()]
+    act = [s for s in sources if any(t["src"] == s for t in first)]
+    _, risk = balanced(first, act, balance, target_dd, start, split)
+    if not risk:
+        return None, {}, None
+    full = simulate(trades, risk, balance)
+    oos = simulate([t for t in trades if t["t_in"] >= split.timestamp()], risk, balance)
+    return full, risk, oos
+
+
 def balanced(trades, sources, balance, target_dd, start, end):
     """Inverse daily-R volatility weights, scaled so the worst drawdown is target_dd %."""
     days = []
@@ -299,10 +359,45 @@ async def strategies(inp: dict, start: str, end: str, balance: float, save: str 
     return out, eng
 
 
+async def load_bars(symbol: str, start: datetime) -> dict | None:
+    """M1 where this terminal still has it, M5 before that (MT5 keeps ~100,000 bars of each, so M1 reaches back
+    ~10 weeks and M5 about a year). The replay walks bars in time order, so the two join without a seam; fills
+    and exits in the M5 part are judged on 5-minute bars (coarser: a bar touching stop and target is a loss)."""
+    import asyncio as _a
+
+    from backend.copytrade.backtest import _mt5, load_m1
+    from backend.mt5.executor import run_mt5
+
+    m1 = await load_m1(symbol, start)
+    first_m1 = m1["time"][0] if m1 and m1["time"] else None
+    if first_m1 and first_m1 <= start.timestamp() + 86400:
+        return m1
+    mt5 = await _mt5()
+    out = {"time": [], "open": [], "high": [], "low": [], "close": []}
+    a = start
+    stop = datetime.fromtimestamp(first_m1, UTC) if first_m1 else datetime.now(UTC) + timedelta(hours=3)
+    while a < stop:
+        b = min(a + timedelta(days=20), stop)
+        r = await run_mt5(mt5.copy_rates_range, symbol, mt5.TIMEFRAME_M5, a, b)
+        for x in (r if r is not None else ()):
+            t = int(x["time"])
+            if (out["time"] and t <= out["time"][-1]) or (first_m1 and t >= first_m1):
+                continue
+            for k in ("open", "high", "low", "close"):
+                out[k].append(float(x[k]))
+            out["time"].append(t)
+        a = b
+        await _a.sleep(0.05)
+    if m1 and m1["time"]:
+        for k in out:
+            out[k] += m1[k]
+    out["m5_until"] = first_m1
+    return out if out["time"] else None
+
+
 async def channels(inputs: list[dict], start_dt: datetime) -> tuple[list[dict], list[dict]]:
     from backend.copytrade import mt5ops
-    from backend.copytrade.backtest import (Result, _exit_kw, load_m1, messages_to_signals, settings_from_rules,
-                                            spread_price)
+    from backend.copytrade.backtest import Result, _exit_kw, messages_to_signals, settings_from_rules, spread_price
     from backend.copytrade.replay import replay
     from backend.copytrade.rules import resolve_symbol
 
@@ -327,11 +422,12 @@ async def channels(inputs: list[dict], start_dt: datetime) -> tuple[list[dict], 
             for x in sigs:
                 sym = resolve_symbol(str(x.symbol).upper(), names, rules) or None
                 if sym and sym not in bars:
-                    bars[sym] = await load_m1(sym, start_dt - timedelta(days=1))
+                    bars[sym] = await load_bars(sym, start_dt - timedelta(days=1))
                     spreads[sym] = await spread_price(sym) if bars[sym] else 0.0
                     b = bars[sym]
-                    print(f"  M1 {sym}: {len(b['time']) if b else 0} bars"
-                          + (f" from {day(b['time'][0])}" if b and b["time"] else ""), flush=True)
+                    print(f"  bars {sym}: {len(b['time']) if b else 0}"
+                          + (f" from {day(b['time'][0])}" if b and b["time"] else "")
+                          + (f", M5 until {day(b['m5_until'])}" if b and b.get('m5_until') else ", all M1"), flush=True)
                 b = bars.get(sym) if sym else None
                 r = replay(x, b, cfg["sl_fraction"], cfg["scheme"], cfg["be_after_tp1"], spreads.get(sym, 0.0),
                            cfg["chase_rule"], cfg["tol_pct"], cfg["skip_if_tp1_passed"], **_exit_kw(cfg)) \
@@ -343,6 +439,8 @@ async def channels(inputs: list[dict], start_dt: datetime) -> tuple[list[dict], 
                                  "symbol": sym})
             info.append({"title": c["title"], "rules_from": inst, "risk_pct": float(rules.get("risk_pct") or 0),
                          "messages": len(msgs), "signals": len(sigs), "status": dict(status),
+                         "first_message": msgs[0]["date"][:10] if msgs else None,
+                         "last_message": msgs[-1]["date"][:10] if msgs else None,
                          "rules": {k: rules.get(k) for k in ("risk_pct", "max_legs", "split_weights", "be_after_tp",
                                                             "trail_ladder", "sl_fraction", "zone_entry", "on_first_fill",
                                                             "chase_rule", "follow_breakeven", "follow_close")},
@@ -397,6 +495,20 @@ async def main_async(a) -> int:
     winners = [s for s in sources if per[s].get("net_r", 0) > 0]
     C, riskC = balanced([t for t in trades if t["src"] in winners], winners, a.balance, a.target_dd, start_dt, end)
     allst = r_stats(trades)
+    split = start_dt + (end - start_dt) / 2
+    D, riskD, D_oos = walk_forward(trades, sources, a.balance, a.target_dd, start_dt, end, split)
+    SER = {k: series(trades, rk, a.balance, start_dt, end) for k, rk in
+           (("A", risk_as_set), ("B", riskB), ("C", riskC), ("D", riskD)) if rk}
+    # per source: R by month, by ISO week, trades and wins by month
+    by_m, by_w = defaultdict(lambda: defaultdict(float)), defaultdict(lambda: defaultdict(float))
+    n_m, w_m = defaultdict(lambda: defaultdict(int)), defaultdict(lambda: defaultdict(int))
+    for t in trades:
+        dd_ = datetime.fromtimestamp(t["t_out"], UTC)
+        mk, wk = dd_.strftime("%Y-%m"), "%d-W%02d" % dd_.isocalendar()[:2]
+        by_m[t["src"]][mk] += t["r"]
+        by_w[t["src"]][wk] += t["r"]
+        n_m[t["src"]][mk] += 1
+        w_m[t["src"]][mk] += 1 if t["r"] > 0.02 else 0
 
     print("\n######## per source (R, settings as saved)")
     for s in sorted(per, key=lambda s: -(per[s].get("net_r") or -1e9)):
@@ -409,6 +521,10 @@ async def main_async(a) -> int:
               f"halves {p['first_half_r']:+.1f}/{p['second_half_r']:+.1f} risk {risk_as_set.get(s)}% B {riskB.get(s)}% "
               f"C {riskC.get(s) if riskC else None}%")
     print(f"  ALL {allst['trades']} trades, win {allst['win_rate']}%, net {allst['net_r']}R, PF {allst['pf']}")
+    print(f"\n######## D walk-forward: weights and scale from trades before {split:%Y-%m-%d}, then unchanged")
+    if D:
+        print(f"  whole period: ${D['start']:,.0f} -> ${D['end']:,.0f} ({D['return_pct']:+.1f}%), max DD {D['max_dd_pct']}%")
+        print(f"  after the split only: {D_oos['return_pct']:+.1f}%, max DD {D_oos['max_dd_pct']}%, trades {D_oos['trades']}")
     for name, v in (("A as set", A), ("B balanced", B), ("C balanced winners", C)):
         if not v:
             continue
@@ -425,7 +541,10 @@ async def main_async(a) -> int:
                "trail_mode", "use_strategy_exit_defaults")},
            "slots": [{k: s[k] for k in ("symbol", "strategy_id", "use_measured_params", "risk")} for s in slots],
            "engine": eng, "channels": ch_info, "per_source": per, "all": allst,
-           "risk": {"A": risk_as_set, "B": riskB, "C": riskC}, "A": A, "B": B, "C": C,
+           "risk": {"A": risk_as_set, "B": riskB, "C": riskC, "D": riskD}, "A": A, "B": B, "C": C, "D": D, "D_oos": D_oos,
+           "split": split.isoformat(), "series": SER,
+           "src_months": {s: dict(v) for s, v in by_m.items()}, "src_weeks": {s: dict(v) for s, v in by_w.items()},
+           "src_month_trades": {s: dict(v) for s, v in n_m.items()}, "src_month_wins": {s: dict(v) for s, v in w_m.items()},
            "trades": [{**t, "t_in": datetime.fromtimestamp(t["t_in"], UTC).isoformat()[:16],
                        "t_out": datetime.fromtimestamp(t["t_out"], UTC).isoformat()[:16], "r": round(t["r"], 3)}
                       for t in trades]}
