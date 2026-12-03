@@ -12,6 +12,9 @@ For every channel (enabled ones; --all for every channel, also those switched of
         legs  : 1 (the farthest target only), 2, 3, 4, every target
         split : equal, front-loaded, back-loaded (20/30/50)
         stop  : the provider's stop, or 25% tighter (the lot is sized to it, so the money risk is the same)
+        zone  : for channels that post entry zones - limit orders spread through the zone as live places
+                them (unfilled legs cancelled at TP1), the rest at market once the first fills, or every leg
+                at market at once
     replayed on M1 bars and run as an account of its own with the live lot sizing (min lot, step,
     min-lot floor) at 5% risk per signal
   * the winner by return / max drawdown among rows whose result is positive in BOTH halves of the
@@ -43,6 +46,10 @@ EXITS = [("BE@TP1", {"be_after_tp": 1, "trail_ladder": False}),
 LEGS = (1, 2, 3, 4, 0)
 SPLITS = {"equal": None, "front": [50, 30, 20], "back": [20, 30, 50]}
 STOPS = (1.0, 0.75)
+# how an entry ZONE is taken (only differs for signals that give a zone)
+ZONES = [("zone-layer", {"zone_entry": "layer", "on_first_fill": "keep"}),        # live default: limits through the zone
+         ("zone-1stfill-mkt", {"zone_entry": "layer", "on_first_fill": "market"}),  # the rest at market at the first fill
+         ("zone-market", {"zone_entry": "market", "on_first_fill": "keep"})]        # every leg at market at once
 MAX_DD = 15.0
 
 
@@ -79,7 +86,7 @@ async def main() -> int:
     from backend.copytrade import backtest as bt
     from backend.copytrade import mt5ops
     from backend.copytrade.models import CopyTradeChannel, CopyTradeSettings, CopyTradeSignal
-    from backend.copytrade.replay import replay
+    from backend.copytrade.replay import _weights, replay
     from backend.copytrade.rules import floor_split, loss_per_lot, merge_rules, resolve_symbol, split_volume
     from backend.data.database import async_session
 
@@ -139,12 +146,22 @@ async def main() -> int:
         days_seen = (max(m["date"] for m in msgs.values())[:10] + " .. " + min(m["date"] for m in msgs.values())[:10]) if msgs else "-"
         rows = []
 
+        has_zone = any(x.zone_lo is not None for x, *_ in items)
+        cache: dict = {}
+
+        def replays(cfg):
+            key = (cfg["sl_fraction"], cfg["be_after_tp"], cfg["trail_ladder"], cfg["max_legs"], cfg["zone_entry"],
+                   cfg["on_first_fill"], json.dumps(cfg["scheme"]) if cfg["zone_entry"] == "layer" else "")
+            if key not in cache:
+                cache[key] = [(replay(x, b, cfg["sl_fraction"], cfg["scheme"], cfg["be_after_tp1"], sp, cfg["chase_rule"],
+                                      cfg["tol_pct"], cfg["skip_if_tp1_passed"], **bt._exit_kw(cfg)), spec, sp)
+                              for x, b, sp, spec in items]
+            return cache[key]
+
         def sim(over: dict, rpct: float):
             cfg = bt.settings_from_rules(rules, over)
             evs = []
-            for x, b, sp, spec in items:
-                r = replay(x, b, cfg["sl_fraction"], cfg["scheme"], cfg["be_after_tp1"], sp, cfg["chase_rule"],
-                           cfg["tol_pct"], cfg["skip_if_tp1_passed"], **bt._exit_kw(cfg))
+            for r, spec, sp in replays(cfg):
                 if r.status != "FILLED" or not r.leg_r:
                     continue
                 evs.append((r.fill_t, 1, id(r), r, spec, sp))
@@ -162,13 +179,15 @@ async def main() -> int:
                     if lpl <= 0:
                         continue
                     budget = eq * rpct / 100.0
-                    vols = split_volume(budget / lpl, r.weights, spec)
+                    wts = r.weights if r.leg_filled else _weights(cfg["scheme"], len(r.leg_r))
+                    vols = split_volume(budget / lpl, wts, spec)
                     if len(vols) < len(r.leg_r):
-                        vols = floor_split(budget / lpl, r.weights, spec) if rules.get("min_lot_floor", True) else []
+                        vols = floor_split(budget / lpl, wts, spec) if rules.get("min_lot_floor", True) else []
                     if not vols or len(vols) < len(r.leg_r):
                         continue
                     cost = sp / r.risk_px if r.risk_px else 0
-                    pnl = sum(v * lr for v, lr in zip(vols, r.leg_r)) * lpl - sum(vols) * lpl * cost
+                    fill = r.leg_filled or [True] * len(vols)            # only filled legs pay the spread
+                    pnl = sum(v * lr for v, lr in zip(vols, r.leg_r)) * lpl - sum(v for v, f in zip(vols, fill) if f) * lpl * cost
                     openp[k] = (pnl, sum(v * lr for v, lr in zip(vols, r.leg_r)) / sum(vols) - cost,
                                 r.tp1_hit and r.exit_reason == "breakeven stop")
                     continue
@@ -190,13 +209,15 @@ async def main() -> int:
                     "h1": sum(rr[:half]), "h2": sum(rr[half:]), "ws": sw, "ls": sl_, "tp1be": tp1be}
 
         cur = sim({}, float(rules.get("risk_pct") or 5.0))
-        for en, eo in EXITS:
-            for legs in LEGS:
-                for sn, sw_ in SPLITS.items():
-                    for slf in STOPS:
-                        o = {**eo, "max_legs": legs, "sl_fraction": slf, "scheme": sw_ or "equal"}
-                        m = sim(o, 5.0)
-                        rows.append((f"{en} legs {legs or 'all'} split {sn} stop x{slf}", o, m))
+        zones = ZONES if has_zone else [("no-zones", {"zone_entry": "layer", "on_first_fill": "keep"})]
+        for zn, zo in zones:
+            for en, eo in EXITS:
+                for legs in LEGS:
+                    for sn, sw_ in SPLITS.items():
+                        for slf in STOPS:
+                            o = {**eo, **zo, "max_legs": legs, "sl_fraction": slf, "scheme": sw_ or "equal"}
+                            m = sim(o, 5.0)
+                            rows.append((f"{en} legs {legs or 'all'} split {sn} stop x{slf} {zn}", o, m))
         robust = [r for r in rows if r[2]["n"] >= 4 and r[2]["h1"] > 0 and r[2]["h2"] > 0]
         pool = robust or rows
         top = max(pool, key=lambda r: (r[2]["ret"] / max(r[2]["dd"], 1.0), r[2]["ret"]))
@@ -226,10 +247,12 @@ async def main() -> int:
             reasons.append("no setting positive in both halves")
         verdict = "DROP" if reasons else "KEEP"
         print(f"\n######## {title} | enabled {ch.enabled} | signals {len(items)} | messages {days_seen}")
+        print(f"  zone signals: {sum(1 for x, *_ in items if x.zone_lo is not None)} of {len(items)}; "
+              f"live zone rule: {rules.get('zone_entry')}/{rules.get('on_first_fill')}")
         print(f"  CURRENT ({rules.get('risk_pct')}%): ret {cur['ret']:+7.1f}% DD {cur['dd']:5.1f}% WR {cur['wr']:4.0%} "
               f"PF {cur['pf']:5.2f} netR {cur['net_r']:+6.1f} W/L streak {cur['ws']}/{cur['ls']} trades {cur['n']} TP1->BE {cur['tp1be']}")
         for name, o, m in sorted(pool, key=lambda r: -(r[2]["ret"] / max(r[2]["dd"], 1.0)))[:5]:
-            print(f"  {name:38s} ret {m['ret']:+7.1f}% DD {m['dd']:5.1f}% WR {m['wr']:4.0%} PF {m['pf']:5.2f} "
+            print(f"  {name:62s} ret {m['ret']:+7.1f}% DD {m['dd']:5.1f}% WR {m['wr']:4.0%} PF {m['pf']:5.2f} "
                   f"netR {m['net_r']:+6.1f} (halves {m['h1']:+.1f}/{m['h2']:+.1f}) W/L {m['ws']}/{m['ls']} n {m['n']} TP1->BE {m['tp1be']}")
         by_exit = defaultdict(list)
         for name, o, m in rows:
@@ -239,13 +262,21 @@ async def main() -> int:
         for name, o, m in rows:
             by_legs[name.split()[2]].append(m["net_r"])
         print("  best netR per legs: " + ", ".join(f"{k} {max(v):+.1f}R" for k, v in by_legs.items()))
+        if has_zone:
+            by_zone = defaultdict(list)
+            for name, o, m in rows:
+                by_zone[name.split()[-1]].append(m)
+            print("  best per zone entry: " + ", ".join(
+                f"{k} netR {max(v, key=lambda m: m['net_r'])['net_r']:+.1f} (ret/DD "
+                f"{max(m['ret'] / max(m['dd'], 1.0) for m in v):.1f})" for k, v in by_zone.items()))
         tm = top[2]
-        print(f"  best ret/DD : {top[0]:38s} ret {tm['ret']:+7.1f}% DD {tm['dd']:5.1f}% WR {tm['wr']:4.0%} netR {tm['net_r']:+6.1f} W/L {tm['ws']}/{tm['ls']}")
-        print(f"  balanced    : {best[0]:38s} ret {bm['ret']:+7.1f}% DD {bm['dd']:5.1f}% WR {bm['wr']:4.0%} netR {bm['net_r']:+6.1f} W/L {bm['ws']}/{bm['ls']}")
+        print(f"  best ret/DD : {top[0]:62s} ret {tm['ret']:+7.1f}% DD {tm['dd']:5.1f}% WR {tm['wr']:4.0%} netR {tm['net_r']:+6.1f} W/L {tm['ws']}/{tm['ls']}")
+        print(f"  balanced    : {best[0]:62s} ret {bm['ret']:+7.1f}% DD {bm['dd']:5.1f}% WR {bm['wr']:4.0%} netR {bm['net_r']:+6.1f} W/L {bm['ws']}/{bm['ls']}")
         print(f"  => {verdict}{' (' + '; '.join(reasons) + ')' if reasons else ''}: {best[0]}, risk {risk_ok:.0f}%")
         rec = {"be_after_tp": best[1]["be_after_tp"], "trail_ladder": best[1]["trail_ladder"],
                "max_legs": best[1]["max_legs"] or 10, "sl_fraction": best[1]["sl_fraction"],
-               "split_weights": SPLITS[best[0].split("split ")[1].split()[0]] or [], "risk_pct": risk_ok}
+               "split_weights": SPLITS[best[0].split("split ")[1].split()[0]] or [], "risk_pct": risk_ok,
+               "zone_entry": best[1]["zone_entry"], "on_first_fill": best[1]["on_first_fill"]}
         out_rules[str(ch.id)] = {"title": title, "verdict": verdict, "reasons": reasons, "rules": rec,
                                  "most_return": top[0], "balanced": best[0],
                                  "best": {k: round(v, 3) if isinstance(v, float) else v for k, v in bm.items()},
@@ -254,7 +285,7 @@ async def main() -> int:
 
     print("\n== SUMMARY (balanced setting per group, at the risk % that keeps its own DD under 15%)")
     for title, verdict, name, rk, bm, cur, n in sorted(summary, key=lambda x: (x[1] != "KEEP", -x[4]["net_r"])):
-        print(f"  {verdict:4s} {title[:30]:30s} n {n:3d} | {name:38s} risk {rk:.0f}% | netR {bm['net_r']:+6.1f} "
+        print(f"  {verdict:4s} {title[:30]:30s} n {n:3d} | {name:62s} risk {rk:.0f}% | netR {bm['net_r']:+6.1f} "
               f"(now {cur['net_r']:+6.1f}) WR {bm['wr']:4.0%} PF {bm['pf']:5.2f}")
     if a.json:
         Path(a.json).write_text(json.dumps(out_rules, indent=1, default=str))

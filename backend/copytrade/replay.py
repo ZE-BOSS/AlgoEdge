@@ -37,6 +37,8 @@ class Sig:
     text: str = ""
     symbol: str = "XAUUSD"
     events: list = field(default_factory=list)   # (t, kind, new_price, close_fraction)
+    zone_lo: float | None = None                 # an entry ZONE's bounds (None: a single entry price)
+    zone_hi: float | None = None
 
 
 @dataclass
@@ -57,6 +59,7 @@ class Result:
     leg_r: list = field(default_factory=list)      # each leg's result in R of our stop
     weights: list = field(default_factory=list)    # each leg's share of the position
     risk_px: float = 0.0                           # entry -> our stop, in price
+    leg_filled: list = field(default_factory=list)  # layered zones: which legs filled (empty = all of them)
 
 
 def _first_index(times, t):
@@ -92,8 +95,20 @@ def _weights(scheme, n):
 def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: bool = True,
            spread: float = 0.0, chase_rule: str = "market", tol_pct: float = 0.15,
            skip_if_tp1_passed: bool = False, be_after_tp: int | None = None,
-           trail_ladder: bool = False, be_offset_pct: float = 0.0, max_legs: int = 0) -> Result:
+           trail_ladder: bool = False, be_offset_pct: float = 0.0, max_legs: int = 0,
+           zone_entry: str | None = None, on_first_fill: str = "market", cancel_after_tp: int = 1,
+           expiry_h: float = 24.0) -> Result:
     """bars: dict of lists time/open/high/low/close, M1, time ascending (UTC seconds).
+
+    zone_entry  how a signal with an entry ZONE is entered, as the live rule zone_entry:
+              None = the old replay (every leg at the zone's near edge on first touch);
+              "market" = every leg at market when the message arrives;
+              "layer" = the live copier's limit orders spread through the zone, TP1's at
+              the near edge, the last leg's at the far edge - with on_first_fill "keep"
+              each fills only when price reaches it (unfilled ones cancelled once TP
+              cancel_after_tp fills, after expiry_h, or when the signal ends); with
+              on_first_fill "market" the rest is taken at market at the first fill, which
+              is the old replay.
 
     sl_frac   our stop as a fraction of the provider's distance (1.0 = theirs). The
               result is in R of OUR stop, i.e. a fixed $ risk with the lot resized.
@@ -110,6 +125,12 @@ def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: boo
               than tol_pct % past it (a late signal) - as the live copier's rule:
               market = take it anyway, limit = wait at the written entry, skip
     skip_if_tp1_passed  a market entry with price already beyond TP1 is skipped"""
+    if zone_entry and s.zone_lo is not None and s.zone_hi is not None and s.zone_hi > s.zone_lo:
+        if zone_entry == "market":
+            s = Sig(s.msg_id, s.t, s.side, "MARKET", None, s.sl, list(s.tps), s.text, s.symbol, list(s.events))
+        elif zone_entry == "layer" and on_first_fill == "keep":
+            return replay_layered(s, bars, sl_frac, scheme, spread, be_after_tp or 0, trail_ladder, be_offset_pct,
+                                  max_legs, cancel_after_tp, expiry_h)
     T, O, H, L, C = bars["time"], bars["open"], bars["high"], bars["low"], bars["close"]
     i = _first_index(T, s.t + LATENCY_S)
     if i >= len(T) or T[i] - s.t > 3 * 3600:
@@ -257,6 +278,166 @@ def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: boo
                   exit_reason="horizon" if any(legs_open) else reason,
                   exit_price=px if any(legs_open) else exit_px,
                   leg_r=list(leg_r), weights=list(weights), risk_px=risk)
+
+
+def replay_layered(s: Sig, bars, sl_frac: float, scheme, spread: float, be_after_tp: int, trail_ladder: bool,
+                   be_offset_pct: float, max_legs: int, cancel_after_tp: int = 1, expiry_h: float = 24.0) -> Result:
+    """A zone signal as the live copier places it with zone_entry "layer" and on_first_fill "keep"
+    (copytrade.rules.build_open_plan): one limit order per leg spread evenly through the zone - leg 1 (TP1)
+    at the edge price reaches first, the last leg (farthest TP) at the far edge; a level price has already
+    reached fills at market. Volume per leg by the weights; the total is sized so the summed risk of ALL
+    legs to the stop is the budget, so a leg that never fills simply risks (and earns) nothing.
+
+    Each leg is followed on its own: it fills when price touches its level, closes at its TP or at the
+    stop. Breakeven after TPn / the ladder move every filled leg's stop to ITS OWN entry, and only count a
+    TP when that leg was filled and closed there - as the live trail does. Unfilled legs are cancelled
+    when TP cancel_after_tp fills, after expiry_h, on a provider breakeven/close/cancel, or when the stop
+    is hit. Inside a bar: fills first, then the stop, then targets (conservative); a leg cannot reach its
+    target on its fill bar. R is in units of the whole budget (1R = all legs filled and stopped)."""
+    T, O, H, L, C = bars["time"], bars["open"], bars["high"], bars["low"], bars["close"]
+    i = _first_index(T, s.t + LATENCY_S)
+    if i >= len(T) or T[i] - s.t > 3 * 3600:
+        return Result("NO_DATA")
+    buy = s.side == "BUY"
+    sg = 1 if buy else -1
+    near, far = (s.zone_hi, s.zone_lo) if buy else (s.zone_lo, s.zone_hi)
+    mkt = O[i]
+    if abs(near - mkt) / mkt > 0.02 or abs(s.sl - mkt) / mkt > 0.05:
+        return Result("PRICE_MISMATCH")
+    if (s.sl - far) * sg >= 0:
+        return Result("NO_FILL", how="stop not beyond the zone")
+    sl = s.sl
+    if 0.0 < sl_frac < 1.0:                       # live tighten_stop: measured from the near edge
+        sl = near - sg * sl_frac * abs(near - s.sl)
+        if (sl - far) * sg >= 0:                  # our stop inside the zone: the zone collapses to its near edge
+            far = near
+    if (sl - mkt) * sg >= 0:
+        return Result("NO_FILL", how="price already beyond the stop")
+    tps = [tp for tp in s.tps if (tp - near) * sg > 0]
+    if not tps:
+        return Result("NO_FILL", how="no target beyond the zone")
+    if max_legs and len(tps) > max_legs:
+        farthest = max(tps, key=lambda t: (t - near) * sg)
+        tps = tps[:max_legs - 1] + [farthest]
+    n = len(tps)
+    levels = [near + (far - near) * (j / (n - 1) if n > 1 else 0.0) for j in range(n)]
+    w = _weights(scheme, n)
+    dist = sum(w[j] * abs(levels[j] - sl) for j in range(n))       # the budget = all legs to the stop
+    if dist <= 0:
+        return Result("NO_FILL", how="zero risk")
+    entry = [None] * n            # fill price per leg
+    stop = [sl] * n
+    state = ["PENDING"] * n       # PENDING / OPEN / CLOSED / CANCELLED
+    res = [0.0] * n               # leg result in price units (exit - entry) * sg
+    closed_tp = [False] * n
+    fill_bar = [None] * n
+    first_fill_t = None
+    tp1_hit, hits, reason, exit_px, last = False, 0, "", None, i
+    evs = sorted(s.events)
+    ev_j = 0
+    tighter = max if buy else min
+    # levels price already passed when the message arrived: market now (a market leg whose target is
+    # already behind the price stays a limit, as live)
+    for j in range(n):
+        if (mkt - levels[j]) * sg <= 0 and (tps[j] - mkt) * sg > 0:
+            entry[j], state[j], fill_bar[j] = mkt, "OPEN", i
+            first_fill_t = first_fill_t or T[i]
+
+    def be_px(e):
+        return e * (1 + sg * be_offset_pct / 100.0)
+
+    def level_reached():
+        return max((j + 1 for j in range(n) if closed_tp[j]), default=0)
+
+    def cancel_pending():
+        for j in range(n):
+            if state[j] == "PENDING":
+                state[j] = "CANCELLED"
+
+    k = i
+    while k < len(T) and T[k] - T[i] <= HORIZON_S:
+        if not any(x in ("PENDING", "OPEN") for x in state):
+            break
+        if expiry_h and T[k] - T[i] > expiry_h * 3600:
+            cancel_pending()
+        while ev_j < len(evs) and evs[ev_j][0] <= T[k]:
+            _, kind, newp, frac = evs[ev_j]
+            ev_j += 1
+            if kind == "BREAKEVEN":
+                for j in range(n):
+                    if state[j] == "OPEN":
+                        stop[j] = tighter(stop[j], entry[j])
+                cancel_pending()
+            elif kind == "MOVE_SL" and newp:
+                for j in range(n):
+                    if state[j] == "OPEN":
+                        stop[j] = newp if sl_frac >= 1.0 else tighter(stop[j], newp)
+            elif kind == "CLOSE":
+                open_ix = [j for j in range(n) if state[j] == "OPEN"]
+                frac = frac or 1.0
+                pick = open_ix if frac >= 0.99 else open_ix[:max(1, round(len(open_ix) * frac))]
+                for j in pick:
+                    state[j], res[j] = "CLOSED", (O[k] - entry[j]) * sg
+                    reason, exit_px = "provider close", O[k]
+                cancel_pending()
+            elif kind == "CANCEL":
+                cancel_pending()
+        hi_, lo_ = H[k], L[k]
+        # fills
+        for j in range(n):
+            if state[j] == "PENDING" and ((lo_ <= levels[j]) if buy else (hi_ >= levels[j])):
+                entry[j], state[j], fill_bar[j] = levels[j], "OPEN", k
+                first_fill_t = first_fill_t or T[k]
+        # stops
+        for j in range(n):
+            if state[j] == "OPEN" and ((lo_ <= stop[j]) if buy else (hi_ >= stop[j])):
+                state[j], res[j] = "CLOSED", (stop[j] - entry[j]) * sg
+                reason = "SL" if abs(stop[j] - sl) < 1e-9 else "breakeven stop" if abs(stop[j] - entry[j]) < 1e-9 \
+                    or abs(stop[j] - be_px(entry[j])) < 1e-9 else "moved stop"
+                exit_px = stop[j]
+        if not any(x == "OPEN" for x in state) and any(x == "CLOSED" for x in state) and \
+                ((lo_ <= sl) if buy else (hi_ >= sl)):
+            cancel_pending()                      # the signal's stop traded: nothing left to wait for
+        # targets
+        for j in range(n):
+            if state[j] == "OPEN" and fill_bar[j] != k and ((hi_ >= tps[j]) if buy else (lo_ <= tps[j])):
+                state[j], res[j], closed_tp[j] = "CLOSED", (tps[j] - entry[j]) * sg, True
+                hits += 1
+                reason, exit_px = f"TP{j + 1}", tps[j]
+                if j == 0:
+                    tp1_hit = True
+                lvl = level_reached()
+                if trail_ladder:
+                    for x in range(n):
+                        if state[x] == "OPEN":
+                            t_ = be_px(entry[x]) if lvl == 1 else tps[min(lvl - 2, n - 1)]
+                            if (t_ - entry[x]) * sg <= 0:
+                                t_ = be_px(entry[x])
+                            stop[x] = tighter(stop[x], t_)
+                elif be_after_tp and lvl >= be_after_tp:
+                    for x in range(n):
+                        if state[x] == "OPEN":
+                            stop[x] = tighter(stop[x], be_px(entry[x]))
+                if cancel_after_tp and lvl >= cancel_after_tp:
+                    cancel_pending()
+        last = k
+        k += 1
+    if first_fill_t is None:
+        return Result("NO_FILL", how="zone never reached")
+    px = C[last]
+    for j in range(n):
+        if state[j] == "OPEN":
+            res[j] = (px - entry[j]) * sg
+    filled = [entry[j] is not None for j in range(n)]
+    leg_r = [res[j] / dist if filled[j] else 0.0 for j in range(n)]
+    cost = spread / dist * sum(w[j] for j in range(n) if filled[j])
+    r = sum(w[j] * leg_r[j] for j in range(n)) - cost
+    still = any(x == "OPEN" for x in state)
+    return Result("FILLED", entry=entry[next(j for j in range(n) if filled[j])], fill_t=first_fill_t, r_tp1=r,
+                  r_split=r, tp1_hit=tp1_hit, tps_hit=hits, exit_t=T[last],
+                  how="horizon" if still else "", exit_reason="horizon" if still else reason,
+                  exit_price=px if still else exit_px, leg_r=leg_r, weights=list(w), risk_px=dist,
+                  leg_filled=filled)
 
 
 def summarise(rows: list[tuple[Sig, Result]]) -> dict:

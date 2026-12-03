@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-KEYS = ("be_after_tp", "trail_ladder", "max_legs", "sl_fraction", "split_weights", "risk_pct")
+KEYS = ("be_after_tp", "trail_ladder", "max_legs", "sl_fraction", "split_weights", "risk_pct", "zone_entry", "on_first_fill")
 
 
 async def main() -> int:

@@ -285,9 +285,13 @@ function exitSummary(c, g) {
   const be = Number(eff(c, g, 'be_after_tp') || 0);
   const ladder = !!eff(c, g, 'trail_ladder');
   const slf = Number(eff(c, g, 'sl_fraction') ?? 1);
+  const ze = eff(c, g, 'zone_entry') || 'layer';
+  const off = eff(c, g, 'on_first_fill') || 'keep';
+  const zone = ze === 'market' ? 'zones: all at market' : off === 'market' ? 'zones: rest at market on first fill'
+    : off === 'market_add' ? 'zones: also at market on first fill' : 'zones: layered limits';
   return [legs >= 10 ? 'all legs' : `${legs} leg${legs > 1 ? 's' : ''}`,
     ladder ? 'ladder trail' : legs === 1 ? 'no breakeven (one leg)' : be ? `breakeven at TP${be}` : 'no auto breakeven',
-    slf !== 1 ? `stop ×${slf}` : null].filter(Boolean).join(', ');
+    slf !== 1 ? `stop ×${slf}` : null, zone].filter(Boolean).join(', ');
 }
 
 function ChannelRow({ c, g, active, onPatch, onDelete, onHistory, onBacktest }) {
@@ -298,6 +302,7 @@ function ChannelRow({ c, g, active, onPatch, onDelete, onHistory, onBacktest }) 
     allowed_symbols: (c.rules?.allowed_symbols || []).join(', '),
     be_after_tp: c.rules?.be_after_tp ?? '', max_legs: c.rules?.max_legs ?? '', sl_fraction: c.rules?.sl_fraction ?? '',
     trail_ladder: tri(c.rules?.trail_ladder), follow_breakeven: tri(c.rules?.follow_breakeven),
+    zone_entry: c.rules?.zone_entry ?? '', on_first_fill: c.rules?.on_first_fill ?? '',
   });
   const save = () => {
     const rules = { ...c.rules };
@@ -307,6 +312,9 @@ function ChannelRow({ c, g, active, onPatch, onDelete, onHistory, onBacktest }) 
     }
     for (const k of ['trail_ladder', 'follow_breakeven']) {
       if (r[k] === '') delete rules[k]; else rules[k] = r[k] === 'on';
+    }
+    for (const k of ['zone_entry', 'on_first_fill']) {
+      if (r[k] === '') delete rules[k]; else rules[k] = r[k];
     }
     const w = r.split_weights.split(',').map((x) => Number(x.trim())).filter((x) => x > 0);
     if (w.length) rules.split_weights = w; else delete rules.split_weights;
@@ -322,7 +330,7 @@ function ChannelRow({ c, g, active, onPatch, onDelete, onHistory, onBacktest }) 
     setOpen(false);
   };
   const overrides = ['risk_pct', 'split_weights', 'symbol_map', 'default_symbol', 'allowed_senders', 'allowed_symbols',
-    'be_after_tp', 'max_legs', 'sl_fraction', 'trail_ladder', 'follow_breakeven'].filter((k) => c.rules?.[k] != null).length;
+    'be_after_tp', 'max_legs', 'sl_fraction', 'trail_ladder', 'follow_breakeven', 'zone_entry', 'on_first_fill'].filter((k) => c.rules?.[k] != null).length;
   return (
     <div className="ct-chan">
       <div className="ct-chan__row">
@@ -408,6 +416,20 @@ function ChannelRow({ c, g, active, onPatch, onDelete, onHistory, onBacktest }) 
               <Field label="Follow the channel's breakeven posts" hint={`Rules: ${g?.follow_breakeven === false ? 'off' : 'on'}.`}>
                 <select className="ct-select" value={r.follow_breakeven} onChange={(e) => setR({ ...r, follow_breakeven: e.target.value })}>
                   <option value="">default</option><option value="on">on</option><option value="off">off</option>
+                </select>
+              </Field>
+            </div>
+            <div className="ct-group__title" style={{ marginTop: 4 }}>Entry zones for this channel (blank = the value in Rules)</div>
+            <div className="ct-row">
+              <Field label="Entry zones" hint={`Layer = one limit order per leg spread through the zone (TP1's at the near edge). Rules: ${g?.zone_entry || 'layer'}.`}>
+                <select className="ct-select" value={r.zone_entry} onChange={(e) => setR({ ...r, zone_entry: e.target.value })}>
+                  <option value="">default</option><option value="layer">Layer limit orders</option><option value="market">One entry now (all legs at market)</option>
+                </select>
+              </Field>
+              <Field label="When the first zone order fills" hint={`Keep = deeper legs wait at their levels (often never fill). Market = take the rest at market then. Rules: ${g?.on_first_fill || 'keep'}.`}>
+                <select className="ct-select" value={r.on_first_fill} onChange={(e) => setR({ ...r, on_first_fill: e.target.value })}>
+                  <option value="">default</option><option value="keep">Keep the rest waiting</option>
+                  <option value="market">Take the rest at market</option><option value="market_add">Also take the rest at market (limits stay)</option>
                 </select>
               </Field>
             </div>

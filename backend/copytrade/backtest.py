@@ -68,6 +68,9 @@ def messages_to_signals(msgs: list[dict], only_admins: bool = True, follow: dict
             s = Sig(int(m["id"]), t, p.side, p.order_type, p.entry, float(p.sl), [float(x) for x in p.tps],
                     text[:200])
             s.symbol = p.symbol or "XAUUSD"
+            lo, hi = getattr(p, "entry_low", None), getattr(p, "entry_high", None)
+            if lo is not None and hi is not None and float(hi) > float(lo):
+                s.zone_lo, s.zone_hi = float(lo), float(hi)
             sigs[s.msg_id] = s
             order.append(s.msg_id)
         elif p.kind in ("BREAKEVEN", "MOVE_SL", "CLOSE", "CANCEL"):
@@ -99,11 +102,16 @@ def settings_from_rules(rules: dict, override: dict | None = None) -> dict:
         "tol_pct": float(rules.get("market_tolerance_pct") if rules.get("market_tolerance_pct") is not None else 0.15),
         "skip_if_tp1_passed": bool(rules.get("skip_if_tp1_passed", True)),
         "only_admins": bool(rules.get("only_admins", True)),
+        # how a zone is entered - as the live copier does it (replay.replay_layered)
+        "zone_entry": str(rules.get("zone_entry") or "layer"),
+        "on_first_fill": str(rules.get("on_first_fill") or "keep"),
+        "cancel_after_tp": int(rules.get("cancel_pending_after_tp") if rules.get("cancel_pending_after_tp") is not None else 1),
+        "expiry_h": float(rules.get("pending_expiry_hours") if rules.get("pending_expiry_hours") is not None else 24),
     }
     if o.get("be_after_tp1") is not None and o.get("be_after_tp") is None:
         o["be_after_tp"] = 1 if o["be_after_tp1"] else 0
     for k in ("sl_fraction", "be_after_tp1", "be_after_tp", "trail_ladder", "be_offset_pct", "max_legs", "max_open",
-              "chase_rule", "tol_pct", "skip_if_tp1_passed"):
+              "chase_rule", "tol_pct", "skip_if_tp1_passed", "zone_entry", "on_first_fill", "cancel_after_tp", "expiry_h"):
         if o.get(k) is not None:
             out[k] = o[k]
     out["be_after_tp1"] = out["be_after_tp"] == 1
@@ -117,7 +125,10 @@ def settings_from_rules(rules: dict, override: dict | None = None) -> dict:
 def _exit_kw(cfg: dict) -> dict:
     """The live exit rules a replay must follow (breakeven level, ladder, offset)."""
     return {"be_after_tp": int(cfg.get("be_after_tp") or 0), "trail_ladder": bool(cfg.get("trail_ladder")),
-            "be_offset_pct": float(cfg.get("be_offset_pct") or 0.0), "max_legs": int(cfg.get("max_legs") or 0)}
+            "be_offset_pct": float(cfg.get("be_offset_pct") or 0.0), "max_legs": int(cfg.get("max_legs") or 0),
+            "zone_entry": cfg.get("zone_entry"), "on_first_fill": cfg.get("on_first_fill") or "keep",
+            "cancel_after_tp": int(cfg.get("cancel_after_tp") if cfg.get("cancel_after_tp") is not None else 1),
+            "expiry_h": float(cfg.get("expiry_h") if cfg.get("expiry_h") is not None else 24)}
 
 
 def trade_row(source: str, s: Sig, r: Result, bars: dict | None, risk_usd: float = 100.0) -> dict:
