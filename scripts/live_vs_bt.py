@@ -87,13 +87,17 @@ async def live_side(user, start: datetime, slots: dict, chan_by_mod: dict) -> di
                 mod = -1
             src = "COPY | " + chan_by_mod.get(mod, f"channel {mod}")
             kind = "copy"
+            sig = "_".join(c.split("_")[:2])
         elif c.startswith("AE_TP") or p["in"]["magic"] == 1011:
+            sig = None
             slot = c.split("_")[-1] if "_" in c else ""
             src = next((v for k, v in slots.items() if k.startswith(slot)), f"strategy slot {slot}") if slot else "strategy ?"
             kind = "strategy"
         else:
             src, kind = "MANUAL | " + p["in"]["sym"], "manual"
-        rows.append({"pid": pid, "src": src, "kind": kind, "sym": p["in"]["sym"], "side": p["in"]["side"],
+        if kind != "copy":
+            sig = None
+        rows.append({"pid": pid, "sig": sig, "src": src, "kind": kind, "sym": p["in"]["sym"], "side": p["in"]["side"],
                      "t_in": p["in"]["t"], "t_out": max((o["t"] for o in p["out"]), default=None),
                      "open": not p["out"], "usd": p["profit"], "vol": p["in"]["vol"]})
     rows.sort(key=lambda r: r["t_out"] or now)
@@ -131,6 +135,42 @@ async def live_side(user, start: datetime, slots: dict, chan_by_mod: dict) -> di
                 "by_source": {s: {**v, "usd": _r(v["usd"])} for s, v in sorted(by.items(), key=lambda kv: kv[1]["usd"])},
                 "daily": {d: _r(v) for d, v in sorted(daily.items())},
                 "cash": [(x[0].isoformat()[:16], _r(x[1]), x[2], x[3]) for x in cash if x[0] >= start]})
+    # the worst days by source, and the biggest single-signal results (copy legs of one message grouped) as % of the
+    # balance just before - says whether a signal really risked its set %
+    worst_days = sorted(daily, key=lambda d: daily[d])[:3]
+    wd = {d: defaultdict(float) for d in worst_days}
+    for r in rows:
+        if not r["open"] and r["t_out"].date().isoformat() in wd:
+            wd[r["t_out"].date().isoformat()][r["src"]] += r["usd"]
+    out["worst_days_by_source"] = {d: {k: _r(v) for k, v in sorted(m.items(), key=lambda kv: kv[1])[:6]}
+                                   for d, m in wd.items()}
+    path, b = [], bal0
+    for t, v, k in ev:
+        path.append((t, b))
+        b += v
+    grp = defaultdict(lambda: {"usd": 0.0, "legs": 0, "t": None, "src": ""})
+    for r in rows:
+        if r["open"]:
+            continue
+        key = r.get("sig") or r["pid"]
+        g = grp[key]
+        g["usd"] += r["usd"]
+        g["legs"] += 1
+        g["src"] = r["src"]
+        g["t"] = min(g["t"] or r["t_out"], r["t_out"])
+        g["side"] = r["side"]
+        g["sym"] = r["sym"]
+    def bal_before(t):
+        x = bal0
+        for tt, bb in path:
+            if tt >= t:
+                break
+            x = bb
+        return x
+    big = sorted(grp.values(), key=lambda g: g["usd"])[:10]
+    out["worst_signals"] = [{"src": g["src"][:34], "when": g["t"].isoformat()[:16], "legs": g["legs"], "usd": _r(g["usd"]),
+                             "pct_of_balance": _r(-g["usd"] / bal_before(g["t"]) * 100, 1) if bal_before(g["t"]) else None}
+                            for g in big]
     out["_rows"] = rows
     return out
 
@@ -244,6 +284,10 @@ async def main_async(a) -> int:
     sk = await skips(user.id, start)
     rows = live.pop("_rows", [])
 
+    if a.live_only:
+        print("\x40\x40B" + json.dumps({"live": {k: live.get(k) for k in ("balance_at_start", "balance_now", "closed_pnl",
+              "worst_fall_realised_pct", "worst_days_by_source", "worst_signals")}}, default=str, separators=(",", ":")) + "\x40\x40E")
+        return 0
     end = datetime.now(UTC)
     t_s, risk_s, _ = await pr.strategies_from_settings(user, start, end, live.get("balance_at_start") or 10000.0)
     t_c, risk_c, info = await pr.channels(user.id, None, start)
@@ -294,6 +338,7 @@ async def main_async(a) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--from", dest="start", default="2026-11-20")
+    ap.add_argument("--live-only", action="store_true")
     a = ap.parse_args()
     import backend  # noqa: F401
     import MetaTrader5 as mt5
