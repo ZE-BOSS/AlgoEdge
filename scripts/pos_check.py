@@ -32,6 +32,7 @@ async def main_async(sym: str) -> int:
 
 
 if __name__ == "__main__":
+    import backend  # noqa: F401  (installs the MT5 bridge client as MetaTrader5)
     import MetaTrader5 as mt5
     mt5.initialize()
     raise SystemExit(asyncio.run(main_async(sys.argv[1] if len(sys.argv) > 1 else "Volatility 90")))
