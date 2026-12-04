@@ -35,7 +35,7 @@ async def live_side(user, start: datetime, slots: dict, chan_by_mod: dict) -> di
 
     off = 0.0
     try:
-        off = float(await detect_server_utc_offset_hours() or 0.0)
+        off = float(detect_server_utc_offset_hours() or 0.0)
     except Exception:  # noqa: BLE001
         pass
     now = datetime.now(UTC)
