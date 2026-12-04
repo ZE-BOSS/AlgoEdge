@@ -43,7 +43,7 @@ class RunIn(BaseModel):
     include_slots: bool = True                  # run every enabled slot in Settings now
     strategy_backtest_ids: list[str] = []       # and/or trades of saved backtests
     include_channels: bool = True
-    channel_ids: list[int] = []                 # empty = every enabled channel
+    channel_ids: list[int | str] = []           # empty = every enabled channel (the page sends ids as text)
     title: str = ""
 
 
@@ -70,6 +70,12 @@ async def start_run(body: RunIn, user: User = Depends(get_current_user)):
         raise HTTPException(400, "at most about a year at a time (MT5 keeps ~100,000 bars)")
     if not (body.include_slots or body.strategy_backtest_ids or body.include_channels):
         raise HTTPException(400, "pick at least one source")
+    try:
+        [int(x) for x in body.channel_ids]
+    except (TypeError, ValueError):
+        raise HTTPException(400, "channel ids must be numbers") from None
+    if body.balance <= 0 or not (1 <= body.target_dd <= 90):
+        raise HTTPException(400, "the balance must be positive and the target fall between 1% and 90%")
     jid = uuid.uuid4().hex[:12]
     job = {"user_id": user.id, "status": "running", "started": datetime.now(UTC).isoformat(),
            "stage": "Starting", "pct": 0.0, "report_id": None, "error": None}
@@ -81,7 +87,7 @@ async def start_run(body: RunIn, user: User = Depends(get_current_user)):
     async def _go():
         try:
             rep = await pr.run(user, start, end, body.balance, body.target_dd, body.include_slots,
-                               body.strategy_backtest_ids, body.channel_ids or None, body.include_channels,
+                               body.strategy_backtest_ids, [int(x) for x in body.channel_ids] or None, body.include_channels,
                                body.title, progress)
             job["report_id"] = pr.save(user.id, rep)
             job["status"], job["stage"], job["pct"] = "done", "Done", 100.0

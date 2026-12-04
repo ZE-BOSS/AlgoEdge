@@ -259,21 +259,31 @@ async def channels(user_id: str, channel_ids: list[int] | None, start: datetime,
         src = f"COPY | {title}"
         risk_of[src] = float(rules.get("risk_pct") or 0)
         status: dict[str, int] = {}
-        n = 0
+        syms = []
         for x in sigs:
             sym = resolve_symbol(str(x.symbol).upper(), names, rules) or None
             if sym and sym not in bars:
                 bars[sym] = await load_bars(sym, start - timedelta(days=1))
                 spreads[sym] = await ctbt.spread_price(sym) if bars[sym] else 0.0
-            b = bars.get(sym) if sym else None
-            r = replay(x, b, cfg["sl_fraction"], cfg["scheme"], cfg["be_after_tp1"], spreads.get(sym, 0.0),
-                       cfg["chase_rule"], cfg["tol_pct"], cfg["skip_if_tp1_passed"], **ctbt._exit_kw(cfg)) \
-                if b else ctbt.Result("NO_DATA")
-            status[r.status] = status.get(r.status, 0) + 1
-            if r.status == "FILLED" and r.fill_t and r.exit_t:
-                trades.append({"src": src, "kind": "Copy channel", "t_in": float(r.fill_t), "t_out": float(r.exit_t),
-                               "r": float(r.r_split), "side": x.side, "symbol": sym, "exit": r.exit_reason})
-                n += 1
+            syms.append(sym)
+
+        def _replay_all(sigs=sigs, syms=syms, cfg=cfg, src=src):
+            # CPU only: on a worker thread, so the API's event loop (and the live bot in it) keeps running
+            out, st_ = [], {}
+            for x, sym in zip(sigs, syms):
+                b = bars.get(sym) if sym else None
+                r = replay(x, b, cfg["sl_fraction"], cfg["scheme"], cfg["be_after_tp1"], spreads.get(sym, 0.0),
+                           cfg["chase_rule"], cfg["tol_pct"], cfg["skip_if_tp1_passed"], **ctbt._exit_kw(cfg)) \
+                    if b else ctbt.Result("NO_DATA")
+                st_[r.status] = st_.get(r.status, 0) + 1
+                if r.status == "FILLED" and r.fill_t and r.exit_t:
+                    out.append({"src": src, "kind": "Copy channel", "t_in": float(r.fill_t), "t_out": float(r.exit_t),
+                                "r": float(r.r_split), "side": x.side, "symbol": sym, "exit": r.exit_reason})
+            return out, st_
+
+        got, status = await asyncio.to_thread(_replay_all)
+        trades += got
+        n = len(got)
         info.append({"title": title, "risk_pct": risk_of[src], "messages": len(allm), "signals": len(sigs), "trades": n,
                      "status": status, "first_message": allm[0]["date"][:10] if allm else None})
     return trades, risk_of, info
@@ -315,7 +325,7 @@ async def run(user, start: datetime, end: datetime, balance: float = 10000.0, ta
                  "balance (compounding); B = balanced by inverse volatility to the target worst fall; C = B with the "
                  "profitable sources only (after the fact); D = B's sizing fixed on the first half, then unchanged.")
     await _note(progress, "Building the report", 0.93)
-    rep = build_report(trades, risk_of, balance, start, end, target_dd, notes=notes)
+    rep = await asyncio.to_thread(build_report, trades, risk_of, balance, start, end, target_dd, None, notes)
     rep["title"] = title or f"Portfolio backtest {start:%d %b %Y} - {end:%d %b %Y}"
     rep["meta"] = meta
     rep["created_at"] = datetime.now(UTC).isoformat()

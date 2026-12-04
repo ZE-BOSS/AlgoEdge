@@ -96,7 +96,18 @@ def test_route_runs_and_serves(monkeypatch, tmp_path):
     app.dependency_overrides[route.get_current_user] = lambda: type("U", (), {"id": "u1"})()
     c = TestClient(app)
     assert c.post("/api/portfolio-report/run", json={"start": "2026-02-01", "end": "2026-01-01"}).status_code == 400
-    r = c.post("/api/portfolio-report/run", json={"start": "2026-01-01", "end": "2026-06-30", "title": "T"})
+    assert c.post("/api/portfolio-report/run", json={"start": "2026-01-01", "channel_ids": ["abc"]}).status_code == 400
+    assert c.post("/api/portfolio-report/run", json={"start": "2026-01-01", "balance": 0}).status_code == 400
+    seen = {}
+    _orig = fake_run
+
+    async def spy(*a):
+        seen["ids"] = a[7]
+        return await _orig(*a)
+
+    monkeypatch.setattr(PRR, "run", spy)
+    r = c.post("/api/portfolio-report/run", json={"start": "2026-01-01", "end": "2026-06-30", "title": "T",
+                                                   "channel_ids": ["1764000000000123", 42]})
     assert r.status_code == 200
     jid = r.json()["job_id"]
     for _ in range(100):
@@ -105,6 +116,7 @@ def test_route_runs_and_serves(monkeypatch, tmp_path):
             break
         time.sleep(0.05)
     assert j["status"] == "done", j
+    assert seen["ids"] == [1764000000000123, 42]          # the page sends channel ids as text
     rid = j["report_id"]
     assert c.get("/api/portfolio-report").json()["reports"][0]["title"] == "T"
     assert c.get(f"/api/portfolio-report/{rid}").json()["versions"]["N"]["series"]["months_pct"]
