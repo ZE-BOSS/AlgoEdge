@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.copytrade.replay import SCHEMES, Result, Sig, replay, summarise
+from backend.copytrade.rules import outside_zone_mode
 from backend.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -44,6 +45,72 @@ MAX_DAYS = 365
 CHASE_GRID = (("market", 0.0), ("limit", 0.05), ("limit", 0.15), ("limit", 0.3),
               ("skip", 0.05), ("skip", 0.15), ("skip", 0.3))
 LIVE_LOOKUPS = 300
+
+
+# ── the messages as the live copier saw them ───────────────────────────────
+def as_seen_live(history: list[dict], store_rows: list, edit_window_min: float = 60.0) -> tuple[list[dict], dict]:
+    """Telegram history gives each message's FINAL text; the live copier acted on the text as first posted and on
+    corrections only inside its edit window. So (pure):
+      - a message the copier itself received: its first version, at the time it arrived; if that version was no
+        usable signal and an edit inside the window made it one, the edit, at the edit's time (live took it then -
+        "edited signal taken");
+      - a message only in the Telegram history (before the copier watched the channel) that was edited within the
+        window: at its edit time (the final numbers did not exist before); edited later (a "TP1 hit" note): as posted.
+    store_rows: CopyTradeSignal-like (msg_id, edited, text, created_at naive UTC, reply_to, id).
+    Returns (messages oldest first, counts)."""
+    from backend.copytrade.parser import parse_message
+
+    def usable(text: str) -> bool:
+        p = parse_message(text or "")
+        return p.kind == "OPEN" and bool(p.side) and p.sl is not None
+
+    def iso(t) -> str:
+        return (t if t.tzinfo else t.replace(tzinfo=UTC)).isoformat()
+
+    win = edit_window_min * 60
+    by_id = {int(m["id"]): dict(m) for m in history if m.get("id") is not None and m.get("date")}
+    groups: dict[int, list] = defaultdict(list)
+    for r in store_rows:
+        groups[int(r.msg_id)].append(r)
+    n_store = n_edit_taken = n_shift = 0
+    for mid, rows in groups.items():
+        rows = sorted(rows, key=lambda r: r.id)
+        first = next((r for r in rows if not r.edited), rows[0])
+        if first.created_at is None or not (first.text or "").strip():
+            continue                                    # nothing usable stored: the Telegram version stands
+        msg = {"id": mid, "date": iso(first.created_at), "text": first.text or "", "reply_to": first.reply_to,
+               "from_admin": True, "source": "copier"}
+        if not usable(first.text):
+            for e in rows:
+                if e.edited and e.created_at and (e.created_at - first.created_at).total_seconds() <= win \
+                        and usable(e.text):
+                    msg.update({"date": iso(e.created_at), "text": e.text or "", "source": "copier-edit"})
+                    n_edit_taken += 1
+                    break
+        by_id[mid] = msg
+        n_store += 1
+    for mid, m in by_id.items():
+        if m.get("source") or not m.get("edit_date"):
+            continue
+        d0, d1 = datetime.fromisoformat(m["date"]), datetime.fromisoformat(m["edit_date"])
+        if 60 < (d1 - d0).total_seconds() <= win and usable(m.get("text") or ""):
+            m["date"], m["source"] = d1.isoformat(), "telegram-edited"
+            n_shift += 1
+    out = sorted(by_id.values(), key=lambda m: m["date"])
+    return out, {"from_copier": n_store, "edits_taken_at_edit_time": n_edit_taken,
+                 "telegram_edits_moved_to_edit_time": n_shift}
+
+
+async def store_rows_for(channel_id: int, since: datetime) -> list:
+    from sqlalchemy import select
+
+    from backend.copytrade.models import CopyTradeSignal
+    from backend.data.database import async_session
+
+    async with async_session() as s:
+        return list((await s.execute(select(CopyTradeSignal).where(
+            CopyTradeSignal.channel_id == channel_id,
+            CopyTradeSignal.created_at >= since.replace(tzinfo=None)))).scalars().all())
 
 
 # ── messages -> signals (pure) ──────────────────────────────────────────────
@@ -98,7 +165,8 @@ def settings_from_rules(rules: dict, override: dict | None = None) -> dict:
         "follow": {"BREAKEVEN": bool(rules.get("follow_breakeven", True)), "MOVE_SL": bool(rules.get("follow_move_sl", True)),
                    "CLOSE": bool(rules.get("follow_close", True)), "CANCEL": bool(rules.get("follow_cancel", True))},
         "max_open": int(rules.get("max_open_signals") or 0),
-        "chase_rule": str(rules.get("chase_rule") or "limit"),
+        "chase_rule": outside_zone_mode(rules),
+        "late_frac": float(rules.get("late_skip_frac") if rules.get("late_skip_frac") is not None else 1.0),
         "tol_pct": float(rules.get("market_tolerance_pct") if rules.get("market_tolerance_pct") is not None else 0.15),
         "skip_if_tp1_passed": bool(rules.get("skip_if_tp1_passed", True)),
         "only_admins": bool(rules.get("only_admins", True)),
@@ -111,7 +179,8 @@ def settings_from_rules(rules: dict, override: dict | None = None) -> dict:
     if o.get("be_after_tp1") is not None and o.get("be_after_tp") is None:
         o["be_after_tp"] = 1 if o["be_after_tp1"] else 0
     for k in ("sl_fraction", "be_after_tp1", "be_after_tp", "trail_ladder", "be_offset_pct", "max_legs", "max_open",
-              "chase_rule", "tol_pct", "skip_if_tp1_passed", "zone_entry", "on_first_fill", "cancel_after_tp", "expiry_h"):
+              "chase_rule", "tol_pct", "skip_if_tp1_passed", "zone_entry", "on_first_fill", "cancel_after_tp", "expiry_h",
+              "late_frac"):
         if o.get(k) is not None:
             out[k] = o[k]
     out["be_after_tp1"] = out["be_after_tp"] == 1
@@ -128,7 +197,8 @@ def _exit_kw(cfg: dict) -> dict:
             "be_offset_pct": float(cfg.get("be_offset_pct") or 0.0), "max_legs": int(cfg.get("max_legs") or 0),
             "zone_entry": cfg.get("zone_entry"), "on_first_fill": cfg.get("on_first_fill") or "keep",
             "cancel_after_tp": int(cfg.get("cancel_after_tp") if cfg.get("cancel_after_tp") is not None else 1),
-            "expiry_h": float(cfg.get("expiry_h") if cfg.get("expiry_h") is not None else 24)}
+            "expiry_h": float(cfg.get("expiry_h") if cfg.get("expiry_h") is not None else 24),
+            "late_frac": float(cfg.get("late_frac") or 0.0)}
 
 
 def trade_row(source: str, s: Sig, r: Result, bars: dict | None, risk_usd: float = 100.0) -> dict:
@@ -421,7 +491,9 @@ async def run(user_id: str, channel_ids: list[int], days: int = 60, balance: flo
         rules = merge_rules(st.rules if st else None, ch.rules)
         cfg = settings_from_rules(rules, override)
         h = await channel_history(user_id, ch.chat_id, days, refresh=refresh)
-        sigs = messages_to_signals(h["messages"], cfg["only_admins"], cfg["follow"])
+        seen, seen_counts = as_seen_live(h["messages"], await store_rows_for(ch.id, start),
+                                         float(rules.get("edit_window_minutes") or 60))
+        sigs = messages_to_signals(seen, cfg["only_admins"], cfg["follow"])
         title = ch.title or str(ch.chat_id)
         caps[title] = cfg["max_open"]
         pairs, rows = [], []
@@ -471,6 +543,7 @@ async def run(user_id: str, channel_ids: list[int], days: int = 60, balance: flo
             summ["chase_compare"] = summ_cmp
         if optimise_exits and sigs:
             summ["optimise"] = opt
+        summ["messages_as_seen_live"] = seen_counts
         channels_out.append(summ)
         all_trades += rows
     strategies_out = []

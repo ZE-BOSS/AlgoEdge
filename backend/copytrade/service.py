@@ -36,7 +36,8 @@ from sqlalchemy import desc, select
 from backend.copytrade import mt5ops, notify
 from backend.copytrade.models import CopyTradeChannel, CopyTradeOrder, CopyTradeSettings, CopyTradeSignal
 from backend.copytrade.parser import parse_message
-from backend.copytrade.rules import (be_lock, breakeven_price, build_open_plan, legs_to_close, merge_rules, resolve_symbol,
+from backend.copytrade.rules import (be_lock, breakeven_price, build_open_plan, duplicate_of, legs_to_close, merge_rules,
+                                     resolve_symbol,
                                      pending_at_market, stop_fits, tighten_stop, trail_target)
 from backend.data.database import async_session
 from backend.utils.logger import get_logger
@@ -288,6 +289,12 @@ class CopyTradeService:
         if not pd.get("symbol"):
             sig.status, sig.detail = "SKIPPED", "no symbol in the message"
             return
+        dup = duplicate_of(pd, [a for a in active if a.id != sig.id], rules, _now())
+        if dup is not None:
+            sig.status = "SKIPPED"
+            sig.detail = (f"duplicate of #{dup.msg_id} (same {pd.get('symbol')} {pd.get('side')}, same stop or entry, "
+                          f"still open) - the same trade is not taken twice")
+            return
         sig.parsed = pd
         if rules.get("close_on_opposite"):
             for prev in active:
@@ -304,6 +311,17 @@ class CopyTradeService:
             if plan is not None:
                 sig.actions = [f"plan: {plan.to_dict()}"]
             return
+        if not dry:
+            # Shared per-instrument cap (Settings -> Risk): counts the bot's, the copier's and manual trades
+            from backend.risk.exposure import room_for, user_symbol_cap
+            cap = await user_symbol_cap(sig.user_id)
+            if cap > 0:
+                ok_room, why_room = await room_for(plan.symbol, float(plan.risk_dollars or 0),
+                                                   float(await mt5ops.balance() or 0), cap)
+                if not ok_room:
+                    sig.status, sig.detail = "SKIPPED", why_room
+                    sig.actions = [f"plan: {plan.to_dict()}"]
+                    return
         sig.symbol = plan.symbol
         spec = plan._spec  # type: ignore[attr-defined]
         acts = [f"{plan.side} {plan.order_type} {plan.symbol} @ {plan.entry:g} SL {plan.sl:g} "

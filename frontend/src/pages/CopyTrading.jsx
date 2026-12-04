@@ -469,8 +469,8 @@ const RULES = [
   ['Entries', [
     ['zone_entry', 'Entry zones', 'select', 'Layer = limit orders spread through the zone; first fill takes TP1, deepest takes the last TP.', [['layer', 'Layer limit orders'], ['market', 'One entry now']]],
     ['market_tolerance_pct', 'Market entry tolerance', 'num', 'How far past the written entry a market signal is still taken.', '%'],
-    ['chase_rule', 'If price ran past the entry', 'select', 'Only for small misses: anything later is skipped by the rule below.', [['market', 'Enter anyway'], ['skip', 'Skip'], ['limit', 'Wait with a limit']]],
-    ['late_skip_frac', 'Too late after', 'num', 'Skip a market call once price has covered this share of the way from the entry to TP1. 1.0 = only when price is already at or past TP1. Stops recaps and late posts becoming orders. 0 = off.'],
+    ['outside_zone', 'Price not at the entry / zone', 'select', 'Wait with a limit: limit orders at the written entry or zone, however far price has run (a late post waits for the retest; a signal whose stop was already hit is still skipped). Enter anyway: take it now unless it is too late (rule below). Skip: do not take it.', [['limit', 'Wait with a limit'], ['market', 'Enter anyway'], ['skip', 'Skip']]],
+    ['late_skip_frac', 'Too late after (Enter anyway only)', 'num', 'With "Enter anyway": skip a market call once price has covered this share of the way from the entry to TP1. 1.0 = only when price is already at or past TP1. 0 = off.'],
     ['late_skip_zones', 'Treat late zones as recaps too', 'bool', 'Turn on for a channel that re-posts its VIP trades (QAS VIP SIGNAL). Leave off for channels that post zones ahead of time on purpose (Gold Trader Sunny).'],
     ['skip_if_tp1_passed', 'Skip if price is beyond TP1', 'bool'],
     ['on_first_fill', 'When the first zone order fills', 'select', 'A quick tap of the zone often fills only the first order. Market: cancel the deeper orders and take their volume now. Also at market: take it now and keep the limits too (more size if they fill later; they are cancelled at TP1).', [['keep', 'Keep the rest waiting'], ['market', 'Take the rest at market (cancel the limits)'], ['market_add', 'Also take the rest at market (limits stay until TP1)']]],
@@ -501,6 +501,8 @@ const RULES = [
   ]],
   ['Filters & broker', [
     ['max_open_signals', 'Max open signals per channel', 'num', null, 'signals'],
+    ['duplicate_window_minutes', 'Ignore repeats for', 'num', 'A signal from the same channel, same symbol and direction, with the same stop or entry as one still open from the last N minutes, is the same trade posted twice and is skipped. 0 = off.', 'min'],
+    ['duplicate_price_pct', 'Repeat tolerance', 'num', 'How close (in % of price) the stop or entry must be to count as the same trade.', '%'],
     ['min_confidence', 'Min parse confidence', 'num', '0 - 1. Lower reads looser formats.'],
     ['only_admins', 'In groups, follow only the admins', 'bool', 'Members chat in groups too ("closed all", "move SL…"). Channels are unaffected.'],
     ['allowed_symbols', 'Only these symbols', 'list-str', 'Comma separated. Empty = all.'],
@@ -541,7 +543,7 @@ function Rules({ rules, defaults, onSave }) {
   const summary = r ? [
     r.risk_mode === 'fixed_lots' ? `${r.fixed_lots} lots per signal` : `${r.risk_pct}% risk per signal`,
     r.zone_entry === 'market' ? 'zones: one entry' : 'zones: layered limits',
-    `late: ${({ limit: 'wait at entry', skip: 'skip', market: 'take anyway' })[r.chase_rule] || r.chase_rule}`,
+    `not at entry: ${({ limit: 'limit order', skip: 'skip', market: 'take anyway' })[r.outside_zone || r.chase_rule] || r.outside_zone || r.chase_rule}`,
     r.follow_breakeven ? 'follows breakeven' : null, r.trail_ladder ? 'ladder trail' : null,
     r.max_open_signals ? `max ${r.max_open_signals} open per channel` : null,
   ].filter(Boolean).join(' · ') : '';

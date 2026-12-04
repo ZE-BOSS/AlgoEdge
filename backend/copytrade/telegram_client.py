@@ -310,6 +310,7 @@ class TelegramManager:
             sid = getattr(m, "sender_id", None)
             out.append({"id": m.id, "date": m.date.isoformat() if m.date else None, "text": m.message or "",
                         "reply_to": getattr(m.reply_to, "reply_to_msg_id", None),
+                        "edit_date": m.edit_date.isoformat() if getattr(m, "edit_date", None) else None,
                         "from_admin": broadcast or (sid is not None and (int(sid) == int(chat_id) or
                                                                            int(sid) in (admins or set())))})
         else:

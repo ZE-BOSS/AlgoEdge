@@ -97,7 +97,7 @@ def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: boo
            skip_if_tp1_passed: bool = False, be_after_tp: int | None = None,
            trail_ladder: bool = False, be_offset_pct: float = 0.0, max_legs: int = 0,
            zone_entry: str | None = None, on_first_fill: str = "market", cancel_after_tp: int = 1,
-           expiry_h: float = 24.0) -> Result:
+           expiry_h: float = 24.0, late_frac: float = 0.0) -> Result:
     """bars: dict of lists time/open/high/low/close, M1, time ascending (UTC seconds).
 
     zone_entry  how a signal with an entry ZONE is entered, as the live rule zone_entry:
@@ -124,7 +124,10 @@ def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: boo
     chase_rule  a MARKET signal with a written entry, when price is already more
               than tol_pct % past it (a late signal) - as the live copier's rule:
               market = take it anyway, limit = wait at the written entry, skip
-    skip_if_tp1_passed  a market entry with price already beyond TP1 is skipped"""
+    skip_if_tp1_passed  a market entry with price already beyond TP1 is skipped
+    late_frac  with chase_rule "market": price already this share of the way from the entry to TP1 = a late post,
+              skipped (the live late_skip_frac); with "limit" a late post waits at the entry instead
+    A limit order waits up to expiry_h hours (the live pending_expiry_hours; 0 = 30 days)."""
     if zone_entry and s.zone_lo is not None and s.zone_hi is not None and s.zone_hi > s.zone_lo:
         if zone_entry == "market":
             s = Sig(s.msg_id, s.t, s.side, "MARKET", None, s.sl, list(s.tps), s.text, s.symbol, list(s.events))
@@ -145,6 +148,15 @@ def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: boo
     # ---- entry
     fill_i, entry = None, None
     order_type = s.order_type
+    if order_type == "MARKET" and s.entry is not None and chase_rule in ("market", "limit") and late_frac > 0 and s.tps:
+        sg = 1 if buy else -1
+        ahead = [tp for tp in s.tps if (tp - s.entry) * sg > 0]
+        if ahead and (mkt - s.entry) * sg > 0:
+            tp1 = min(ahead, key=lambda t: (t - s.entry) * sg)
+            if (mkt - s.entry) / (tp1 - s.entry) >= late_frac:
+                if chase_rule == "market":
+                    return Result("SKIPPED_LATE", how=f"price {mkt:g} already {late_frac:.0%}+ of the way to TP1")
+                order_type = "LIMIT"                     # live: a late post waits at the written entry
     if order_type == "MARKET" and s.entry is not None and chase_rule != "market":
         sg = 1 if buy else -1
         if (mkt - s.entry * (1 + sg * tol_pct / 100.0)) * sg > 0:      # price already past the entry: late
@@ -153,13 +165,16 @@ def replay(s: Sig, bars, sl_frac: float = 1.0, scheme="equal", be_after_tp1: boo
             order_type = "LIMIT"                                        # wait at the written entry
     if skip_if_tp1_passed and order_type == "MARKET" and s.tps:
         if (s.tps[0] - mkt) * (1 if buy else -1) <= 0:
-            return Result("SKIPPED_LATE", how=f"price {mkt:g} already beyond TP1 {s.tps[0]:g}")
+            if chase_rule == "limit" and s.entry is not None and (mkt - s.entry) * (1 if buy else -1) > 0:
+                order_type = "LIMIT"                     # live: not at the entry -> wait there
+            else:
+                return Result("SKIPPED_LATE", how=f"price {mkt:g} already beyond TP1 {s.tps[0]:g}")
     if order_type == "MARKET" or s.entry is None:
         fill_i, entry = i, O[i]
     else:
         e = s.entry
         for k in range(i, len(T)):
-            if T[k] - s.t > FILL_WINDOW_S:
+            if T[k] - s.t > (expiry_h * 3600 if expiry_h and expiry_h > 0 else 30 * 86400):
                 break
             if any(ev[1] == "CANCEL" and ev[0] <= T[k] for ev in s.events):
                 break

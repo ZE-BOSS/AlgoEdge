@@ -47,6 +47,7 @@ ACCOUNT_ONLY_KEYS: frozenset[str] = frozenset({
     "max_margin_utilisation_pct",
     "mt5_order_deviation_points", "simulate_wicks", "stop_fill_model",
     "stop_fill_lambda", "stop_fill_seed", "simulate_backtest_only_exits",
+    "max_symbol_open_risk_pct",          # one cap for the whole account (backend/risk/exposure.py)
 })
 
 

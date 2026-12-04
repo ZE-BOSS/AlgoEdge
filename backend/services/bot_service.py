@@ -1794,6 +1794,19 @@ class BotService:
                                         initial_balance=_sizing_base_balance,
                                     )
 
+                                    # Shared per-instrument cap (4 Dec 2026): the bot's own caps only see the
+                                    # bot's trades; this one reads MT5 - copy trades, pending orders and manual
+                                    # trades included - so gold sources cannot stack past the cap together.
+                                    _sym_cap = float(getattr(config.risk, "max_symbol_open_risk_pct", 0) or 0)
+                                    if approved and _sym_cap > 0 and tp_levels:
+                                        from backend.risk.exposure import room_for
+                                        from backend.risk.position_sizer import open_risk_dollars as _ord
+                                        _new_risk = _ord(sum(tp.volume for tp in tp_levels), signal.entry_price,
+                                                         signal.stop_loss, signal.symbol, signal_data.get("metadata"))
+                                        _ok_room, _why_room = await room_for(signal.symbol, _new_risk, account_balance, _sym_cap)
+                                        if not _ok_room:
+                                            approved, reason = False, _why_room
+
                                     if approved:
                                         group_id = signal_data.get("group_id", "unknown")
                                         if _slot_circuit:

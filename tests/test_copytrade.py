@@ -100,21 +100,21 @@ def test_plan_market_inside_zone_risk_split():
     assert p.risk_dollars <= 100.0
 
 
-def test_plan_price_ran_away_is_skipped_as_late_not_waited_for():
-    # "BUY NOW 2350-2347", TP1 2355: 1.2 past (24% of the way) is taken at market; 4.2 past (84%) is a late
-    # post or a recap (26 Nov 2026) and skipped - no limit order left behind either way
+def test_plan_price_ran_away_waits_with_a_limit_by_default():
+    # "BUY NOW 2350-2347", TP1 2355: 1.2 past (24% of the way) is taken at market; 4.2 past (84%) is not at the
+    # zone any more - since 4 Dec 2026 it waits at the zone's near edge with a limit order instead of being skipped
     r = merge_rules({"zone_entry": "market"})
     p = build_open_plan(_sig(now=True), {"bid": 2351.0, "ask": 2351.2}, GOLD, 10_000, r, "XAUUSD")
     assert p.ok and p.order_type == "MARKET"
     p = build_open_plan(_sig(now=True), {"bid": 2354.0, "ask": 2354.2}, GOLD, 10_000,
                         merge_rules({"zone_entry": "market", "late_skip_frac": 0.8}), "XAUUSD")
-    assert not p.ok and "too late" in p.reason
-    # with the late check off, the chase rules still work as before
-    p = build_open_plan(_sig(), {"bid": 2354.0, "ask": 2354.2}, GOLD, 10_000,
-                        merge_rules({"zone_entry": "market", "late_skip_frac": 0, "chase_rule": "limit"}), "XAUUSD")
     assert p.ok and p.order_type == "LIMIT" and p.entry == 2350.0
+    # outside_zone = market keeps the old way: a late post is skipped
+    p = build_open_plan(_sig(now=True), {"bid": 2354.0, "ask": 2354.2}, GOLD, 10_000,
+                        merge_rules({"zone_entry": "market", "late_skip_frac": 0.8, "outside_zone": "market"}), "XAUUSD")
+    assert not p.ok and "too late" in p.reason
     p2 = build_open_plan(_sig(), {"bid": 2354.0, "ask": 2354.2}, GOLD, 10_000,
-                         merge_rules({"chase_rule": "skip", "zone_entry": "market", "late_skip_frac": 0}), "XAUUSD")
+                         merge_rules({"outside_zone": "skip", "zone_entry": "market", "late_skip_frac": 0}), "XAUUSD")
     assert not p2.ok and "ran past" in p2.reason
 
 

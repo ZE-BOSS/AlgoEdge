@@ -27,10 +27,18 @@ def test_market_call_slightly_late_is_market_not_a_limit():
     assert all(l.get("kind", "MARKET") == "MARKET" for l in p.legs)
 
 
-def test_market_call_too_late_is_skipped_not_waited_for():
+def test_market_call_too_late_waits_at_the_entry():
+    # 4 Dec 2026: price not at the entry -> a limit order at the written entry, not a skip
     p = plan(VIP_SIG, 3610.6, 3610.8, late_skip_frac=0.35)   # 1.4 of 3.0 = 47% of the way to TP1
+    assert p.ok and p.order_type == "LIMIT" and p.entry == 3612
+    p = plan(VIP_SIG, 3608.8, 3609.0)                 # price already past TP1 3609
+    assert p.ok and p.order_type == "LIMIT" and p.entry == 3612 and p.legs[0]["tp"] == 3609.0
+
+
+def test_market_mode_still_skips_late_posts():
+    p = plan(VIP_SIG, 3610.6, 3610.8, late_skip_frac=0.35, outside_zone="market")
     assert not p.ok and "too late" in p.reason
-    p = plan(VIP_SIG, 3608.8, 3609.0)                 # default 1.0: price already past TP1 3609 -> a recap
+    p = plan(VIP_SIG, 3608.8, 3609.0, outside_zone="market")
     assert not p.ok and "too late" in p.reason
 
 
@@ -39,21 +47,26 @@ def test_explicit_limit_still_waits():
     assert p.ok and p.order_type == "LIMIT" and p.entry == 3612
 
 
-def test_old_channel_setting_limit_no_longer_catches_late_posts():
-    p = plan(VIP_SIG, 3608.8, 3609.0, chase_rule="limit")
-    assert not p.ok and "too late" in p.reason
+def test_old_chase_rule_market_on_a_channel_no_longer_skips():
+    # a channel saved with the legacy chase_rule "market" now follows outside_zone (default limit)
+    p = plan(VIP_SIG, 3608.8, 3609.0, chase_rule="market")
+    assert p.ok and p.order_type == "LIMIT" and p.entry == 3612
 
 
-def test_buy_now_zone_after_it_ran_is_skipped():
+def test_buy_now_zone_after_it_ran_waits_in_the_zone():
     assert parse_message(PROFIT).now
-    p = plan(PROFIT, 3548.3, 3548.6)                  # past TP1 3548
-    assert not p.ok and "too late" in p.reason
+    p = plan(PROFIT, 3548.3, 3548.6)                  # past TP1 3548: limit orders through the zone 3540-3544
+    assert p.ok and p.order_type in ("LAYER", "LIMIT")
+    assert all(l.get("kind", "LIMIT") != "MARKET" for l in p.legs)
+    assert not plan(PROFIT, 3548.3, 3548.6, outside_zone="market").ok
     assert plan(PROFIT, 3542.0, 3542.3).ok             # inside the zone: taken
 
 
-def test_recap_zone_skipped_where_the_channel_turns_it_on():
+def test_recap_zone_where_the_channel_turns_it_on():
     assert plan(QAS, 3860.0, 3860.5).ok                # default: a zone may be posted ahead on purpose
     p = plan(QAS, 3868.0, 3868.5, late_skip_zones=True)
+    assert p.ok and p.order_type in ("LAYER", "LIMIT")  # waits in the zone instead of skipping
+    p = plan(QAS, 3868.0, 3868.5, late_skip_zones=True, outside_zone="market")
     assert not p.ok and "too late" in p.reason
     assert plan(QAS, 3835.0, 3835.5, late_skip_zones=True).ok
 
@@ -72,9 +85,12 @@ def test_scalping_channels_small_miss_is_taken_by_default():
 
 
 
-def test_default_skips_only_past_tp1():
-    assert plan(VIP_SIG, 3609.3, 3609.5).ok               # 90% of the way: still taken
-    assert not plan(VIP_SIG, 3608.9, 3609.0).ok           # past TP1 3609: skipped
+def test_default_past_tp1_waits_at_the_entry():
+    p = plan(VIP_SIG, 3609.3, 3609.5)                     # 90% of the way, within the tolerance: market
+    assert p.ok and p.order_type == "MARKET"
+    p = plan(VIP_SIG, 3608.9, 3609.0)                     # past TP1 3609: a limit at the entry 3612
+    assert p.ok and p.order_type == "LIMIT" and p.entry == 3612
+    assert not plan(VIP_SIG, 3608.9, 3609.0, outside_zone="market").ok
 
 
 def test_last_leg_gets_the_farthest_target():

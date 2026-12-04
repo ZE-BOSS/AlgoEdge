@@ -221,7 +221,7 @@ async def channels(user_id: str, channel_ids: list[int] | None, start: datetime,
 
     from backend.copytrade import backtest as ctbt
     from backend.copytrade import mt5ops
-    from backend.copytrade.models import CopyTradeChannel, CopyTradeSettings, CopyTradeSignal
+    from backend.copytrade.models import CopyTradeChannel, CopyTradeSettings
     from backend.copytrade.replay import replay
     from backend.copytrade.rules import merge_rules, resolve_symbol
     from backend.data.database import async_session
@@ -240,21 +240,16 @@ async def channels(user_id: str, channel_ids: list[int] | None, start: datetime,
         await _note(progress, f"Copy channel {i + 1}/{len(chans)}: {title}", 0.55 + 0.35 * i / max(1, len(chans)))
         rules = merge_rules(st.rules if st else None, ch.rules)
         cfg = ctbt.settings_from_rules(rules)
-        msgs: dict[int, dict] = {}
-        async with async_session() as s:
-            for m in (await s.execute(select(CopyTradeSignal).where(
-                    CopyTradeSignal.channel_id == ch.id,
-                    CopyTradeSignal.created_at >= start.replace(tzinfo=None)))).scalars():
-                msgs[int(m.msg_id)] = {"id": int(m.msg_id), "date": m.created_at.replace(tzinfo=UTC).isoformat(),
-                                       "text": m.text or "", "reply_to": int(m.reply_to) if m.reply_to else None,
-                                       "from_admin": True}
+        hist: list[dict] = []
         try:
             h = await ctbt.channel_history(user_id, ch.chat_id, days)
-            for m in h.get("messages") or []:
-                msgs.setdefault(int(m["id"]), m)
+            hist = h.get("messages") or []
         except Exception as e:  # noqa: BLE001 - Telegram not connected: the copier's own store still counts
             logger.warning(f"[PF-REPORT] {title}: Telegram history unavailable ({e}); stored messages only")
-        allm = sorted((m for m in msgs.values() if datetime.fromisoformat(m["date"]) >= start), key=lambda m: m["date"])
+        # as the live copier saw them: first versions, corrections inside the edit window at their own time
+        seen, seen_counts = ctbt.as_seen_live(hist, await ctbt.store_rows_for(ch.id, start),
+                                              float(rules.get("edit_window_minutes") or 60))
+        allm = [m for m in seen if datetime.fromisoformat(m["date"]) >= start]
         sigs = ctbt.messages_to_signals(allm, cfg["only_admins"], cfg["follow"])
         src = f"COPY | {title}"
         risk_of[src] = float(rules.get("risk_pct") or 0)
@@ -285,7 +280,8 @@ async def channels(user_id: str, channel_ids: list[int] | None, start: datetime,
         trades += got
         n = len(got)
         info.append({"title": title, "risk_pct": risk_of[src], "messages": len(allm), "signals": len(sigs), "trades": n,
-                     "status": status, "first_message": allm[0]["date"][:10] if allm else None})
+                     "status": status, "first_message": allm[0]["date"][:10] if allm else None,
+                     "as_seen_live": seen_counts})
     return trades, risk_of, info
 
 

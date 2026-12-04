@@ -111,7 +111,7 @@ export const ACCOUNT_ONLY_KEYS = [
   'prop_firm', 'is_backtest', 'mt5_account', 'max_account_leverage',
   'max_margin_utilisation_pct', 'mt5_order_deviation_points', 'simulate_wicks',
   'stop_fill_model', 'stop_fill_lambda', 'stop_fill_seed',
-  'simulate_backtest_only_exits',
+  'simulate_backtest_only_exits', 'max_symbol_open_risk_pct',
 ];
 
 /** A one-line summary of what this slot will do, for the collapsed row. */

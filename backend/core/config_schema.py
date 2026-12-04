@@ -326,6 +326,17 @@ class RiskParams:
     entries on the same symbol even when pyramiding is allowed. 0 = disabled.
     """
 
+    # ── Shared instrument cap: strategies + copy trading (4 Dec 2026) ───────
+    max_symbol_open_risk_pct: float = 10.0
+    """
+    Cap on the total OPEN risk on one instrument, as % of balance, counting
+    EVERYTHING on the account: the strategy bot's positions, the copy-trader's
+    positions and pending orders, and manual trades (money to each stop). A new
+    strategy trade or copied signal that would take the instrument past this is
+    not placed. 25-27 Nov 2026: five or six gold sources lost on the same days
+    (one ~20% day). 0 = off. Live only - backtests are unaffected.
+    """
+
     # ── Portfolio governor (Phase 9 / Part 7 §7.4) ─────────────────────────
     max_cluster_risk_pct: float = 0.0
     """

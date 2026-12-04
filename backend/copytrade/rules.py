@@ -34,10 +34,13 @@ DEFAULT_RULES: dict[str, Any] = {
     "zone_entry": "layer",        # an entry ZONE: layer = limit orders spread through it (first fill -> TP1,
                                   # deepest -> last TP; already-reached levels fill at market); market = one entry now
     "market_tolerance_pct": 0.15, # a market signal is taken at market while price is within this % of the written entry
-    "chase_rule": "market",       # a MARKET signal whose price ran past the entry (but less than late_skip_frac
-                                  # of the way to TP1): market = take it now, limit = wait at the entry, skip
-    "late_skip_frac": 1.0,        # price already covered this share of the way from the written entry to TP1:
-                                  # the post is late or a recap - skip it whatever chase_rule says (0 = off).
+    "outside_zone": "limit",      # price is not at the signal's written entry / zone (it ran past it, the worse
+                                  # side): limit = wait there with limit orders, however far price has run - a late
+                                  # post is never skipped, it waits for the retest (4 Dec 2026); market = take it now
+                                  # unless late_skip_frac says it is too late; skip = do not take it
+    "chase_rule": "limit",        # legacy name of outside_zone (read only when outside_zone is not set)
+    "late_skip_frac": 1.0,        # with outside_zone = market: price already covered this share of the way from the
+                                  # written entry to TP1 - the post is late or a recap, skip it (0 = off).
                                   # A late fill turns TP1 into a coin-flip with breakeven right behind it.
                                   # Applies to single-price market calls and to zones written "BUY NOW 3544-40";
     "late_skip_zones": False,     # ...and to every zone when on (a channel that re-posts its VIP trades as
@@ -85,6 +88,11 @@ DEFAULT_RULES: dict[str, Any] = {
     "default_symbol": "",         # symbol for signals that don't name one ("Take Entry SELL 4430 ...")
     "allowed_symbols": [],        # canonical names; empty = everything
     "max_open_signals": 5,        # open signals at once (per channel)
+    "duplicate_window_minutes": 30,  # a signal from the same channel, same symbol and direction, with its stop or
+                                  # entry within duplicate_price_pct of a signal still open from the last N minutes
+                                  # is the same trade posted twice - skipped (27 Nov 2026: The Inner Circle SELL 3637
+                                  # and SELL 3640, both SL 3647, six minutes apart - taken twice, lost twice). 0 = off
+    "duplicate_price_pct": 0.15,
     "min_confidence": 0.8,
     # broker
     "symbol_map": {},             # canonical -> broker name, e.g. {"NAS100": "US Tech 100"}
@@ -246,6 +254,45 @@ def tighten_stop(sig: dict, quote: dict, rules: dict) -> tuple[dict, str | None]
     return out, note
 
 
+def duplicate_of(pd: dict, active: list, rules: dict, now) -> Any:
+    """The still-open signal `pd` repeats, or None. active: CopyTradeSignal-like rows (parsed, created_at, msg_id)
+    of the same channel. Add-ons ("ADD MORE BUY") are never duplicates - they add to the trade on purpose."""
+    win = float(rules.get("duplicate_window_minutes") or 0)
+    if win <= 0 or pd.get("add_on") or not pd.get("symbol") or not pd.get("side"):
+        return None
+    tol = float(rules.get("duplicate_price_pct") or 0.15) / 100.0
+
+    def ref(x):
+        e = x.get("entry")
+        if e is None and x.get("entry_low") is not None and x.get("entry_high") is not None:
+            e = (float(x["entry_low"]) + float(x["entry_high"])) / 2
+        return None if e is None else float(e)
+
+    e0, sl0 = ref(pd), pd.get("sl")
+    for a in sorted(active, key=lambda r: getattr(r, "created_at", None) or now, reverse=True):
+        ap = getattr(a, "parsed", None) or {}
+        t = getattr(a, "created_at", None)
+        if t is not None and (now - t).total_seconds() > win * 60:
+            continue
+        if ap.get("symbol") != pd.get("symbol") or ap.get("side") != pd.get("side"):
+            continue
+        e1, sl1 = ref(ap), ap.get("sl")
+        px = e0 or e1 or (float(sl0) if sl0 is not None else None)
+        if not px:
+            continue
+        same_sl = sl0 is not None and sl1 is not None and abs(float(sl0) - float(sl1)) <= px * tol
+        same_entry = e0 is not None and e1 is not None and abs(e0 - e1) <= px * tol
+        if same_sl or same_entry:
+            return a
+    return None
+
+
+def outside_zone_mode(rules: dict) -> str:
+    """limit / market / skip: what to do when price is not at the signal's entry or zone."""
+    m = str(rules.get("outside_zone") or rules.get("chase_rule") or "limit").lower()
+    return m if m in ("limit", "market", "skip") else "limit"
+
+
 def build_open_plan(sig: dict, quote: dict, spec: dict, balance: float, rules: dict,
                     broker_symbol: str) -> OpenPlan:
     sig, tight_note = tighten_stop(sig, quote, rules)
@@ -295,10 +342,17 @@ def _build_open_plan(sig: dict, quote: dict, spec: dict, balance: float, rules: 
     lo, hi = sig.get("entry_low"), sig.get("entry_high")
     tol = float(rules.get("market_tolerance_pct") or 0) / 100.0
 
+    mode = outside_zone_mode(rules)
+    force_limit = False
     late = _late(sig, mkt, s, rules, want)
     if late:
-        p.reason = late
-        return p
+        has_level = entry is not None or (lo is not None and hi is not None)
+        if mode == "limit" and has_level:
+            force_limit = True
+            p.notes.append("late post - waiting at the written entry with limit orders instead of skipping it")
+        else:
+            p.reason = late
+            return p
 
     if (rules.get("zone_entry", "layer") == "layer" and want in ("MARKET", "LIMIT")
             and lo is not None and hi is not None and float(hi) > float(lo)):
@@ -306,16 +360,18 @@ def _build_open_plan(sig: dict, quote: dict, spec: dict, balance: float, rules: 
 
     # ── where and how to enter ──
     if want == "MARKET":
+        if entry is None and lo is not None and hi is not None:
+            entry = float(hi) if buy else float(lo)          # a zone entered as one order: its near edge
         if entry is None:
             p.order_type, p.entry = "MARKET", mkt
         else:
             # the worst acceptable price: the far edge of the zone plus the tolerance
             edge = (hi if buy else lo) if (hi is not None and lo is not None) else entry
             limit_price = edge * (1 + s * tol)
-            if (mkt - limit_price) * s <= 0:
+            if (mkt - limit_price) * s <= 0 and not force_limit:
                 p.order_type, p.entry = "MARKET", mkt
             else:
-                rule = rules.get("chase_rule", "market")
+                rule = mode
                 if rule == "skip":
                     p.reason = f"price {mkt} ran past the entry {edge} by more than {tol*100:.2f}%"
                     return p
@@ -367,8 +423,19 @@ def _build_open_plan(sig: dict, quote: dict, spec: dict, balance: float, rules: 
     tps = [float(t) for t in (sig.get("tps") or []) if (float(t) - p.entry) * s > 0]
     passed = [float(t) for t in (sig.get("tps") or []) if (float(t) - p.entry) * s <= 0]
     if passed and rules.get("skip_if_tp1_passed", True) and p.order_type == "MARKET":
-        p.reason = f"price {p.entry} is already beyond TP1 {passed[0]}"
-        return p
+        written = sig.get("entry")
+        if written is None and lo is not None and hi is not None:
+            written = float(hi) if buy else float(lo)
+        if mode == "limit" and written is not None and (mkt - float(written)) * s > 0 \
+                and (float(sl) - float(written)) * s < 0:
+            # price is past the entry and already beyond TP1: not at the zone - wait at the entry instead
+            p.order_type, p.entry = "LIMIT", float(written)
+            p.notes.append(f"price {mkt} is already beyond TP1 {passed[0]} - waiting at the entry {written} with a limit order")
+            tps = [float(t) for t in (sig.get("tps") or []) if (float(t) - p.entry) * s > 0]
+            passed = [float(t) for t in (sig.get("tps") or []) if (float(t) - p.entry) * s <= 0]
+        else:
+            p.reason = f"price {p.entry} is already beyond TP1 {passed[0]}"
+            return p
     if passed:
         p.notes.append(f"dropped targets already passed: {passed}")
     tps = tps[: int(rules.get("max_legs") or 10)]
