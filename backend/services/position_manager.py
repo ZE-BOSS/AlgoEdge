@@ -32,6 +32,7 @@ class PositionManager:
         self.GHOST_GRACE_POLLS = 10           # require 10 consecutive polls (~200s) before marking ghost
         # parent trade id -> open time of the last closed bar its exits were replayed on
         self._last_exit_bar: dict = {}
+        self._kept_stop_note: dict[int, float] = {}  # tickets whose deliberate stop was left alone (logged once)
         self._primary_tf_by_strategy: dict = {}
         self._exit_risk_engines: dict = {}
         # UserConfig.magic_base — set by bot_service so the ownership gates
@@ -799,6 +800,16 @@ class PositionManager:
                 target = st.stop_loss + (float(live.price_open) - entry_px)
                 current = float(live.sl or 0.0)
                 tighter = (target > current + point / 2) if is_buy else (current == 0.0 or target < current - point / 2)
+                if tighter and current != 0.0 and not (st.be_applied or st.trail_applied):
+                    # The replay moved nothing (no break-even, no trail): its "stop" is only the signal's entry
+                    # stop. The stop on the broker was placed or set deliberately - a strategy's far crash stop
+                    # (QL_DipBuy) or the user's own manual move - so it is left alone. Re-imposing the signal
+                    # stop here dragged those stops forward every bar.
+                    if self._kept_stop_note.get(lp.mt5_ticket) != round(current, 6):
+                        self._kept_stop_note[lp.mt5_ticket] = round(current, 6)
+                        logger.info(f"[EXITS] {lp.mt5_ticket} ({trade.symbol}) keeps its stop {current}: no break-even "
+                                    f"or trail is due (the signal's entry stop {round(target, 5)} is not re-applied)")
+                    tighter = False
                 if tighter:
                     beyond = tick is not None and ((is_buy and target >= tick.bid) or (not is_buy and target <= tick.ask))
                     if beyond:
