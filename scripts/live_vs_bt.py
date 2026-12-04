@@ -55,6 +55,9 @@ async def live_side(user, start: datetime, slots: dict, chan_by_mod: dict) -> di
     out = {"deals_query": how or "none returned", "server_utc_offset_h": off,
            "balance_now": _r(getattr(acct, "balance", None)), "equity_now": _r(getattr(acct, "equity", None))}
     if not deals:
+        deals, how = await _deals_by_ticket(user, start, run_mt5, mt5)
+        out["deals_query"] = how
+    if not deals:
         return out
     pos = defaultdict(lambda: {"in": None, "out": [], "profit": 0.0, "vol": 0.0})
     cash = []
@@ -132,6 +135,38 @@ async def live_side(user, start: datetime, slots: dict, chan_by_mod: dict) -> di
     return out
 
 
+async def _deals_by_ticket(user, start: datetime, run_mt5, mt5):
+    """The bridge returns nothing for a date-range deal query on this terminal; per-position queries work (the copier
+    uses them). Tickets come from the bot's own records (Trade, TradePosition) and the copier's orders."""
+    from sqlalchemy import select
+
+    from backend.copytrade.models import CopyTradeOrder
+    from backend.data.database import async_session
+    from backend.data.models import Trade, TradePosition
+
+    tickets = set()
+    since = start.replace(tzinfo=None) - timedelta(days=1)
+    async with async_session() as s:
+        for t in (await s.execute(select(Trade).where(Trade.user_id == user.id, Trade.entry_time >= since))).scalars():
+            if t.mt5_ticket:
+                tickets.add(int(t.mt5_ticket))
+            for lp in (await s.execute(select(TradePosition).where(TradePosition.parent_trade_id == t.id))).scalars():
+                if lp.mt5_ticket:
+                    tickets.add(int(lp.mt5_ticket))
+        for o in (await s.execute(select(CopyTradeOrder).where(CopyTradeOrder.user_id == user.id,
+                                                              CopyTradeOrder.created_at >= since))).scalars():
+            if o.ticket:
+                tickets.add(int(o.ticket))
+    deals = []
+    for tk in sorted(tickets):
+        try:
+            d = await run_mt5(mt5.history_deals_get, position=tk)
+        except Exception:  # noqa: BLE001
+            d = None
+        deals.extend(d or [])
+    return deals, f"per ticket ({len(tickets)} tickets, {len(deals)} deals; manual trades not included)"
+
+
 async def skips(user_id: str, start: datetime) -> dict:
     from sqlalchemy import select
 
@@ -159,10 +194,11 @@ async def skips(user_id: str, start: datetime) -> dict:
                                                                 CopyTradeSignal.kind == "OPEN",
                                                                 CopyTradeSignal.created_at >= start.replace(tzinfo=None)))).scalars():
             k = names.get(g.channel_id, str(g.channel_id))
-            why = g.status if g.status in ("EXECUTED", "PARTIAL") else f"{g.status}: {(g.detail or '')[:60]}"
+            placed = g.status in ("EXECUTED", "PARTIAL", "CLOSED") or "legs placed" in (g.detail or "")
+            why = "TAKEN" if placed else f"{g.status}: {(g.detail or '')[:60]}"
             cs[k][why] += 1
-        out["copy"] = {k: {"total": sum(v.values()), "executed": v.get("EXECUTED", 0) + v.get("PARTIAL", 0),
-                           "why": [x for x in v.most_common(6) if not x[0].startswith(("EXECUTED", "PARTIAL"))][:4]}
+        out["copy"] = {k: {"open_msgs": sum(v.values()), "taken": v.get("TAKEN", 0),
+                           "not_taken": [x for x in v.most_common(8) if x[0] != "TAKEN"][:5]}
                        for k, v in cs.items()}
     return out
 
