@@ -20,6 +20,15 @@ from backend.risk.position_sizer import get_pip_size
 from backend.services.trade_ownership import is_bot_deal, is_bot_position
 from backend.utils.logger import get_logger
 
+
+def _is_tp_sync_close(comment, ticket) -> bool:
+    """A leg this instance closed because its tp_sync peer filled the take profit."""
+    try:
+        from backend.services.tp_sync import is_sync_close, tp_sync
+        return is_sync_close(comment) or int(ticket or 0) in tp_sync.closed_tickets
+    except Exception:  # noqa: BLE001
+        return False
+
 logger = get_logger(__name__)
 
 class PositionManager:
@@ -35,6 +44,8 @@ class PositionManager:
         self._kept_stop_note: dict[int, float] = {}  # tickets whose deliberate stop was left alone (logged once)
         self._primary_tf_by_strategy: dict = {}
         self._exit_risk_engines: dict = {}
+        self._signal_bar_cache: dict = {}     # trade id -> its signal's bar time (tp_sync key)
+        self._tp_sync_cleaned: float = 0.0
         # UserConfig.magic_base — set by bot_service so the ownership gates
         # below use the user's configured magic range, not just the default.
         self.magic_base: int = 1001
@@ -380,10 +391,15 @@ class PositionManager:
                             net_profit = exit_deal.profit + getattr(exit_deal, 'commission', 0.0) + getattr(exit_deal, 'swap', 0.0) + getattr(exit_deal, 'fee', 0.0)
 
                         reason = "CLOSED"
+                        _publish_tp = False
                         if exit_deal.reason == mt5.DEAL_REASON_SL:
                             reason = "TRAIL" if pos.be_applied else "SL"
                         elif exit_deal.reason == mt5.DEAL_REASON_TP:
                             reason = f"TP{pos.tp_level}" if pos.tp_level else "TP"
+                            _publish_tp = True
+                        elif _is_tp_sync_close(getattr(exit_deal, "comment", ""), pos.mt5_ticket):
+                            # closed here because the peer (demo) filled this leg's take profit
+                            reason = f"TP{pos.tp_level}_SYNC" if pos.tp_level else "TP_SYNC"
 
                         if pos.status != "CLOSED" or pos.pnl != net_profit:
                             pos.status = "CLOSED"
@@ -421,6 +437,9 @@ class PositionManager:
                         )
                         siblings = result2.scalars().all()
                         trade = await session.get(Trade, pos.parent_trade_id)
+                        if trade and _publish_tp and pos.status == "CLOSED":
+                            # Tell the instances that follow this one's take profits (tp_sync)
+                            await self._publish_tp(session, trade, pos, exit_deal)
                         if trade:
                             # Update realized P&L immediately
                             trade.pnl = sum(s.pnl for s in siblings if getattr(s, 'pnl', None) is not None)
@@ -575,11 +594,26 @@ class PositionManager:
                         continue
 
             # --- LIVE MANAGEMENT (Trailing & Standard BE & Manual Sync) ---
+            _tp_follow = False
+            try:
+                from backend.services.tp_sync import tp_sync as _tps
+                if _tps.following:
+                    _tps.refresh()
+                    _tp_follow = True
+                if _tps.enabled and _time.monotonic() - self._tp_sync_cleaned > 3600:
+                    self._tp_sync_cleaned = _time.monotonic()
+                    _tps.cleanup()
+            except Exception as _e:  # noqa: BLE001 - never stops position management
+                logger.warning(f"[TP_SYNC] refresh failed: {_e}")
             for pos in db_positions:
                 if pos.status == "CLOSED" or pos.mt5_ticket not in mt5_tickets:
                     continue
 
                 live_pos = mt5_tickets[pos.mt5_ticket]
+
+                # --- The peer (demo) filled this leg's take profit: close it here ---
+                if _tp_follow and await self._check_peer_tp(pos, live_pos, session):
+                    continue
                 
                 # Check for partial close (volume decreased but position is still open)
                 if live_pos.volume < pos.volume:
@@ -839,6 +873,77 @@ class PositionManager:
                     changed = True
         return changed
 
+
+    async def _signal_bar_time(self, session, trade_id) -> int | None:
+        """The bar time of the signal that opened this trade - with the strategy,
+        symbol and direction, the key both instances give the same trade."""
+        if trade_id in self._signal_bar_cache:
+            return self._signal_bar_cache[trade_id]
+        import calendar
+
+        from backend.data.models import Signal
+        row = (await session.execute(
+            select(Signal.signal_time).where(Signal.trade_id == trade_id).limit(1))).first()
+        bar = int(calendar.timegm(row[0].timetuple())) if row and row[0] else None
+        if bar is not None or len(self._signal_bar_cache) < 5000:
+            self._signal_bar_cache[trade_id] = bar
+        return bar
+
+    async def _publish_tp(self, session, trade, pos, exit_deal) -> None:
+        """This leg closed at its take profit: publish it for tp_sync followers."""
+        try:
+            from backend.services.tp_sync import tp_sync
+            if not tp_sync.enabled or not trade.strategy_id or str(trade.strategy_id).upper().startswith("MANUAL"):
+                return
+            bar = await self._signal_bar_time(session, trade.id)
+            if bar is None:
+                return
+            tp_sync.publish_strategy_tp(
+                strategy_id=trade.strategy_id, symbol=trade.symbol, direction=trade.direction, bar_time=bar,
+                tp_level=int(pos.tp_level or 1), tp_price=pos.take_profit, ticket=int(pos.mt5_ticket or 0),
+                deal_time=getattr(exit_deal, "time", None))
+        except Exception as e:  # noqa: BLE001 - publishing must never break the exit handler
+            logger.warning(f"[TP_SYNC] could not publish the take profit of {pos.mt5_ticket}: {e}")
+
+    async def _check_peer_tp(self, pos, live_pos, session) -> bool:
+        """tp_sync: the followed instance (demo) closed this trade's leg at its take
+        profit, and this one did not get there (wider spread). Close this leg at
+        market - only while it is in profit, only within the sync window, and only
+        if it was already open when demo's take profit filled. A demo stop does
+        nothing. True when the leg was closed."""
+        from backend.data.models import Trade
+        from backend.services.tp_sync import CLOSE_COMMENT, tp_sync
+        ticket = int(pos.mt5_ticket or 0)
+        if not ticket or tp_sync.is_done(ticket):
+            return False
+        try:
+            trade = await session.get(Trade, pos.parent_trade_id)
+            if trade is None or not trade.strategy_id or str(trade.strategy_id).upper().startswith("MANUAL"):
+                return False
+            bar = await self._signal_bar_time(session, trade.id)
+            if bar is None:
+                return False
+            rec = tp_sync.strategy_hit(trade.strategy_id, trade.symbol, trade.direction, bar)
+            if rec is None or int(pos.tp_level or 1) > int(rec.get("tp_level") or 0):
+                return False
+            if not tp_sync.opened_in_time(getattr(live_pos, "time", None), rec):
+                tp_sync.mark_done(ticket, closed=False)
+                logger.info(f"[TP_SYNC] {ticket} ({trade.symbol}) opened after {rec.get('instance')}'s TP"
+                            f"{rec.get('tp_level')} filled - left to its own target and stop")
+                return False
+            if float(getattr(live_pos, "profit", 0.0) or 0.0) <= 0.0:
+                return False  # not in profit now - looked at again next pass while the window lasts
+            from backend.mt5.order_manager import OrderManager
+            if await OrderManager.close_position(ticket, comment=f"{CLOSE_COMMENT} TP{rec.get('tp_level')}"):
+                tp_sync.mark_done(ticket, closed=True)
+                logger.info(f"[TP_SYNC] {ticket} ({trade.symbol} {trade.strategy_id} TP{pos.tp_level}) closed at "
+                            f"{getattr(live_pos, 'price_current', '?')}: {rec.get('instance')} filled TP"
+                            f"{rec.get('tp_level')} on the same trade")
+                return True
+            logger.warning(f"[TP_SYNC] {ticket} ({trade.symbol}): close for {rec.get('instance')}'s TP failed - retrying next pass")
+        except Exception as e:  # noqa: BLE001 - never stops position management
+            logger.warning(f"[TP_SYNC] peer take-profit check failed for {ticket}: {e}")
+        return False
 
     async def _check_vwap_hard_close(self, pos, live_pos, session, config) -> bool:
         """

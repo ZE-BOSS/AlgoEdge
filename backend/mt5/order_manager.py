@@ -408,8 +408,8 @@ class OrderManager:
         return True
 
     @staticmethod
-    async def close_position(ticket: int, deviation_points: int = 20) -> bool:
-        """Close an open position at market."""
+    async def close_position(ticket: int, deviation_points: int = 20, comment: str = "manual close") -> bool:
+        """Close an open position at market. `comment` is stamped on the closing deal."""
         logger.info(f"Closing position {ticket}")
         
         if not mt5:
@@ -451,7 +451,7 @@ class OrderManager:
             "price": float(price),
             "deviation": int(round(float(deviation_points or 0))),
             "magic": int(position.magic),
-            "comment": "manual close",
+            "comment": str(comment or "manual close")[:31],
             "type_time": int(mt5.ORDER_TIME_GTC),
             "type_filling": int(filling_type),
         }

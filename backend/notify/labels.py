@@ -32,6 +32,9 @@ def close_reason_label(reason: str | None, net_profit: float | None) -> str:
         if pnl > 0:
             return "Trailing Stop Hit (profit)" if r == "TRAIL" else "Stop Hit in Profit"
         return "Stop Loss Hit"
+    if r.startswith("TP") and r.endswith("_SYNC"):
+        level = r[2:-5]
+        return f"Take Profit {level} Hit on Demo - Closed Here" if level.isdigit() else "Take Profit Hit on Demo - Closed Here"
     if r.startswith("TP"):
         level = r[2:]
         return f"Take Profit {level} Hit" if level.isdigit() else "Take Profit Hit"

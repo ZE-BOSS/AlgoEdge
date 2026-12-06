@@ -901,6 +901,8 @@ class CopyTradeService:
         for r in rows:
             if r.status in ("OPEN", "PENDING"):
                 await self._refresh(r, live)
+        # demo -> live take-profit follow (services/tp_sync.py)
+        await self._tp_sync_round(root, rows, before)
         # pending orders past their expiry
         exp_h = float(rules.get("pending_expiry_hours") or 0)
         if exp_h > 0 and root.created_at and _now() - root.created_at > timedelta(hours=exp_h):
@@ -944,6 +946,57 @@ class CopyTradeService:
         if all(r.status not in LIVE_ORDER for r in rows):
             root.status = "CLOSED"
         await self._notify_round(s, root, ch, rules, snap, was_active)
+
+    async def _tp_sync_round(self, root: CopyTradeSignal, rows: list[CopyTradeOrder], before: dict) -> None:
+        """Publish this account's take-profit fills, and close a leg here when the
+        followed instance (demo) filled the take profit of the same signal's leg
+        and this account did not (its spread is wider). A demo stop does nothing.
+        Never raises: housekeeping goes on whatever happens here."""
+        try:
+            from backend.services.tp_sync import CLOSE_COMMENT, target_reached, tp_sync
+            if not tp_sync.enabled or not root.chat_id or not root.msg_id:
+                return
+            for r in rows:
+                if before.get(r.id) in ("OPEN", "PENDING") and r.status == "CLOSED" and r.ticket and r.tp \
+                        and int(r.ticket) not in tp_sync.closed_tickets and await self._closed_tp(int(r.ticket)):
+                    deal = await mt5ops.closed_deal(int(r.ticket)) or {}
+                    tp_sync.publish_copy_tp(chat_id=root.chat_id, msg_id=root.msg_id, side=r.side,
+                                            symbol=r.symbol, leg=r.leg, tp_price=float(r.tp),
+                                            ticket=int(r.ticket), deal_time=deal.get("time"))
+            if not tp_sync.following:
+                return
+            tp_sync.refresh()
+            for r in rows:
+                if r.status != "OPEN" or not r.ticket or not r.tp or tp_sync.is_done(int(r.ticket)):
+                    continue
+                hits = [h for h in tp_sync.copy_hits(root.chat_id, root.msg_id, r.side)
+                        if target_reached(r.side, r.tp, float(h["tp_price"]),
+                                          abs(float(h["tp_price"])) * 1e-6 + 1e-9)]
+                if not hits:
+                    continue
+                hit = max(hits, key=lambda h: abs(float(h["tp_price"]) - float(r.entry or h["tp_price"])))
+                pos = await mt5ops.get_position(int(r.ticket))
+                if pos is None:
+                    continue
+                if not tp_sync.opened_in_time(getattr(pos, "time", None), hit):
+                    tp_sync.mark_done(int(r.ticket), closed=False)
+                    logger.info(f"[TP_SYNC] copy leg {r.ticket} ({r.symbol}) opened after {hit.get('instance')}'s "
+                                f"TP {hit['tp_price']} filled - left to its own target and stop")
+                    continue
+                if float(getattr(pos, "profit", 0.0) or 0.0) <= 0.0:
+                    continue  # not in profit now - looked at again next round while the window lasts
+                ok, why = await mt5ops.close_volume(int(r.ticket), None, comment=f"{CLOSE_COMMENT} TP{r.leg}")
+                if ok:
+                    tp_sync.mark_done(int(r.ticket), closed=True)
+                    self._tp_closed[int(r.ticket)] = True     # counts as its take profit (breakeven after TPn, ...)
+                    r.status = "CLOSED"
+                    r.detail = (r.detail or "") + f" | closed: {hit.get('instance')} filled TP {hit['tp_price']}"
+                    logger.info(f"[TP_SYNC] copy leg {r.ticket} ({r.symbol} TP{r.leg} {r.tp}) closed: "
+                                f"{hit.get('instance')} filled TP {hit['tp_price']} on the same signal")
+                else:
+                    logger.warning(f"[TP_SYNC] copy leg {r.ticket}: close failed ({why}) - retrying next round")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[TP_SYNC] copy round failed for signal {getattr(root, 'id', '?')}: {e}")
 
     @staticmethod
     def _tp_ahead(tp, side: str, q: dict) -> bool:

@@ -218,7 +218,7 @@ async def cancel_order(ticket: int) -> tuple[bool, str]:
     return ok, detail
 
 
-async def close_volume(ticket: int, volume: float | None = None) -> tuple[bool, str]:
+async def close_volume(ticket: int, volume: float | None = None, comment: str = "AE_CT close") -> tuple[bool, str]:
     """Close `volume` lots of a position (all of it when None)."""
     pos = await get_position(ticket)
     if pos is None:
@@ -237,14 +237,14 @@ async def close_volume(ticket: int, volume: float | None = None) -> tuple[bool, 
         "action": int(mt5.TRADE_ACTION_DEAL), "symbol": str(pos.symbol), "volume": float(vol),
         "type": int(mt5.ORDER_TYPE_SELL if buy else mt5.ORDER_TYPE_BUY), "position": int(ticket),
         "price": float(q["bid"] if buy else q["ask"]), "deviation": 50, "magic": int(pos.magic),
-        "comment": "AE_CT close", "type_time": int(mt5.ORDER_TIME_GTC), "type_filling": _filling(spec.get("_info")),
+        "comment": str(comment or "AE_CT close")[:31], "type_time": int(mt5.ORDER_TIME_GTC), "type_filling": _filling(spec.get("_info")),
     })
     if not ok and res is not None and res.retcode == 10030:
         ok, detail, res = await _send({**{
             "action": int(mt5.TRADE_ACTION_DEAL), "symbol": str(pos.symbol), "volume": float(vol),
             "type": int(mt5.ORDER_TYPE_SELL if buy else mt5.ORDER_TYPE_BUY), "position": int(ticket),
             "price": float(q["bid"] if buy else q["ask"]), "deviation": 50, "magic": int(pos.magic),
-            "comment": "AE_CT close", "type_time": int(mt5.ORDER_TIME_GTC)},
+            "comment": str(comment or "AE_CT close")[:31], "type_time": int(mt5.ORDER_TIME_GTC)},
             "type_filling": int(mt5.ORDER_FILLING_RETURN)})
     return ok, detail
 
@@ -376,7 +376,8 @@ async def closed_deal(ticket: int) -> dict | None:
     last = exits[-1]
     from backend.copytrade.notify import DEAL_REASON
     return {"net": round(net, 2), "price": float(getattr(last, "price", 0) or 0) or None,
-            "reason": DEAL_REASON.get(int(getattr(last, "reason", -1)), "closed")}
+            "reason": DEAL_REASON.get(int(getattr(last, "reason", -1)), "closed"),
+            "time": float(getattr(last, "time", 0) or 0) or None}
 
 
 async def account_summary() -> dict | None:
