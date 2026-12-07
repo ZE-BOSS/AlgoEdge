@@ -99,6 +99,16 @@ def test_bad_base_lists_are_refused():
         _spec(base_strategies=("ORB_v1", "NoSuch_v9"))
 
 
+# -- training -----------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def episode():
+    from backend.rl import train as T
+    spec = _spec(base_strategies=BASES)
+    return spec, T.build_episodes(spec, {"EURUSD": _tiny_frame(n=9000)})[0]
+
+
 def test_the_episode_carries_setups_from_every_strategy(episode):
     spec, data = episode
     names = {s["strategy_name"] for sigs in data.base_multi.values() for s in sigs}

@@ -42,17 +42,12 @@ def simulate(ticks: Iterable[tuple[float, float, float]], release_ts: float, r: 
     step, off = float(r["step"]), float(r["first_offset"])
     isl, trd, trs, tst = float(r["initial_sl"]), float(r["trail_distance"]), float(r["trail_start"]), float(r["trail_step"])
 
-    def grid(mid: float, sides=("B", "S")) -> list[list]:
-        g = []
-        for i, v in enumerate(L):
-            if "B" in sides:
-                g.append(["B", mid + off + i * step, v])
-            if "S" in sides:
-                g.append(["S", mid - off - i * step, v])
-        return g
+    def grid(mid: float, side: str) -> list[list]:
+        # nearest first: buys climb away from the price, sells fall away from it
+        return [[mid + off + i * step if side == "B" else mid - off - i * step, v] for i, v in enumerate(L)]
 
     b0, a0 = before[-1][1], before[-1][2]
-    pend = grid((b0 + a0) / 2)
+    buys, sells = grid((b0 + a0) / 2, "B"), grid((b0 + a0) / 2, "S")
     spread_at_place = a0 - b0
     pos: list[list] = []                    # side, entry, lot, stop, last stop move time, best price
     realised = 0.0
@@ -76,24 +71,30 @@ def simulate(ticks: Iterable[tuple[float, float, float]], release_ts: float, r: 
         mid = (bid + ask) / 2
         hi, lo = max(hi, mid), min(lo, mid)
         slip = slip_news if 0 <= t - release_ts < 60 else slip_norm
-        if t >= t_cancel and pend:
-            pend = []
-        # fills
-        keep = []
-        for o in pend:
-            s, px, v = o
-            if (s == "B" and ask >= px) or (s == "S" and bid <= px):
-                if reject and 0 <= t - release_ts < 60 and rnd.random() < reject:
-                    continue                                    # requote / off quotes: the order is gone
-                e = (max(px, ask) + slip) if s == "B" else (min(px, bid) - slip)
-                pos.append([s, e, v, (e - isl) if s == "B" else (e + isl), t, e])
-                fills[s] += 1
-                first_side = first_side or s
-            else:
-                keep.append(o)
-        pend = keep
+        if t >= t_cancel and (buys or sells):
+            buys, sells = [], []
+        # fills: only the nearest order of each side can be reached first
+        while buys and ask >= buys[0][0]:
+            px, v = buys.pop(0)
+            if reject and 0 <= t - release_ts < 60 and rnd.random() < reject:
+                continue                                        # requote / off quotes: the order is gone
+            e = max(px, ask) + slip
+            pos.append(["B", e, v, e - isl, t, e])
+            fills["B"] += 1
+            first_side = first_side or "B"
+        while sells and bid <= sells[0][0]:
+            px, v = sells.pop(0)
+            if reject and 0 <= t - release_ts < 60 and rnd.random() < reject:
+                continue
+            e = min(px, bid) - slip
+            pos.append(["S", e, v, e + isl, t, e])
+            fills["S"] += 1
+            first_side = first_side or "S"
         if r["opposite"] == "cancel_first" and first_side and not rearmed:
-            pend = [o for o in pend if o[0] == first_side]
+            if first_side == "B":
+                sells = []
+            else:
+                buys = []
         # stops: trail, then check
         still = []
         for p in pos:
@@ -116,8 +117,10 @@ def simulate(ticks: Iterable[tuple[float, float, float]], release_ts: float, r: 
         pos = still
         if (r["opposite"] == "cancel_first" and r.get("rearm_after_reversal") and first_side and not rearmed
                 and not pos and fills[first_side] and t < t_cancel):
-            other = "S" if first_side == "B" else "B"
-            pend = grid(mid, (other,))
+            if first_side == "B":
+                sells = grid(mid, "S")
+            else:
+                buys = grid(mid, "B")
             rearmed = True
         flo = sum(((bid - e) if s == "B" else (e - ask)) * v * contract for s, e, v, *_ in pos)
         worst_float = min(worst_float, realised + flo)

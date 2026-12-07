@@ -63,7 +63,8 @@ def _ensure(mt5) -> bool:
         return False
     _last_init = time.monotonic()
     try:
-        _init_ok = bool(mt5.initialize())
+        # pinned to the news terminal's own install (its Wine prefix holds only that one)
+        _init_ok = bool(mt5.initialize(path=os.environ.get("NEWS_MT5_TERMINAL", r"C:\Program Files\MetaTrader 5\terminal64.exe")))
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[NEWS] news terminal initialize failed: {e}")
         _init_ok = False
