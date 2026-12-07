@@ -35,11 +35,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(HERE))
 UTC = timezone.utc
-
+# the instance app (cwd, PYTHONPATH=.) provides backend - import it before port_full puts this checkout on the path
+import backend  # noqa: E402,F401
+sys.path.append(str(HERE))
 import port_full as PF  # noqa: E402
 
 

@@ -13,8 +13,7 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+# the instance app (cwd, PYTHONPATH=.) provides backend - not this checkout
 
 SYMBOLS = ["XAUUSD", "US Tech 100", "Volatility 90 (1s) Index", "Wall Street 30"]
 
