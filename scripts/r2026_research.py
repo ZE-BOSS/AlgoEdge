@@ -210,12 +210,16 @@ def trade_money(t: dict, eq: float, risk_pct: float, spec: dict | None, floor_on
     budget = eq * risk_pct / 100.0
     if notional and t.get("entry") and t.get("exit_px"):
         ret = (float(t["exit_px"]) - float(t["entry"])) / float(t["entry"]) * (1 if t["side"] in ("BUY", "LONG") else -1)
-        pnl = eq * ret
-        return eq * 0.10, pnl        # 1x balance, 10% crash stop
+        notional_ = eq
+        if spec and spec.get("volume_max") and spec.get("trade_tick_size") and spec.get("trade_tick_value"):
+            per_lot = float(t["entry"]) / float(spec["trade_tick_size"]) * float(spec["trade_tick_value"])
+            notional_ = min(eq, float(spec["volume_max"]) * per_lot)
+        return notional_ * 0.10, notional_ * ret        # 1x balance (up to the broker's max lot), 10% crash stop
     if not spec:
         return budget, t["r"] * budget
     vmin = float(spec.get("volume_min") or 0.01)
     step = float(spec.get("volume_step") or vmin)
+    vmax = float(spec.get("volume_max") or 0) or 1e9
     if t["kind"] == "copy":
         loss1 = lpl(spec, t["risk_px"])
         if loss1 <= 0:
@@ -229,7 +233,7 @@ def trade_money(t: dict, eq: float, risk_pct: float, spec: dict | None, floor_on
         for k, (wi, ri) in enumerate(zip(w, lr)):
             if k < len(filled) and not filled[k]:
                 continue
-            v = floor_step(tot * wi / s, step)
+            v = min(floor_step(tot * wi / s, step), vmax)
             if v < vmin:
                 if not floor_on:
                     continue
@@ -241,7 +245,7 @@ def trade_money(t: dict, eq: float, risk_pct: float, spec: dict | None, floor_on
     loss1 = lpl(spec, dist)
     if loss1 <= 0:
         return budget, t["r"] * budget
-    v = floor_step(budget / loss1, step)
+    v = min(floor_step(budget / loss1, step), vmax)
     if v < vmin:
         if not floor_on:
             return 0.0, 0.0
@@ -648,8 +652,8 @@ async def main_async(a) -> int:
 
     # ── task 1: entry features ──
     t1 = None
-    if bars is not None:
-        import MetaTrader5 as mt5_
+    if True:
+        bars = bars or {}
         m5 = {}
         for sym in {t["symbol"] for t in done}:
             b = bars.get(sym)
