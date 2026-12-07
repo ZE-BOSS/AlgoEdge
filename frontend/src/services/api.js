@@ -356,7 +356,6 @@ export const getParameterSchema = () => api.get('/config/parameter_schema');
 
 export const getFundProviders = () => api.get('/fundamentals/providers');
 export const selectFundProvider = (data) => api.post('/fundamentals/providers/select', data);
-export const getOrderFlow = (params) => api.get('/fundamentals/orderflow', { params });
 export const getOrderBook = (params) => api.get('/fundamentals/orderbook', { params });
 export const getCorrelation = (params) => api.get('/fundamentals/correlation', { params });
 export const getOptionsChain = (params) => api.get('/fundamentals/options', { params });
@@ -367,7 +366,6 @@ export const getFundHealth = () => api.get('/fundamentals/health');
 // ── Strategy Factory [Phase 14 Stream 3] ──────────────────────────────────
 
 /** List all registered + generated strategies with status metadata. */
-export const listFactoryStrategies = () => api.get('/strategy-factory/strategies');
 
 // [L1] Per-strategy exit/session defaults, derived from the Phase 3 measurements.
 // Trailing and session gating are NOT account-level settings: the trailing sweep
@@ -376,13 +374,8 @@ export const listFactoryStrategies = () => api.get('/strategy-factory/strategies
 // the measured-best values for whichever strategy is selected.
 export const getStrategyDefaults = () => api.get('/strategy-factory/strategy-defaults');
 /** Scaffold a new strategy from a spec object. */
-export const generateStrategy = (data) => api.post('/strategy-factory/generate', data);
 /** Activate a generated strategy: commit to dev branch, open GitHub PR. */
-export const activateStrategy = (strategyId, data = {}) =>
-  api.post(`/strategy-factory/activate/${strategyId}`, data);
 /** Delete a generated (non-live) strategy scaffold. */
-export const deleteStrategy = (strategyId) =>
-  api.delete(`/strategy-factory/${strategyId}`);
 
 // ── Investors (admin) — investor platform Phase 2 ───────────────────────────
 // Money and units arrive as STRINGS and are sent back as strings: a JSON number
@@ -482,87 +475,11 @@ export default api;
 // `approveCharter` is the one that matters: it is the only way an agent ever
 // reaches a live slot, and the server refuses it unless a validation report
 // exists, so the button cannot sign off an intention.
-const RL = '/rl';
-export const rl = {
-  features: () => api.get(`${RL}/features`),
-  strategies: () => api.get(`${RL}/strategies`),
-  // How far back the terminal carries a symbol, so a training
-  // window can be chosen rather than discovered by failing.
-  // 3 minutes, not the 60 s client default: the FIRST deep read of a symbol
-  // makes the terminal download that history from the broker, measured at
-  // 25 s for XAUUSD M15 and longer for a symbol it holds nothing for yet.
-  // Aborting that looks to the user like the server is broken.
-  mt5Range: (symbol, timeframe) => api.get(`${RL}/mt5-range`,
-    { params: { symbol, timeframe }, timeout: 180000 }),
-  // What a spec WOULD be, for a form that has not been submitted. One
-  // source of wording for the create screen and the saved agent.
-  describe: (data) => api.post(`${RL}/describe`, data),
-  leakcheck: () => api.get(`${RL}/leakcheck`),
-
-  list: (params) => api.get(`${RL}/agents`, { params }),
-  create: (data) => api.post(`${RL}/agents`, data),
-  get: (id) => api.get(`${RL}/agents/${id}`),
-  clone: (id, data) => api.post(`${RL}/agents/${id}/clone`, data),
-  // One full engine re-run per input, so it can take minutes.
-  contributions: (id, data) => api.post(`${RL}/agents/${id}/contributions`, data,
-    { timeout: 1800000 }),
-  // Everything needed to judge a run, as one file. Long timeout: it reads
-  // the worker's training record off disk, which on a 150-job run is large.
-  exportAgent: (id) => api.get(`${RL}/agents/${id}/export`, { timeout: 180000 }),
-
-  // A dataset is validated hard on upload: a file whose intervals do not match
-  // its timeframe, or whose highs do not contain its closes, comes back as a
-  // 400 with the reason rather than being quietly repaired.
-  upload: (file, params) => {
-    const body = new FormData();
-    body.append('file', file);
-    // The server accepts up to 200 MB; the client default is 60 s. A 25 MB
-    // bar file - 400,000 M5 bars, an ordinary request here - cannot cross a
-    // home connection in 60 s, so the upload aborted client-side and the
-    // page showed a bare network error while the POST was still in flight.
-    return api.post(`${RL}/datasets/upload`, body, {
-      params, headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 15 * 60 * 1000,
-    });
-  },
-  overlap: (data) => api.post(`${RL}/overlap`, data),
-
-  train: (id, data) => api.post(`${RL}/agents/${id}/train`, data),
-  progress: (id) => api.get(`${RL}/agents/${id}/progress`),
-  cancel: (id) => api.post(`${RL}/agents/${id}/cancel`),
-  // For a run whose process died: the row still says TRAINING and
-  // nothing else ever writes it back.
-  resetTraining: (id) => api.post(`${RL}/agents/${id}/reset-training`),
-  // Refused for an APPROVED charter, and while a run is alive.
-  remove: (id) => api.delete(`${RL}/agents/${id}`),
-  collect: (id) => api.post(`${RL}/agents/${id}/collect`),
-  distil: (id, data) => api.post(`${RL}/agents/${id}/distil`, data),
-  validate: (id, data) => api.post(`${RL}/agents/${id}/validate`, data),
-
-  propose: (id) => api.post(`${RL}/agents/${id}/charter/propose`),
-  approveCharter: (id, data = {}) => api.post(`${RL}/agents/${id}/charter/approve`, data),
-  rejectCharter: (id, data) => api.post(`${RL}/agents/${id}/charter/reject`, data),
-  approveProposal: (pid) => api.post(`${RL}/proposals/${pid}/approve`),
-  rejectProposal: (pid, data) => api.post(`${RL}/proposals/${pid}/reject`, data),
-
-  adherence: (id, days) => api.get(`${RL}/agents/${id}/adherence`, { params: { days } }),
-  unsuspend: (id) => api.post(`${RL}/agents/${id}/unsuspend`),
-  suspensions: () => api.get(`${RL}/suspensions`),
-};
 
 // ── Kronos (forecast model) ────────────────────────────────────────────────
 //
 // Every model run is a job in its own low-priority server process; these
 // calls only start, poll and cancel jobs and read results.
-const KRONOS = '/kronos';
-export const kronos = {
-  status: () => api.get(`${KRONOS}/status`),
-  jobs: () => api.get(`${KRONOS}/jobs`),
-  job: (id) => api.get(`${KRONOS}/jobs/${id}`),
-  start: (data) => api.post(`${KRONOS}/jobs`, data),
-  cancel: (id) => api.post(`${KRONOS}/jobs/${id}/cancel`),
-  results: () => api.get(`${KRONOS}/results`),
-};
 
 // ── Copy trading (Telegram signal channels) ────────────────────────────────
 const CT = '/copytrade';

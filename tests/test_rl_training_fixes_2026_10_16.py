@@ -12,7 +12,7 @@ import math
 import numpy as np
 import pytest
 
-from tests.test_rl_training_liveness import _tiny_frame
+from tests._rl_helpers import _tiny_frame
 
 
 def _spec(**kw):
@@ -336,35 +336,6 @@ def test_the_api_process_still_writes_the_shared_files():
 
 
 # -- export -------------------------------------------------------------------
-
-
-def test_the_export_survives_an_unscoreable_iteration():
-    """History holds -inf for an evaluation with too few trades; a JSONResponse
-    refuses it, and the export 500'd (VPS log, 2026-10-16)."""
-    from fastapi.responses import JSONResponse
-
-    from backend.api.routes.rl import _json_safe
-
-    payload = {"training": {"results": [{"history": [{"eval": -math.inf},
-                                                     {"eval": 0.25},
-                                                     {"x": math.nan}]}]}}
-    safe = _json_safe(payload)
-    JSONResponse(safe)                                  # must not raise
-    h = safe["training"]["results"][0]["history"]
-    assert h[0]["eval"] == "-inf" and h[1]["eval"] == 0.25 and h[2]["x"] == "nan"
-
-
-def test_every_rl_route_survives_non_finite_numbers():
-    """A collected agent's training history holds -inf; GET /agents/{id} -
-    what the Agents page polls - 500'd on it, so the page never loaded again."""
-    from backend.api.routes import rl as R
-
-    assert R.router.default_response_class is R._SafeJSONResponse
-    body = json.loads(R._SafeJSONResponse({"history": [{"eval": -math.inf}]}).body)
-    assert body["history"][0]["eval"] == "-inf"
-
-
-# -- capacity -----------------------------------------------------------------
 
 
 def test_capacity_reserves_cores_and_splits_between_agents(monkeypatch):

@@ -196,24 +196,6 @@ STRATEGY_DEFAULTS: dict[str, dict[str, Any]] = {
             "ONLY strategy in this book still positive on FundedNext's bars (+0.056R, t +1.73)."
         ),
     },
-    # Kronos' confident direction call (strategies/strategy_kronos). Measured
-    # with ONE target at 6R that rarely fills - trades end on the 10-bar time
-    # exit - so the account's multi-TP grid must not apply: blended with TP1 at
-    # 1R it came out below min_rr 3.0 and the risk engine refused EVERY signal
-    # in the first app backtest (2026-10-19).
-    "KRONOS_v1": {
-        "tp_count": 1,
-        "tp1_rr": 6.0,
-        "be_mode": "NONE",
-        "trail_method_tp1": "NONE",
-        "trail_mode": "NONE",
-        "evidence": (
-            "research/kronos/FINDINGS-2026-10-19.md 6b: SPX500 H1 FundedNext Feb 2025 -> Oct 2026, "
-            "4-of-5 paths agree, 10-bar hold, 2xATR stop, app engine with swap: 440 trades, "
-            "+0.152R, t 2.77, PF 1.39; positive in both halves; beat 30/30 random-direction runs. "
-            "Best of 12 symbols tested and NDX100 was negative: a forward-test candidate."
-        ),
-    },
     # ── roboquant.dev templates, replicated 2026-10-19 ───────────────────────
     # Each template's own exit, ONE target at its own R:R, no break-even or
     # trail - the account TP grid would re-shape every one of them. Three use

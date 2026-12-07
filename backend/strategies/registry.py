@@ -29,7 +29,6 @@ def _load_strategies():
         import backend.strategies.strategy_fib.engine  # noqa: F401  (fib pullback in trend, 2026-10-25)
         import backend.strategies.strategy_overnight.engine  # noqa: F401
         import backend.strategies.strategy_spike_resumption.engine  # noqa: F401
-        import backend.strategies.strategy_kronos.engine  # noqa: F401  (reads forecasts; never imports torch)
         import backend.strategies.strategy_roboquant.engine  # noqa: F401  (five roboquant.dev templates)
         import backend.strategies.strategy_roboquant.engine_more  # noqa: F401  (nine more, 2026-10-20)
         import backend.strategies.strategy_roboquant.engine_quant  # noqa: F401  (quant lab, 2026-11-21)

@@ -68,7 +68,6 @@ def _top_level_keys(literal: str) -> set[str]:
 
 
 @pytest.mark.parametrize("page,pattern", [
-    ("pages/StrategyLab.jsx", r"\brunBacktest\(\s*\{"),
     ("pages/Backtester.jsx", r"\bconst payload\s*=\s*\{"),
 ])
 def test_every_key_sent_to_the_backtest_route_is_a_real_field(page, pattern):
@@ -87,23 +86,3 @@ def test_every_key_sent_to_the_backtest_route_is_a_real_field(page, pattern):
                 f"{page} sends '{key}' to {fn}, which BacktestRequest does not "
                 f"declare. Pydantic ignores it, so the run proceeds on defaults "
                 f"and reports them as your settings.")
-
-
-def test_strategy_parameters_travel_under_the_one_field_that_exists():
-    assert "strategy_params" in FIELDS
-    lab = (FRONTEND / "pages/StrategyLab.jsx").read_text(encoding="utf-8")
-    assert "strategy_params: params" in lab, "the Lab must send strategy_params"
-    assert "[strategy.group]: params" not in lab, "the group-keyed block is the bug"
-
-
-def test_promoted_configs_land_where_the_backtester_reads_them():
-    """"Promote" writes to localStorage for the Backtester to restore. It has to
-    use the key the Backtester actually merges (NESTED_FORM_KEYS), or the
-    parameters are dropped a second time on the way in."""
-    lab = (FRONTEND / "pages/StrategyLab.jsx").read_text(encoding="utf-8")
-    bt = (FRONTEND / "pages/Backtester.jsx").read_text(encoding="utf-8")
-    nested = re.search(r"NESTED_FORM_KEYS\s*=\s*\[(.*?)\]", bt, re.S).group(1)
-    nested_keys = set(re.findall(r"'([^']+)'", nested))
-    assert "slot_strategy_params" in nested_keys
-    assert "slot_strategy_params:" in lab, "promote must write slot_strategy_params"
-    assert "[strategy.group]:" not in lab, "a group-keyed block is not read on either side"

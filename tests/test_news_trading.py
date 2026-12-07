@@ -1,0 +1,227 @@
+"""News trading: rules, the tick simulation, the calendar, and the API (terminal and data stubbed)."""
+import asyncio
+import time
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.news import backtest as NBT
+from backend.news import calendar as C
+from backend.news import rules as R
+from backend.news import sim as S
+
+UTC = timezone.utc
+T0 = 1_000_000.0
+
+
+def _path(moves, start=100.0, spread=0.3, dt=15):
+    """Quiet ticks for 10 minutes, then `moves` (price offsets from start) one per dt seconds from the release."""
+    pts = [(T0 - 600 + i * 15, start, start + 0.16) for i in range(40)]
+    for k, m in enumerate(moves):
+        pts.append((T0 + k * dt, start + m, start + m + spread))
+    return pts
+
+
+def test_rules_merge_validate_and_instruments():
+    r = R.merge({"levels": 5, "nonsense": 1, "instruments": [{"symbol": "XAUUSD"}, {"symbol": "US Tech 100", "step": 5,
+                                                                                       "enabled": False}]})
+    assert r["levels"] == 5 and "nonsense" not in r and R.validate(r) == []
+    insts = R.enabled_instruments(r)
+    assert [i["symbol"] for i in insts] == ["XAUUSD"] and insts[0]["levels"] == 5
+    bad = R.merge({"lead_seconds": 2, "ladder": "zigzag", "instruments": [{"symbol": "X", "step": -1}]})
+    errs = " ".join(R.validate(bad))
+    assert "lead_seconds" in errs and "ladder" in errs and "X: step" in errs
+    assert R.merge({})["events"] == ["ALL"]
+
+
+def test_lot_ladders_and_sizing():
+    r = R.merge({"levels": 6})
+    assert R.lots(r, 0.01) == [0.01, 0.01, 0.02, 0.02, 0.04, 0.04]
+    assert R.lots(dict(r, ladder="double"), 0.01) == [0.01, 0.02, 0.04, 0.08, 0.16, 0.32]
+    assert R.lots(dict(r, ladder="flat"), 0.01) == [0.01] * 6
+    assert R.lots(dict(r, ladder="custom", custom_lots=[1, 3]), 0.01) == [0.01, 0.03, 0.03, 0.03, 0.03, 0.03]
+    assert R.lots(r, 0.001, vol_min=0.01) == [0.01] * 6          # never below the broker minimum
+    wc = R.worst_case_per_side(r, R.lots(r, 0.01), 100)
+    assert wc == pytest.approx(0.14 * 100 * 5.5)
+    base = R.auto_base_lot(dict(r, sizing="risk", risk_pct=50), 1000, 100, 0.01, 0.01, 100)
+    assert R.worst_case_per_side(r, R.lots(r, base), 100) <= 500 + 1e-6
+    assert R.worst_case_per_side(r, R.lots(r, base + 0.01), 100) > 500
+
+
+def test_a_clean_one_way_release_makes_money_and_trails():
+    r = R.merge({"levels": 10, "trail_distance": 5, "initial_sl": 5})
+    res = S.simulate(_path([min(40, k * 2) for k in range(120)]), T0, r, 0.01)
+    assert res["fills_buy"] == 10 and res["fills_sell"] == 0 and res["pnl"] > 0
+    assert res["move_up"] == pytest.approx(40.07, abs=0.2)
+
+
+def test_whipsaw_costs_money_with_flat_lots():
+    # up 6 (buys fill) then straight back down through the stops and on below (sells fill), then back to start
+    mv = [0, 2, 4, 6, 4, 2, 0, -2, -4, -6, -4, -2, 0, 2] + [2] * 50
+    r = R.merge({"levels": 5, "ladder": "flat", "trail_distance": 3, "initial_sl": 3})
+    res = S.simulate(_path(mv), T0, r, 0.01)
+    assert res["fills_buy"] > 0 and res["fills_sell"] > 0 and res["pnl"] < 0
+
+
+def test_cancel_first_and_rearm():
+    mv = [0, 3, 6, 3, 0, -3, -8, -15, -20] + [-20] * 40
+    base = R.merge({"levels": 5, "trail_distance": 3, "initial_sl": 3, "opposite": "cancel_first"})
+    no = S.simulate(_path(mv), T0, base, 0.01)
+    assert no["fills_sell"] == 0 and not no["rearmed"]
+    yes = S.simulate(_path(mv), T0, dict(base, rearm_after_reversal=True), 0.01)
+    assert yes["rearmed"] and yes["fills_sell"] > 0
+    keep = S.simulate(_path(mv), T0, dict(base, opposite="keep"), 0.01)
+    assert keep["fills_sell"] > 0
+
+
+def test_slow_stop_updates_and_rejections_change_the_result():
+    mv = [min(30, k * 3) for k in range(12)] + [30 - k * 2 for k in range(15)] + [0] * 30
+    r = R.merge({"levels": 10, "trail_distance": 5, "initial_sl": 5})
+    fast = S.simulate(_path(mv), T0, r, 0.01)
+    slow = S.simulate(_path(mv), T0, r, 0.01, lag=60)
+    assert fast["pnl"] > slow["pnl"]
+    rej = S.simulate(_path(mv), T0, r, 0.01, reject=1.0)
+    assert rej["fills_buy"] < fast["fills_buy"]          # orders hit in the release minute are gone
+
+
+def test_no_ticks_before_the_grid_time_is_no_result():
+    assert S.simulate([(T0 + 1, 1, 1.1)], T0, R.merge({}), 0.01) is None
+
+
+def test_summary():
+    s = S.summarise([{"pnl": 10, "worst_float": -5, "max_lots": 1}, None, {"pnl": -4, "worst_float": -9, "max_lots": 2}], 100)
+    assert s["events"] == 2 and s["net"] == 6 and s["in_profit"] == 1 and s["profit_factor"] == 2.5
+    assert s["worst_open_loss"] == -9 and s["max_drawdown"] == 4 and s["return_pct"] == 6.0
+
+
+def test_calendar_kinds_and_dates():
+    assert C.kind_of("Non-Farm Employment Change") == "NFP" and C.kind_of("Core CPI m/m") == "CPI"
+    assert C.kind_of("Federal Funds Rate") == "FOMC" and C.kind_of("ISM Manufacturing PMI") == "ISM"
+    assert C.kind_of("Something else") == "OTHER"
+    assert C.selected("PPI", ["ALL"]) and C.selected("CPI", ["CPI", "NFP"]) and not C.selected("PPI", ["NFP"])
+    # the BLS rule reproduces every NFP date of the year except the shutdown-delayed ones
+    off = [d for d in C.PAST["NFP"] if str(C.nfp_estimate(int(d[:4]), int(d[5:7]))) != d]
+    assert set(off) == {"2025-11-20", "2025-12-16", "2026-02-11"}
+    fomc = C.past(["FOMC"])
+    assert fomc[0]["time"].endswith("19:00:00+00:00")              # 14:00 New York in December
+    assert {e["kind"] for e in C.past()} == {"NFP", "CPI", "PPI", "FOMC"}
+
+
+def test_upcoming_merges_feed_rule_and_manual(monkeypatch):
+    now = datetime.now(UTC)
+    nfp = C.at_830_ny(C.nfp_estimate(now.year + (now.month == 12), now.month % 12 + 1))
+
+    async def feed():
+        return [{"kind": "CPI", "title": "CPI m/m", "time": (now + timedelta(days=2)).isoformat(), "source": "forexfactory"},
+                {"kind": "NFP", "title": "Non-Farm", "time": nfp.isoformat(), "source": "forexfactory"}]
+    monkeypatch.setattr(C, "_feed", feed)
+    evs = asyncio.run(C.upcoming([{"id": 1, "kind": "CUSTOM", "title": "Mine", "time": (now + timedelta(days=1)).isoformat()}]))
+    keys = [e["key"] for e in evs]
+    assert len(keys) == len(set(keys))
+    assert [e["source"] for e in evs][:2] == ["manual", "forexfactory"]
+    assert sum(1 for e in evs if e["kind"] == "NFP" and datetime.fromisoformat(e["time"]) == nfp) == 1
+
+
+def test_backtest_run_uses_cached_ticks(monkeypatch, tmp_path):
+    monkeypatch.setattr(NBT, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(C, "PAST", {"NFP": ["2026-01-09", "2026-02-11"]})
+
+    async def ticks(sym, rel, after):
+        t0 = datetime.fromisoformat(rel).timestamp()
+        mv = [min(30, k * 2) for k in range(100)] if rel.startswith("2026-01") else [-min(20, k * 2) for k in range(100)]
+        return [(t0 - 600 + i * 15, 100.0, 100.16) for i in range(40)] + [(t0 + k * 15, 100 + m, 100.3 + m) for k, m in enumerate(mv)]
+
+    async def spec(sym):
+        return {"contract": 100.0, "vol_min": 0.01, "vol_step": 0.01, "vol_max": 100.0}
+    monkeypatch.setattr(NBT, "ticks_for", ticks)
+    monkeypatch.setattr(NBT, "spec_of", spec)
+    rep = asyncio.run(NBT.run("u1", {}, ["NFP"], 500, sweep=True))
+    p = rep["per_instrument"][0]
+    assert p["symbol"] == "XAUUSD" and len(p["rows"]) == 2 and all(x["pnl"] > 0 for x in p["rows"])
+    assert rep["summary"]["events"] == 2 and rep["variations"] and "levels" in rep["variations"][0]
+    rid = NBT.save("u1", rep)
+    assert NBT.load("u1", rid)["id"] == rid and NBT.listing("u1")[0]["id"] == rid and NBT.delete("u1", rid)
+
+
+@pytest.fixture
+def api(monkeypatch, tmp_path):
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from backend.api.routes import news as route
+    from backend.data.models import Base
+    from backend.news import engine as E
+    from backend.news import models  # noqa: F401
+
+    eng = create_async_engine(f"sqlite+aiosqlite:///{tmp_path.as_posix()}/n.db")
+
+    async def mk():
+        async with eng.begin() as c:
+            await c.run_sync(Base.metadata.create_all)
+    asyncio.run(mk())
+    sess = async_sessionmaker(eng, expire_on_commit=False)
+    monkeypatch.setattr(route, "async_session", sess)
+    import backend.data.database as D
+    monkeypatch.setattr(D, "async_session", sess)
+
+    async def no_feed():
+        return []
+    monkeypatch.setattr(C, "_feed", no_feed)
+    monkeypatch.delenv("NEWS_MT5_BRIDGE", raising=False)
+    app = FastAPI()
+    app.include_router(route.router)
+    app.dependency_overrides[route.get_current_user] = lambda: type("U", (), {"id": "u1"})()
+    monkeypatch.setattr(E.news_engine, "start", lambda: None)
+    return TestClient(app), route
+
+
+def test_api_settings_calendar_journal(api, monkeypatch):
+    c, route = api
+    st = c.get("/api/news/status").json()
+    assert st["terminal"]["configured"] is False and st["enabled"] is False and st["dry_run"] is True
+    g = c.get("/api/news/settings").json()
+    assert g["rules"]["symbol"] == "XAUUSD" and "NFP" in g["kinds"]
+    assert c.put("/api/news/settings", json={"rules": {"levels": 99}}).status_code == 400
+    r = c.put("/api/news/settings", json={"enabled": True, "rules": {**g["rules"], "levels": 5}})
+    assert r.status_code == 200 and r.json()["rules"]["levels"] == 5
+    # live (not dry) needs a connected news terminal
+    assert c.put("/api/news/settings", json={"enabled": True, "rules": {**g["rules"], "dry_run": False}}).status_code == 400
+    t = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    eid = c.post("/api/news/events", json={"title": "Fed speech", "time": t, "kind": "fomc"}).json()["id"]
+    cal = c.get("/api/news/calendar").json()["events"]
+    assert any(e["title"] == "Fed speech" and e["kind"] == "FOMC" and e["selected"] for e in cal)
+    assert c.post("/api/news/events", json={"title": "old", "time": "2020-01-01T00:00:00"}).status_code == 400
+    assert c.delete(f"/api/news/events/{eid}").status_code == 200
+    assert c.get("/api/news/journal").json()["runs"] == []
+    assert c.post("/api/news/test").status_code == 400                   # no news terminal
+    assert len(c.get("/api/news/past-events").json()["events"]) > 30
+
+
+def test_api_backtest_job(api, monkeypatch, tmp_path):
+    c, route = api
+    monkeypatch.setattr(NBT, "OUT_DIR", tmp_path / "bt")
+
+    async def fake(uid, rules, kinds, balance, sweep, progress):
+        progress("x", 0.5)
+        return {"summary": {"net": 12.0, "events": 3}, "kinds": kinds, "per_instrument": [], "variations": []}
+    monkeypatch.setattr(NBT, "run", fake)
+    assert c.post("/api/news/backtest", json={"balance": 0}).status_code == 400
+    jid = c.post("/api/news/backtest", json={"kinds": ["nfp", "cpi"], "balance": 300}).json()["job_id"]
+    for _ in range(100):
+        j = c.get(f"/api/news/backtest/jobs/{jid}").json()
+        if j["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert j["status"] == "done", j
+    rep = c.get(f"/api/news/backtests/{j['result_id']}").json()
+    assert rep["kinds"] == ["NFP", "CPI"] and c.get("/api/news/backtests").json()["backtests"][0]["net"] == 12.0
+
+
+def test_engine_grid_and_magic():
+    from backend.news.engine import NewsEngine, magic_for
+
+    g = NewsEngine._grid(R.merge({"levels": 3}), 100.0, [0.01, 0.01, 0.02], ("B", "S"))
+    assert [(s, round(p, 2), v) for s, p, v in g] == [("B", 101.2, 0.01), ("S", 98.8, 0.01), ("B", 102.2, 0.01),
+                                                      ("S", 97.8, 0.01), ("B", 103.2, 0.02), ("S", 96.8, 0.02)]
+    assert magic_for(5) == 7_700_005 and magic_for(123_456) == 7_723_456
