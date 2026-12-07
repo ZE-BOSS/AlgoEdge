@@ -27,9 +27,14 @@ from backend.news.rules import lots as ladder_lots
 
 def simulate(ticks: Iterable[tuple[float, float, float]], release_ts: float, r: dict, base_lot: float,
              contract: float = 100.0, vol_min: float = 0.01, vol_step: float = 0.01, vol_max: float = 100.0,
-             slip_news: float = 0.25, slip_norm: float = 0.05, lag: float = 0.0, reject: float = 0.0,
+             slip_news: float | None = None, slip_norm: float | None = None, lag: float = 0.0, reject: float = 0.0,
              seed: int = 5) -> dict | None:
-    """ticks: (epoch seconds, bid, ask) in time order. Returns None when there are no ticks before the grid time."""
+    """ticks: (epoch seconds, bid, ask) in time order. Returns None when there are no ticks before the grid time.
+    Slippage in price units; by default the instrument's `slippage` setting (a fifth of it after the release minute)."""
+    if slip_news is None:
+        slip_news = float(r.get("slippage", 0.25))
+    if slip_norm is None:
+        slip_norm = slip_news / 5
     rnd = random.Random(seed)
     ticks = list(ticks)
     t_place = release_ts - float(r["lead_seconds"])

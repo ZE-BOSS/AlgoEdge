@@ -7,7 +7,7 @@ from typing import Any
 # Per-instrument keys: each instrument in `instruments` may set any of these; what it leaves out comes from the
 # top level. Distances are in the instrument's own price units ($ on gold, index points on Nasdaq, price on FX).
 INSTRUMENT_KEYS = ("symbol", "enabled", "levels", "step", "first_offset", "ladder", "custom_lots", "base_lot",
-                   "initial_sl", "trail_distance", "trail_start", "trail_step", "max_spread")
+                   "initial_sl", "trail_distance", "trail_start", "trail_step", "max_spread", "slippage")
 
 DEFAULT_RULES: dict[str, Any] = {
     "symbol": "XAUUSD",
@@ -35,6 +35,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "rearm_after_reversal": False,  # cancel_first only: once the first side is stopped out, lay ONE fresh grid the other way
     # guards
     "max_spread": 3.0,              # do not place the grid while the spread is wider than this
+    "slippage": 0.25,               # backtests: stop orders fill this much worse in the release minute (a fifth of it after)
     # which releases: ALL = every high-impact USD release; or kinds: NFP CPI FOMC PPI GDP RETAIL PCE ISM JOLTS
     # CLAIMS OTHER, CUSTOM (added by hand)
     "events": ["ALL"],
@@ -42,10 +43,10 @@ DEFAULT_RULES: dict[str, Any] = {
     # what is traded on each release; distances in each instrument's own price units
     "instruments": [
         {"symbol": "XAUUSD", "enabled": True},
-        {"symbol": "US Tech 100", "enabled": False, "step": 5.0, "first_offset": 6.0, "initial_sl": 25.0,
-         "trail_distance": 25.0, "trail_step": 0.5, "max_spread": 15.0, "base_lot": 0.1},
+        {"symbol": "US Tech 100", "enabled": False, "step": 5.0, "first_offset": 6.0, "initial_sl": 15.0,
+         "trail_distance": 15.0, "trail_step": 0.5, "max_spread": 15.0, "base_lot": 0.1, "slippage": 1.5},
         {"symbol": "EURUSD", "enabled": False, "step": 0.0002, "first_offset": 0.00025, "initial_sl": 0.0010,
-         "trail_distance": 0.0010, "trail_step": 0.00002, "max_spread": 0.0005},
+         "trail_distance": 0.0010, "trail_step": 0.00002, "max_spread": 0.0005, "slippage": 0.00005},
     ],
 }
 

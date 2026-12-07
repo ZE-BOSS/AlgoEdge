@@ -5,6 +5,8 @@ backend/api/routes/portfolio_report.py - the Portfolio Report page's API.
     GET    /api/portfolio-report/jobs/{job_id}    its progress; when done, the saved report's id
     GET    /api/portfolio-report                  saved reports, newest first
     GET    /api/portfolio-report/{rid}            one report (everything the page draws)
+    POST   /api/portfolio-report/{rid}/reprice    the money section again with other risk %, scale or minimum-lot rule
+                                                (no backtest is re-run; ?save=true keeps it in the report and its PDF)
     GET    /api/portfolio-report/{rid}/pdf        the report as a PDF (?trades=false leaves out the trade list)
     GET    /api/portfolio-report/{rid}/trades.csv every trade
     DELETE /api/portfolio-report/{rid}
@@ -45,6 +47,7 @@ class RunIn(BaseModel):
     include_channels: bool = True
     channel_ids: list[int | str] = []           # empty = every enabled channel (the page sends ids as text)
     title: str = ""
+    scale: float = 0.1                          # the "scaled" view: every risk % times this
 
 
 def _day(s: str | None, default: datetime) -> datetime:
@@ -74,6 +77,8 @@ async def start_run(body: RunIn, user: User = Depends(get_current_user)):
         [int(x) for x in body.channel_ids]
     except (TypeError, ValueError):
         raise HTTPException(400, "channel ids must be numbers") from None
+    if not (0.01 <= body.scale <= 10):
+        raise HTTPException(400, "the scale must be between 0.01 and 10")
     if body.balance <= 0 or not (1 <= body.target_dd <= 90):
         raise HTTPException(400, "the balance must be positive and the target fall between 1% and 90%")
     jid = uuid.uuid4().hex[:12]
@@ -88,7 +93,7 @@ async def start_run(body: RunIn, user: User = Depends(get_current_user)):
         try:
             rep = await pr.run(user, start, end, body.balance, body.target_dd, body.include_slots,
                                body.strategy_backtest_ids, [int(x) for x in body.channel_ids] or None, body.include_channels,
-                               body.title, progress)
+                               body.title, progress, scale=body.scale)
             job["report_id"] = pr.save(user.id, rep)
             job["status"], job["stage"], job["pct"] = "done", "Done", 100.0
         except Exception as e:  # noqa: BLE001
@@ -128,6 +133,29 @@ def _get(user: User, rid: str) -> dict:
 @router.get("/{rid}")
 async def get_report(rid: str, user: User = Depends(get_current_user)):
     return _get(user, rid)
+
+
+class RepriceIn(BaseModel):
+    scale: float = 0.1
+    overrides: dict[str, float] = {}           # source -> risk % per trade
+    exclude: list[str] = []                    # sources left out
+    floor: bool | None = None                  # force the minimum-lot rule on / off for every source
+
+
+@router.post("/{rid}/reprice")
+async def reprice(rid: str, body: RepriceIn, save: bool = False, user: User = Depends(get_current_user)):
+    from backend.backtester import portfolio_report_run as pr
+
+    rep = _get(user, rid)
+    if not rep.get("money_inputs"):
+        raise HTTPException(400, "this report was made before re-pricing existed: run it again")
+    if not (0.01 <= body.scale <= 10) or any(not (0 <= v <= 100) for v in body.overrides.values()):
+        raise HTTPException(400, "scale 0.01-10, risk % 0-100")
+    money = await asyncio.to_thread(pr.money_from_inputs, rep, body.scale, body.overrides, body.exclude, body.floor)
+    if save:
+        rep["money"] = money
+        pr.REPORT_DIR.joinpath(str(user.id), f"{rid}.json").write_text(__import__("json").dumps(rep, default=str))
+    return money
 
 
 @router.get("/{rid}/pdf")

@@ -28,9 +28,9 @@ from pathlib import Path
 UTC = timezone.utc
 CACHE = Path("/opt/algoedge/research/r2026/news_ticks")
 INSTR = {
-    "XAUUSD": {"steps": [0.5, 1.0, 2.0]},
-    "US Tech 100": {"steps": [2.0, 5.0, 10.0]},
-    "EURUSD": {"steps": [0.0001, 0.0002, 0.0004]},
+    "XAUUSD": {"steps": [0.3, 0.5, 1.0], "slip": 0.25},
+    "US Tech 100": {"steps": [3.0, 5.0, 10.0], "slip": 1.5},
+    "EURUSD": {"steps": [0.0001, 0.0002, 0.0004], "slip": 0.00005},
 }
 DATA: dict = {}
 SPEC: dict = {}
@@ -39,7 +39,7 @@ N = None   # backend.news modules
 
 def load_news(root: str):
     """backend.news from a checkout, without replacing the instance's own backend package."""
-    import backend  # noqa: F401 - the instance's (installs the MT5 bridge)
+    import backend  # noqa: F401 - the instance's own package (installs the MT5 bridge)
 
     pkg = types.ModuleType("backend.news")
     pkg.__path__ = [str(Path(root) / "backend/news")]
@@ -97,7 +97,7 @@ def cfg_of(sym, step, k, levels, ladder, lead=120, opposite="keep", rearm=False,
     return N.rules.for_instrument(N.rules.merge({}), {
         "symbol": sym, "levels": levels, "step": step, "first_offset": round(step * 1.2, 6), "ladder": ladder,
         "initial_sl": round(step * k, 6), "trail_distance": round(step * k, 6), "trail_start": ts,
-        "trail_step": round(step / 10, 7), "max_spread": 1e9}) | {"lead_seconds": lead, "opposite": opposite,
+        "trail_step": round(step / 10, 7), "max_spread": 1e9, "slippage": INSTR[sym]["slip"]}) | {"lead_seconds": lead, "opposite": opposite,
                                                                   "rearm_after_reversal": rearm}
 
 
@@ -162,8 +162,9 @@ def main() -> int:
             best = got2[0]
             bcfg = cfg_of(sym, best["step"], best["trail"] / best["step"], best["levels"], best["ladder"], best["lead"],
                           best["opposite"], best["rearm"], best["trail_start"])
-            sjobs = [(sym, bcfg, kw) for kw in ({}, {"lag": 1.0}, {"lag": 3.0}, {"slip_news": 0.75, "slip_norm": 0.15},
-                                                {"reject": 0.15}, {"lag": 2.0, "slip_news": 0.75, "slip_norm": 0.15, "reject": 0.15})]
+            sl3 = INSTR[sym]["slip"] * 3
+            sjobs = [(sym, bcfg, kw) for kw in ({}, {"lag": 1.0}, {"lag": 3.0}, {"slip_news": sl3, "slip_norm": sl3 / 5},
+                                                {"reject": 0.15}, {"lag": 2.0, "slip_news": sl3, "slip_norm": sl3 / 5, "reject": 0.15})]
             st = []
             for s_, cfg, kw, out in pool.map(run_cfg, sjobs):
                 sm = summarise(out)
