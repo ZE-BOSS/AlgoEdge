@@ -14,7 +14,6 @@ from typing import Literal
 from backend.strategies.strategy_orb.params import ORBParams
 from backend.strategies.strategy_spike_resumption.params import SpikeResumptionParams
 from backend.strategies.strategy_overnight.params import OvernightSessionParams
-from backend.strategies.strategy_kronos.params import KronosStrategyParams
 from backend.strategies.strategy_zero_loss.params import ZeroLossBoomCrashParams
 from backend.strategies.strategy_roboquant.params import (
     RQNQPrecisionParams, RQNYORBParams, RQCrazyORBParams, RQTMeanReversionParams, RQCharlesMongerParams,
@@ -1313,7 +1312,6 @@ class UserConfigV2(UserConfig):
     trend_breakout: TrendBreakoutParams = field(default_factory=TrendBreakoutParams)
     fib_trend: FibTrendParams = field(default_factory=FibTrendParams)
     overnight_session: OvernightSessionParams = field(default_factory=OvernightSessionParams)
-    kronos_strategy: KronosStrategyParams = field(default_factory=KronosStrategyParams)
     rq_nq_precision: RQNQPrecisionParams = field(default_factory=RQNQPrecisionParams)
     rq_ny_orb: RQNYORBParams = field(default_factory=RQNYORBParams)
     rq_crazy_orb: RQCrazyORBParams = field(default_factory=RQCrazyORBParams)
@@ -1362,7 +1360,7 @@ class UserConfigV2(UserConfig):
         vwap_data = data.pop("vwap", {})
         orb_data = data.pop("orb", {})
         overnight_session_data = data.pop("overnight_session", {})
-        kronos_strategy_data = data.pop("kronos_strategy", {})
+        data.pop("kronos_strategy", None)   # Kronos was removed (Dec 2026); old saved configs still carry it
         rq_nq_precision_data = data.pop("rq_nq_precision", {})
         rq_ny_orb_data = data.pop("rq_ny_orb", {})
         rq_crazy_orb_data = data.pop("rq_crazy_orb", {})
@@ -1410,7 +1408,6 @@ class UserConfigV2(UserConfig):
         config.trend_breakout = TrendBreakoutParams(**filter_kwargs(TrendBreakoutParams, trend_breakout_data))
         config.fib_trend = FibTrendParams(**filter_kwargs(FibTrendParams, fib_trend_data))
         config.overnight_session = OvernightSessionParams(**filter_kwargs(OvernightSessionParams, overnight_session_data))
-        config.kronos_strategy = KronosStrategyParams(**filter_kwargs(KronosStrategyParams, kronos_strategy_data))
         config.rq_nq_precision = RQNQPrecisionParams(**filter_kwargs(RQNQPrecisionParams, rq_nq_precision_data))
         config.rq_ny_orb = RQNYORBParams(**filter_kwargs(RQNYORBParams, rq_ny_orb_data))
         config.rq_crazy_orb = RQCrazyORBParams(**filter_kwargs(RQCrazyORBParams, rq_crazy_orb_data))
@@ -1500,8 +1497,6 @@ class UserConfigV2(UserConfig):
             self.fib_trend = FibTrendParams()
         if self.overnight_session is None:
             self.overnight_session = OvernightSessionParams()
-        if self.kronos_strategy is None:
-            self.kronos_strategy = KronosStrategyParams()
         if self.rq_nq_precision is None:
             self.rq_nq_precision = RQNQPrecisionParams()
         if self.rq_ny_orb is None:

@@ -35,8 +35,6 @@ const TARGETS = [
   // through so the analysis sees exactly what is on screen.
   { id: 'trade', label: 'Single trade', hint: 'One trade plus the markings its strategy emitted' },
   { id: 'strategy_config', label: 'Strategy config', hint: 'Live parameters against the strategy spec' },
-  { id: 'orderflow', label: 'Order flow', hint: 'CVD / OFI for a symbol — launch from Fundamentals' },
-  { id: 'fundamentals', label: 'Fundamentals', hint: 'Options, GEX, correlation — launch from Fundamentals' },
 ];
 
 const LEVELS = ['', 'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'];

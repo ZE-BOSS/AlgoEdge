@@ -29,13 +29,10 @@ from backend.api.routes import (
     dashboard,
     llm,
     logs,
-    fundamentals,
     investor_portal,
     public,
     mt5_test,
     push,
-    rl,
-    kronos,
     signals,
     stats,
     strategy_factory,
@@ -70,20 +67,6 @@ async def lifespan(app: FastAPI):
     # 1. Init Database (PostgreSQL on Railway)
     await init_db()
     logger.info("Database initialized")
-
-    # Approved RL agents, into `strategies.registry`, so they appear in the
-    # Backtester's strategy list and can be assigned to live slots exactly like
-    # any rule-based strategy. Agents with no APPROVED charter are deliberately
-    # ABSENT rather than present-and-refused: a strategy you cannot select is
-    # clearer than one that appears in the list and then errors.
-    try:
-        from backend.data.database import async_session
-        from backend.rl import registry as rl_registry
-
-        async with async_session() as s:
-            await rl_registry.register_approved(s)
-    except Exception as exc:
-        logger.warning(f"[RL] could not register approved agents: {exc}")
 
     # The legal identity, into the cache the email templates read. They are
     # synchronous and cannot await a query, so without this the first email
@@ -265,7 +248,21 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"Group bot not started: {e}")
 
+    # News trading: only where a separate news MT5 terminal is configured (NEWS_MT5_BRIDGE), never on an audit copy.
+    if os.getenv("ALGOEDGE_AUDIT") != "1":
+        try:
+            from backend.news.engine import news_engine
+            news_engine.start()
+        except Exception as e:
+            logger.warning(f"News trading not started: {e}")
+
     yield
+
+    try:
+        from backend.news.engine import news_engine as _ne
+        await _ne.stop()
+    except Exception:
+        pass
 
     if daily_report_task is not None:
         daily_report_task.cancel()
@@ -381,14 +378,12 @@ app.include_router(charts.router)
 app.include_router(llm.router)
 app.include_router(logs.router)
 app.include_router(analysis.router)
-app.include_router(fundamentals.router)
 app.include_router(push.router)
 app.include_router(signals.router)
 app.include_router(bot.router)
 app.include_router(broker.router)
 app.include_router(mt5_test.router)
 app.include_router(dashboard.router)
-app.include_router(strategy_factory.router)  # [Phase 14 Stream 3]
 # Its read-only routes (the measured defaults table), NOT behind the factory's
 # opt-in gate - the Trading Book and the Backtester read them on every server.
 app.include_router(strategy_factory.read_router)
@@ -396,7 +391,6 @@ app.include_router(system.router)  # Telegram status/test, live account, state r
 # What the ACCOUNT did, as opposed to what the bot did: deposits,
 # withdrawals, costs, and whether the journal adds up to the balance.
 app.include_router(cash.router)
-app.include_router(rl.router)                # [W4] RL agents, charters, proposals
 app.include_router(copytrade.router)          # Telegram copy trading
 from backend.api.routes import groups as _groups_routes   # noqa: E402
 from backend.groups import vvip as _vvip                    # noqa: E402
@@ -407,7 +401,8 @@ from backend.api.routes import orderflow as _orderflow_routes   # noqa: E402
 from backend.api.routes import portfolio_report as _portfolio_report_routes   # noqa: E402
 app.include_router(_orderflow_routes.router)  # order-flow levels (Databento)
 app.include_router(_portfolio_report_routes.router)  # Portfolio Report: strategies + copy channels on one balance
-app.include_router(kronos.router)            # Kronos forecasts: jobs in their own process
+from backend.api.routes import news as _news_routes   # noqa: E402
+app.include_router(_news_routes.router)       # News trading: its own MT5 account, grid around high-impact releases
 
 
 # ── Request Logging Middleware ───────────────────────────────────────────────

@@ -19,7 +19,6 @@ export const STRATEGY_OPTIONS = [
   ['RangeBreakout_v1', 'Range Breakout', 'synth'],
   ['TrendDrift_v1', 'Trend Drift', 'synth'],
   // Reads forecasts the Kronos page precomputes; no parameter group of its own.
-  ['KRONOS_v1', 'Kronos forecast (confident calls)', 'kronos_strategy'],
   // Replicated from roboquant.dev templates, 2026-10-19 (research/roboquant).
   ['RQ_NQPrecision_v1', 'NQ Precision Bot (roboquant)', 'rq_nq_precision'],
   ['RQ_TMeanReversion_v1', 'T-Mean Reversion (roboquant)', 'rq_t_mean_reversion'],

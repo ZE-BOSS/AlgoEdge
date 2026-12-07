@@ -143,7 +143,6 @@ def build_full_schema() -> list[dict]:
     from backend.strategies.strategy_orb.params import ORBParams
     from backend.strategies.strategy_spike_resumption.params import SpikeResumptionParams
     from backend.strategies.strategy_overnight.params import OvernightSessionParams
-    from backend.strategies.strategy_kronos.params import KronosStrategyParams
     from backend.strategies.strategy_zero_loss.params import ZeroLossBoomCrashParams
     from backend.strategies.strategy_roboquant.params import (
         RQNQPrecisionParams, RQNYORBParams, RQCrazyORBParams, RQTMeanReversionParams, RQCharlesMongerParams,
@@ -161,7 +160,6 @@ def build_full_schema() -> list[dict]:
         (TrendBreakoutParams, "trend_breakout"),
         (FibTrendParams, "fib_trend"),
         (OvernightSessionParams, "overnight_session"),
-        (KronosStrategyParams, "kronos_strategy"),
         (RQNQPrecisionParams, "rq_nq_precision"),
         (RQNYORBParams, "rq_ny_orb"),
         (RQCrazyORBParams, "rq_crazy_orb"),

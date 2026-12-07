@@ -4,6 +4,7 @@
 #
 #   bash /opt/algoedge/src/deploy/linux/mt5_login.sh demo
 #   bash /opt/algoedge/src/deploy/linux/mt5_login.sh live
+#   bash /opt/algoedge/src/deploy/linux/mt5_login.sh demo-news    # the news trading terminals
 #
 # It goes through the instance's own MT5 bridge, so it reaches exactly that
 # instance's terminal. The password is typed at a hidden prompt and passed
@@ -25,8 +26,14 @@ read -r -p "MT5 account [$DEF_ACCOUNT]: " ACCOUNT; ACCOUNT="${ACCOUNT:-$DEF_ACCO
 read -r -p "MT5 server  [$DEF_SERVER]: " SERVER;  SERVER="${SERVER:-$DEF_SERVER}"
 
 set -a; . "$BASE/instance.env"; set +a
-cd "$BASE/app"
-ACCOUNT="$ACCOUNT" SERVER="$SERVER" "$BASE/venv/bin/python" - <<'PY'
+# A terminal with no API of its own (add_terminal.sh, e.g. demo-news) borrows its instance's Python; the bridge
+# address and key above are this terminal's own, so the login still reaches exactly this terminal.
+APP="$BASE"
+if [ ! -d "$BASE/app" ]; then
+    APP="/opt/algoedge/${PARENT_INSTANCE:?$NAME has no app and no PARENT_INSTANCE}"
+fi
+cd "$APP/app"
+ACCOUNT="$ACCOUNT" SERVER="$SERVER" "$APP/venv/bin/python" - <<'PY'
 import getpass, os, sys
 import backend                      # installs the MT5 bridge for this instance
 import MetaTrader5 as mt5
@@ -43,6 +50,11 @@ if not ok:
 a = mt5.account_info()
 print(f"Logged in: account {a.login} on {a.server}, balance {a.balance:,.2f} {a.currency}")
 PY
+if [ "${TERMINAL_ONLY:-0}" = 1 ]; then
+    # nothing to restart: the instance's news trading reconnects to this terminal by itself
+    echo "Done. The $PARENT_INSTANCE News Trading page shows this account within a minute."
+    exit 0
+fi
 echo "Restarting the $NAME API so the bot picks the account up..."
 systemctl restart "algoedge-api@$NAME"
 echo "Done. Start the bot again from the admin site (Dashboard -> Start bot)."

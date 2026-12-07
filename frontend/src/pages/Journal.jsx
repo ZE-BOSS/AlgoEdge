@@ -4,6 +4,7 @@ import { BookOpen, ChevronDown, ChevronRight, Bot, ExternalLink } from 'lucide-r
 import { getTrades, getTradesSummary, analyzeTrade } from '../services/api';
 import { useConnectionStore, useAuthStore } from '../store';
 import AnalyzeButton from '../components/AnalyzeButton';
+import JournalPerformance from '../components/JournalPerformance';
 import CashLedger from '../components/CashLedger';
 import LearningData from '../components/LearningData';
 import { EquityRibbon3D } from '../components/viz/scenes';
@@ -438,6 +439,9 @@ export default function Journal() {
               has always shown trades and never deposits, withdrawals or costs,
               so a profitable-looking list could sit beside a balance that said
               otherwise with nothing connecting the two. */}
+          <button className={`btn ${viewMode === 'PERF' ? 'btn-primary' : 'btn-secondary'} btn-sm`} onClick={() => setViewMode('PERF')}>
+            Performance
+          </button>
           <button className={`btn ${viewMode === 'MONEY' ? 'btn-primary' : 'btn-secondary'} btn-sm`} onClick={() => setViewMode('MONEY')}>
             Money In &amp; Out
           </button>
@@ -458,7 +462,7 @@ export default function Journal() {
         </div>
       </div>
 
-      {viewMode === 'LEARN' ? <LearningData /> : viewMode === 'MONEY' ? <CashLedger /> : (
+      {viewMode === 'PERF' ? <JournalPerformance /> : viewMode === 'LEARN' ? <LearningData /> : viewMode === 'MONEY' ? <CashLedger /> : (
       <div className="card">
         {viewMode === 'SUMMARY' ? (
           <div className="table-wrapper">

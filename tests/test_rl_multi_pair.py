@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from tests.test_rl_governance import Site, a_charter, a_policy, a_scaler, a_spec, run
-from tests.test_rl_training_liveness import _tiny_frame
+from tests._rl_helpers import _tiny_frame
 
 
 def _res(symbol, score, seed):

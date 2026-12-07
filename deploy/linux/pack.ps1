@@ -12,13 +12,13 @@ $stage = Join-Path $env:TEMP "algoedge-src"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory $stage | Out-Null
 
-$items = @("backend", "deploy", "scripts", "models", "requirements.txt", "requirements-kronos.txt", "pytest.ini")
+$items = @("backend", "deploy", "scripts", "models", "requirements.txt", "pytest.ini")
 foreach ($i in $items) {
     $src = Join-Path $root $i
     if (Test-Path $src) { Copy-Item $src (Join-Path $stage $i) -Recurse }
 }
 # The data the RUNNING backend reads (agents, Kronos forecasts), not the research sets.
-foreach ($d in @("data\rl", "data\kronos", "data\llm_budget.json")) {
+foreach ($d in @("data\rl", "data\llm_budget.json")) {
     $src = Join-Path $root $d
     if (Test-Path $src) {
         $dst = Join-Path $stage $d

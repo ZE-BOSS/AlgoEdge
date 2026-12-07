@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # deploy/linux/mt5_web_view.sh - see (and use) every instance's MT5 terminal
-# (demo, live, flip ...) in a web browser, without SSH or a VNC app. Run ON the VPS:
+# (demo, live, demo-news, live-news ...) in a web browser, without SSH or a VNC app. Run ON the VPS:
 #
 #   bash /opt/algoedge/src/deploy/linux/mt5_web_view.sh on           # set up / add new instances
 #   bash /opt/algoedge/src/deploy/linux/mt5_web_view.sh password     # choose a new page password
 #   bash /opt/algoedge/src/deploy/linux/mt5_web_view.sh off          # turn the pages off again
 #
 # "on" keeps the page login already set (it only asks the first time), so a new
-# instance such as flip is added without anyone choosing a password again.
+# instance such as demo-news is added without anyone choosing a password again.
 #
 # Then open (any browser that can reach the server):
 #   https://admin.alphavantiqcapital.com/mt5/<instance>/vnc.html?path=mt5/<instance>/websockify&autoconnect=1&resize=scale

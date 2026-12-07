@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
-from tests.test_rl_training_liveness import _tiny_frame
+from tests._rl_helpers import _tiny_frame
 
 
 def _engine(monkeypatch):

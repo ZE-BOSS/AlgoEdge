@@ -13,6 +13,7 @@ import {
   ReferenceLine,
 } from 'recharts';
 import { portfolioReport, copytrade, getBacktests } from '../services/api';
+import PortfolioMoney from '../components/PortfolioMoney';
 
 const VCOLOR = { N: '#8b949e', A: '#58a6ff', B: '#3fb68b', C: '#d29922', D: '#bc8cff' };
 const VNAME = {
@@ -85,6 +86,7 @@ function RunForm({ onStarted }) {
   const [picked, setPicked] = useState(null);       // null = every enabled channel
   const [saved, setSaved] = useState([]);
   const [title, setTitle] = useState('');
+  const [scale, setScale] = useState(0.1);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const { data: chData } = useQuery({ queryKey: ['ct-channels'], queryFn: () => copytrade.channels().then((r) => r.data) });
@@ -98,7 +100,7 @@ function RunForm({ onStarted }) {
     try {
       const r = await portfolioReport.run({
         start, end: end || null, balance: +balance, target_dd: +targetDd, include_slots: slots,
-        include_channels: useChannels && chosen.length > 0, channel_ids: chosen, strategy_backtest_ids: saved, title,
+        include_channels: useChannels && chosen.length > 0, channel_ids: chosen, strategy_backtest_ids: saved, title, scale: +scale,
       });
       onStarted(r.data.job_id);
     } catch (e) {
@@ -109,12 +111,13 @@ function RunForm({ onStarted }) {
   const lbl = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--text-secondary, #8b949e)' };
   const inp = { padding: '6px 8px', background: 'var(--bg-primary, #0d1117)', color: 'inherit', border: '1px solid var(--border, #30363d)', borderRadius: 6 };
   return (
-    <Section title="New portfolio report" note="Runs your enabled strategy slots through the Backtester with your saved Settings, replays your copy channels with their own copy rules, and puts every trade on one balance. Copy-channel history goes back as far as the channel's stored messages; prices before the last ~10 weeks use 5-minute bars.">
+    <Section title="New portfolio report" note="Runs your enabled strategy slots through the Backtester with your saved Settings (the account's risk settings plus each slot's own overrides), replays your copy channels with the copy defaults plus each channel's overrides (legs, split, stops, entry rules), checks every fill and target against the market, and puts every trade on one balance sized with the broker's lot rules. Channels with a shorter history start from their first signal; prices before the last ~10 weeks use 5-minute bars.">
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12, marginBottom: 12 }}>
         <label style={lbl}>From<input type="date" value={start} onChange={(e) => setStart(e.target.value)} style={inp} /></label>
         <label style={lbl}>To (blank = now)<input type="date" value={end} onChange={(e) => setEnd(e.target.value)} style={inp} /></label>
         <label style={lbl}>Start balance ($)<input type="number" value={balance} onChange={(e) => setBalance(e.target.value)} style={inp} /></label>
         <label style={lbl}>Balanced versions: worst fall (%)<input type="number" value={targetDd} onChange={(e) => setTargetDd(e.target.value)} style={inp} /></label>
+        <label style={lbl}>Scaled view: risk ×<input type="number" step="0.05" value={scale} onChange={(e) => setScale(e.target.value)} style={inp} /></label>
         <label style={lbl}>Title (optional)<input value={title} onChange={(e) => setTitle(e.target.value)} style={inp} /></label>
       </div>
       <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', marginBottom: 10, fontSize: 13 }}>
@@ -435,7 +438,15 @@ export default function PortfolioReport() {
         </Section>
       )}
       {isFetching && <p style={{ fontSize: 12 }}><Loader2 size={12} className="spin" /> Loading the report…</p>}
-      {rep && !isFetching && <ReportView rep={rep} onPdf={onPdf} onCsv={onCsv} pdfBusy={pdfBusy} />}
+      {rep && !isFetching && (
+        <>
+          <PortfolioMoney key={rep.id} rep={rep} />
+          <details className="card" style={{ marginBottom: 16 }}>
+            <summary style={{ cursor: 'pointer', fontWeight: 600 }}>More: results in R, balanced sizings (B / C / D), day by day, every trade, PDF and CSV</summary>
+            <div style={{ marginTop: 12 }}><ReportView rep={rep} onPdf={onPdf} onCsv={onCsv} pdfBusy={pdfBusy} /></div>
+          </details>
+        </>
+      )}
     </div>
   );
 }

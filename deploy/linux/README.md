@@ -85,6 +85,18 @@ sudo bash /opt/algoedge/src/deploy/linux/add_instance.sh live 8002 18812 2
 ```
 then steps 6–8 for `live` (uncomment the `api-live` block in the Caddyfile).
 
+## News trading terminals
+News trading never uses an instance's own account. Each instance gets a second MT5 terminal for its news account:
+```bash
+sudo bash /opt/algoedge/src/deploy/linux/add_terminal.sh demo-news 18821 95 demo
+sudo bash /opt/algoedge/src/deploy/linux/add_terminal.sh live-news 18822 96 live
+bash /opt/algoedge/src/deploy/linux/mt5_login.sh demo-news     # the DEMO news account
+bash /opt/algoedge/src/deploy/linux/mt5_login.sh live-news     # the LIVE news account
+```
+(or log in on the MT5 screen in the browser: `mt5_web_view.sh on`, then `/mt5/demo-news/`). The script writes
+`NEWS_MT5_BRIDGE` into the instance's `.env`; the News Trading page then shows the account. `update.sh` keeps both
+terminals' bridge code current.
+
 ## Updating the code
 Upload a new zip (step 3), then re-run `add_instance.sh` with the SAME arguments:
 it syncs the code, keeps `.env`, the database and the MT5 login, and restarts.

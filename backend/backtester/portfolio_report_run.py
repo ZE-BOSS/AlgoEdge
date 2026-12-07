@@ -42,6 +42,7 @@ PASSTHROUGH = [
     "vol_target_max_scale"]
 
 Progress = Callable[[str, float], Awaitable[None] | None]
+FLOOR: dict[str, bool] = {}          # source -> trades the minimum lot when its size rounds below it (from the last run)
 
 
 def _ep(x) -> float | None:
@@ -113,6 +114,7 @@ async def strategies_from_settings(user, start: datetime, end: datetime, balance
                      "use_measured_params": bool(sl.use_measured_params), "tp1_rr": sl.tp1_rr, "tp_count": sl.tp_count,
                      "risk": over})
         risk_of[f"{sl.strategy_id} | {sl.symbol}"] = float(over.get("risk_per_trade_pct") or risk["risk_per_trade_pct"])
+        FLOOR[f"{sl.strategy_id} | {sl.symbol}"] = bool(over.get("min_lot_floor", risk.get("min_lot_floor", False)))
     req = bt.PortfolioBacktestRequest(**{**kw, "symbols": rows, "start_date": start.strftime("%Y-%m-%dT%H:%M:%S"),
                                          "end_date": end.strftime("%Y-%m-%dT%H:%M:%S"), "initial_balance": balance,
                                          "replay_enabled": False,
@@ -144,9 +146,13 @@ async def strategies_from_settings(user, start: datetime, end: datetime, balance
         ti = _ep(t.get("entry_time_iso") or t.get("entry_time"))
         if ti is None:
             continue
+        g = lambda *ks, t=t: next((t.get(k) for k in ks if t.get(k) is not None), None)  # noqa: E731
         out.append({"src": f"{t.get('strategy_id')} | {t.get('symbol')}", "kind": "Strategy", "t_in": ti,
                     "t_out": _ep(t.get("exit_time_iso") or t.get("exit_time")) or ti, "r": float(r or 0),
-                    "side": t.get("direction") or t.get("side"), "symbol": t.get("symbol"), "exit": t.get("exit_reason")})
+                    "side": t.get("direction") or t.get("side"), "symbol": t.get("symbol"), "exit": t.get("exit_reason"),
+                    # for broker-accurate sizing (backend/backtester/portfolio_money.py)
+                    "entry": g("entry_price", "entry"), "sl": g("initial_stop_loss", "stop_loss", "sl"),
+                    "exit_px": g("exit_price")})
     rep = res.get("report") or {}
     return out, risk_of, {"slots": len(rows), "engine_trades": len(out), "engine_win_rate": rep.get("win_rate"),
                           "engine_profit_factor": rep.get("profit_factor"), "backtest_id": res.get("backtest_id")}
@@ -272,24 +278,72 @@ async def channels(user_id: str, channel_ids: list[int] | None, start: datetime,
                     if b else ctbt.Result("NO_DATA")
                 st_[r.status] = st_.get(r.status, 0) + 1
                 if r.status == "FILLED" and r.fill_t and r.exit_t:
+                    w = [float(v) for v in (getattr(r, "weights", None) or [])]
+                    lr = [float(v) for v in (getattr(r, "leg_r", None) or [])]
+                    lf = list(getattr(r, "leg_filled", None) or [True] * len(w))
                     out.append({"src": src, "kind": "Copy channel", "t_in": float(r.fill_t), "t_out": float(r.exit_t),
-                                "r": float(r.r_split), "side": x.side, "symbol": sym, "exit": r.exit_reason})
+                                "r": float(r.r_split), "side": x.side, "symbol": sym, "exit": r.exit_reason,
+                                "entry": getattr(r, "entry", None), "risk_px": float(getattr(r, "risk_px", 0) or 0),
+                                "legs": [[wi, ri, bool(lf[i]) if i < len(lf) else True] for i, (wi, ri) in enumerate(zip(w, lr))]
+                                if w and len(w) == len(lr) else None})
             return out, st_
 
         got, status = await asyncio.to_thread(_replay_all)
         trades += got
         n = len(got)
-        info.append({"title": title, "risk_pct": risk_of[src], "messages": len(allm), "signals": len(sigs), "trades": n,
+        info.append({"title": title, "src": src, "min_lot_floor": bool(rules.get("min_lot_floor", True)),
+                     "max_legs": rules.get("max_legs"), "split_weights": rules.get("split_weights"),
+                     "risk_pct": risk_of[src], "messages": len(allm), "signals": len(sigs), "trades": n,
                      "status": status, "first_message": allm[0]["date"][:10] if allm else None,
                      "as_seen_live": seen_counts})
     return trades, risk_of, info
+
+
+# ── money ───────────────────────────────────────────────────────────────────
+async def symbol_specs(symbols: list[str]) -> dict[str, dict]:
+    """Lot rules and tick value per symbol from this terminal (what portfolio_money sizes with)."""
+    out: dict[str, dict] = {}
+    try:
+        import MetaTrader5 as mt5
+
+        from backend.mt5.executor import run_mt5
+    except ImportError:
+        return out
+    for sym in symbols:
+        try:
+            i = await run_mt5(mt5.symbol_info, sym)
+        except Exception:  # noqa: BLE001
+            i = None
+        if i is None:
+            continue
+        out[sym] = {"tick_size": float(i.trade_tick_size or i.point), "tick_value": float(i.trade_tick_value),
+                    "volume_min": float(i.volume_min), "volume_step": float(i.volume_step), "volume_max": float(i.volume_max),
+                    "contract": float(getattr(i, "trade_contract_size", 0) or 0)}
+    return out
+
+
+def money_from_inputs(rep: dict, scale: float = 0.1, overrides: dict | None = None, exclude: list | None = None,
+                      floor: bool | None = None) -> dict:
+    """The money section from a report's saved inputs: re-priced without re-running any backtest."""
+    from backend.backtester.portfolio_money import build
+
+    mi = rep.get("money_inputs") or {}
+    floor_of = dict(mi.get("floor_of") or {})
+    if floor is not None:
+        floor_of = {k: bool(floor) for k in set(floor_of) | set(mi.get("risk_of") or {})}
+    start = datetime.fromisoformat(rep["start"]).replace(tzinfo=UTC)
+    end = datetime.fromisoformat(str(rep["end"])[:10]).replace(tzinfo=UTC)
+    m = build(mi.get("trades") or [], mi.get("risk_of") or {}, mi.get("specs") or {}, float(rep["balance"]), start, end,
+              floor_of, set(mi.get("notional") or []), scale, overrides, exclude)
+    m["floor_forced"] = floor
+    return m
 
 
 # ── the whole run ───────────────────────────────────────────────────────────
 async def run(user, start: datetime, end: datetime, balance: float = 10000.0, target_dd: float = 20.0,
               include_slots: bool = True, strategy_backtest_ids: list[str] | None = None,
               channel_ids: list[int] | None = None, include_channels: bool = True, title: str = "",
-              progress: Progress | None = None) -> dict:
+              progress: Progress | None = None, scale: float = 0.1) -> dict:
     from backend.backtester.portfolio_report import build_report
 
     trades, risk_of, notes, meta = [], {}, [], {"channels": [], "saved_backtests": [], "slots": None}
@@ -322,6 +376,15 @@ async def run(user, start: datetime, end: datetime, balance: float = 10000.0, ta
                  "profitable sources only (after the fact); D = B's sizing fixed on the first half, then unchanged.")
     await _note(progress, "Building the report", 0.93)
     rep = await asyncio.to_thread(build_report, trades, risk_of, balance, start, end, target_dd, None, notes)
+    # money, sized as the broker would (lot steps, minimum lot, maximum lot, per-leg copy sizing)
+    specs = await symbol_specs(sorted({t.get("symbol") for t in trades if t.get("symbol")}))
+    floor_of = {**{k: v for k, v in FLOOR.items() if k in risk_of},
+                **{c["src"]: c.get("min_lot_floor", True) for c in meta["channels"] if c.get("src")}}
+    notional = sorted(s for s in risk_of if "DipBuy" in s)
+    rep["money_inputs"] = {"trades": [{k: t.get(k) for k in ("src", "kind", "t_in", "t_out", "r", "side", "symbol",
+                                                             "entry", "sl", "exit_px", "risk_px", "legs")} for t in trades],
+                           "risk_of": risk_of, "specs": specs, "floor_of": floor_of, "notional": notional}
+    rep["money"] = await asyncio.to_thread(money_from_inputs, rep, scale)
     rep["title"] = title or f"Portfolio backtest {start:%d %b %Y} - {end:%d %b %Y}"
     rep["meta"] = meta
     rep["created_at"] = datetime.now(UTC).isoformat()

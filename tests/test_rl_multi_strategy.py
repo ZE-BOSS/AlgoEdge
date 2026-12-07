@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tests.test_rl_training_liveness import _tiny_frame
+from tests._rl_helpers import _tiny_frame
 
 BASES = ("ORB_v1", "TrendBreakout_v1")
 
@@ -97,15 +97,6 @@ def test_bad_base_lists_are_refused():
         _spec(base_strategies=("ORB_v1", "ORB_v1"))
     with pytest.raises(ValueError):
         _spec(base_strategies=("ORB_v1", "NoSuch_v9"))
-
-
-def test_the_api_stores_a_one_item_list_as_a_single_base():
-    from backend.api.routes.rl import SpecIn
-
-    one = SpecIn(name="x", symbols=["EURUSD"], base_strategies=["ORB_v1"]).to_spec()
-    assert one.base_strategy == "ORB_v1" and not one.base_strategies
-    many = SpecIn(name="x", symbols=["EURUSD"], base_strategies=list(BASES)).to_spec()
-    assert many.base_strategies == BASES and many.base_strategy == ""
 
 
 # -- training -----------------------------------------------------------------

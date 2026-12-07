@@ -415,7 +415,6 @@ STRATEGY_PARAM_SECTION: dict[str, str] = {
     "RangeRevert_v1": "synth",
     "RangeBreakout_v1": "synth",
     "TrendDrift_v1": "synth",
-    "KRONOS_v1": "kronos_strategy",
     "RQ_NQPrecision_v1": "rq_nq_precision",
     "RQ_TMeanReversion_v1": "rq_t_mean_reversion",
     "RQ_CharlesMonger_v1": "rq_charles_monger",

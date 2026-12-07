@@ -1,11 +1,11 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { decimate } from '../utils/decimate';
-import { BarChart3, TrendingUp, Target, Shield, Activity, Clock } from 'lucide-react';
+import { TrendingUp, Target, Shield, Activity, Clock } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, AreaChart, Area, CartesianGrid } from 'recharts';
 import { getStats, getTrades } from '../services/api';
-import MoneyCurves from '../components/MoneyCurves';
-import { EquityRibbon3D } from '../components/viz/scenes';
+import MoneyCurves from './MoneyCurves';
+import { EquityRibbon3D } from './viz/scenes';
 import { useConnectionStore, useAuthStore } from '../store';
 
 const COLORS = ['#3fb68b', '#58a6ff', '#bc8cff', '#f0883e', '#79c0ff', '#f85149', '#d29922', '#8b949e'];
@@ -19,7 +19,8 @@ function StatCard({ label, value, color, icon: Icon }) {
   );
 }
 
-export default function Analytics() {
+/** Account performance (was the Analytics page; now the Journal's Performance view). */
+export default function JournalPerformance() {
   const { status } = useConnectionStore();
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
 
@@ -78,16 +79,6 @@ export default function Analytics() {
 
   return (
     <>
-      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div>
-          <h2><BarChart3 size={22} style={{ display: 'inline', marginRight: 8 }} />Analytics</h2>
-          <p>Performance metrics, equity curves, and trade distribution analysis</p>
-        </div>
-        <div className="badge badge-green" title="Data synced directly from MT5 terminal history">
-          ✓ MT5 Verified
-        </div>
-      </div>
-
       <div className="metrics-grid">
         <StatCard label="Win Rate" value={`${((s.win_rate || 0) * 100).toFixed(1)}%`} color={s.win_rate >= 0.55 ? 'green' : 'yellow'} icon={Target} />
         <StatCard label="Profit Factor" value={(s.profit_factor || 0).toFixed(2)} color="green" icon={TrendingUp} />
