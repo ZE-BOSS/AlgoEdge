@@ -103,7 +103,7 @@ def tick_points(d: str, t0: float) -> list[tuple]:
 def simulate(pts: list[tuple], t0: float, cfg: dict, slip_news: float, slip_norm: float, reject_p: float = 0.0,
              rnd: random.Random | None = None) -> dict:
     N, step, d0, tp, sl, oco, hold = (cfg[k] for k in ("N", "step", "d0", "tp", "sl", "oco", "hold"))
-    t_place = t0 - 120
+    t_place = t0 - cfg.get("lead", 120)
     before = [p for p in pts if p[0] <= t_place]
     if not before:
         return {"ok": False}
@@ -253,7 +253,7 @@ def main() -> int:
 
     pts_gc = {e["date"]: gc_points(e["date"], e["t0"], a.s0, wide) for e in events if e["gc_points"]}
     grid = {"N": [1, 3, 5, 10], "step": [0.5, 1.0, 2.0], "d0": [0.5, 1.5, 3.0], "tp": [1.0, 2.0, 4.0],
-            "sl": [3.0, 6.0, None], "oco": [False, True], "hold": [120, 600]}
+            "sl": [3.0, 6.0, None], "oco": [False, True], "hold": [120, 600], "lead": [120, 15]}
     keys = list(grid)
     results = []
     for combo in itertools.product(*grid.values()):
@@ -269,8 +269,8 @@ def main() -> int:
         s = x[1]
         return (s["net"] / (s["maxdd"] + 5)) if s["fills"] >= 10 else -1e9
     ranked = sorted(results, key=score, reverse=True)
-    tiktok = {"N": 10, "step": 1.0, "d0": 1.5, "tp": 2.0, "sl": None, "oco": False, "hold": 600}
-    straddle = {"N": 1, "step": 1.0, "d0": 1.5, "tp": 4.0, "sl": 6.0, "oco": True, "hold": 600}
+    tiktok = {"N": 10, "step": 1.0, "d0": 1.5, "tp": 2.0, "sl": None, "oco": False, "hold": 600, "lead": 120}
+    straddle = {"N": 1, "step": 1.0, "d0": 1.5, "tp": 4.0, "sl": 6.0, "oco": True, "hold": 600, "lead": 120}
     find = lambda c: next((r for r in results if r[0] == c), None)  # noqa: E731
     named = {"TikTok-style (10+10, $1 apart, TP $2, no stop, both sides kept, 10 min)": find(tiktok),
              "Baseline: one buy stop + one sell stop, OCO, TP $4, SL $6": find(straddle)}

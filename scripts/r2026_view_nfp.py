@@ -1,6 +1,6 @@
 import json,sys
 d=json.load(open('/opt/algoedge/research/r2026/out/nfp.json'))
-def c(cfg): return "N%s st%s d%s tp%s sl%s %s h%s"%(cfg['N'],cfg['step'],cfg['d0'],cfg['tp'],cfg['sl'],'OCO' if cfg['oco'] else 'both',cfg['hold'])
+def c(cfg): return "N%s st%s d%s tp%s sl%s %s h%s L%s"%(cfg['N'],cfg['step'],cfg['d0'],cfg['tp'],cfg['sl'],'OCO' if cfg['oco'] else 'both',cfg['hold'],cfg.get('lead'))
 def s(x): return "fills %s wr %s net %s pf %s dd %s worst %s best %s avgW %s avgL %s worstTr %s up %s/%s maxopen %s"%(x['fills'],x['wr'],x['net'],x['pf'],x['maxdd'],x['worst_event'],x['best_event'],x['avg_win'],x['avg_loss'],x['worst_trade'],x['events_up'],x['events'],x['max_open'])
 sec=sys.argv[1]
 if sec=='ev':
