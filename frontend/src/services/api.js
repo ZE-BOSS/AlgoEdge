@@ -537,6 +537,7 @@ export const portfolioReport = {
   pdf: (id, trades = true) => api.get(`${PFR}/${id}/pdf`, { params: { trades }, responseType: 'blob', timeout: 300000 }),
   csv: (id) => api.get(`${PFR}/${id}/trades.csv`, { responseType: 'blob', timeout: 120000 }),
   remove: (id) => api.delete(`${PFR}/${id}`),
+  reprice: (id, data, save = false) => api.post(`${PFR}/${id}/reprice`, data, { params: { save }, timeout: 120000 }),
 };
 
 // ── News trading (its own MT5 account; grid around high-impact USD releases) ─

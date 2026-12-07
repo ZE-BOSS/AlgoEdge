@@ -163,7 +163,11 @@ async def get_pdf(rid: str, trades: bool = True, user: User = Depends(get_curren
     from backend.backtester.portfolio_report import render_pdf
 
     rep = _get(user, rid)
-    pdf = await asyncio.to_thread(render_pdf, rep, trades)
+    if rep.get("money"):                      # broker-accurate report, laid out like the research report
+        from backend.backtester.portfolio_pdf import render_money_pdf
+        pdf = await asyncio.to_thread(render_money_pdf, rep, trades)
+    else:                                     # a report from before the money section
+        pdf = await asyncio.to_thread(render_pdf, rep, trades)
     name = f"portfolio_report_{rep.get('start')}_{(rep.get('end') or '')[:10]}.pdf"
     return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 

@@ -193,3 +193,20 @@ def test_reprice_route(monkeypatch, tmp_path):
     assert c.post(f"/api/portfolio-report/{rid}/reprice", json={"scale": 50}).status_code == 400
     assert c.post(f"/api/portfolio-report/{rid}/reprice?save=true", json={"scale": 0.2}).status_code == 200
     assert PRR.load("u1", rid)["money"]["scale"] == 0.2
+
+
+def test_money_pdf_renders(tmp_path):
+    from backend.backtester.portfolio_pdf import render_money_pdf
+
+    t = _all()
+    for x in t:
+        x.update(symbol="XAUUSD", entry=3000.0, sl=2990.0)
+    risk = {"s1 | XAUUSD": 1.0, "s2 | US30": 2.0, "COPY | Gold": 1.5}
+    rep = PR.build_report(t, risk, 10000, START, END, 20)
+    rep.update(title="T", meta={"channels": [{"title": "Gold", "signals": 90, "status": {"FILLED": 80, "NO_FILL": 10},
+                                              "max_legs": 3, "split_weights": [20, 30, 50], "first_message": "2026-01-02"}]})
+    rep["money_inputs"] = {"trades": t, "risk_of": risk, "specs": {"XAUUSD": GOLD}, "floor_of": {}, "notional": []}
+    rep["money"] = PRR.money_from_inputs(rep, 0.1)
+    pdf = render_money_pdf(rep)
+    assert pdf[:4] == b"%PDF" and len(pdf) > 50_000
+    (tmp_path / "r.pdf").write_bytes(pdf)
