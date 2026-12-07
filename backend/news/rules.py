@@ -12,9 +12,9 @@ INSTRUMENT_KEYS = ("symbol", "enabled", "levels", "step", "first_offset", "ladde
 DEFAULT_RULES: dict[str, Any] = {
     "symbol": "XAUUSD",
     # the grid
-    "levels": 10,                   # stop orders on EACH side
-    "step": 1.0,                    # price distance between levels ($ on gold)
-    "first_offset": 1.2,            # distance from the price to the first level on each side
+    "levels": 5,                    # stop orders on EACH side
+    "step": 0.3,                    # price distance between levels ($ on gold)
+    "first_offset": 0.36,           # distance from the price to the first level on each side
     "ladder": "double_pairs",       # double_pairs 1,1,2,2,4,4.. | double 1,2,4.. | linear 1,2,3.. | flat | custom
     "custom_lots": [],              # multiples of the base lot when ladder == custom
     # size
@@ -22,17 +22,17 @@ DEFAULT_RULES: dict[str, Any] = {
     "base_lot": 0.01,
     "risk_pct": 100.0,              # share of the news account the worst cases of all instruments together may take
     # timing
-    "lead_seconds": 120,            # orders go in this long before the release
+    "lead_seconds": 60,             # orders go in this long before the release
     "cancel_unfilled_after_min": 10,  # unfilled stops are removed this long after the release
     "flat_after_min": 30,           # everything still open is closed this long after the release
     # exits
-    "initial_sl": 5.0,              # every order carries this stop from the moment it fills
-    "trail_distance": 5.0,          # the trailing stop sits this far behind the best price
-    "trail_start": 0.0,             # start trailing once a position is this far in profit (0 = at once)
-    "trail_step": 0.10,             # move the stop only when it improves by at least this much
+    "initial_sl": 2.4,              # every order carries this stop from the moment it fills
+    "trail_distance": 2.4,          # the trailing stop sits this far behind the best price
+    "trail_start": 0.3,             # start trailing once a position is this far in profit (0 = at once)
+    "trail_step": 0.03,             # move the stop only when it improves by at least this much
     # the other side
-    "opposite": "keep",             # keep: both sides stay until cancel_unfilled | cancel_first: first fill cancels the other side
-    "rearm_after_reversal": False,  # cancel_first only: once the first side is stopped out, lay ONE fresh grid the other way
+    "opposite": "cancel_first",     # keep: both sides stay until cancel_unfilled | cancel_first: first fill cancels the other side
+    "rearm_after_reversal": True,   # cancel_first only: once the first side is stopped out, lay ONE fresh grid the other way
     # guards
     "max_spread": 3.0,              # do not place the grid while the spread is wider than this
     "slippage": 0.25,               # backtests: stop orders fill this much worse in the release minute (a fifth of it after)
@@ -40,13 +40,15 @@ DEFAULT_RULES: dict[str, Any] = {
     # CLAIMS OTHER, CUSTOM (added by hand)
     "events": ["ALL"],
     "dry_run": True,                # log what would be done, send nothing
-    # what is traded on each release; distances in each instrument's own price units
+    # what is traded on each release; distances in each instrument's own price units. Defaults = the best
+    # settings on Deriv's ticks for NFP, CPI, PPI and FOMC Dec 2025 - Nov 2026 (scripts/r2026_news_research.py)
     "instruments": [
         {"symbol": "XAUUSD", "enabled": True},
-        {"symbol": "US Tech 100", "enabled": False, "step": 5.0, "first_offset": 6.0, "initial_sl": 15.0,
-         "trail_distance": 15.0, "trail_step": 0.5, "max_spread": 15.0, "base_lot": 0.1, "slippage": 1.5},
-        {"symbol": "EURUSD", "enabled": False, "step": 0.0002, "first_offset": 0.00025, "initial_sl": 0.0010,
-         "trail_distance": 0.0010, "trail_step": 0.00002, "max_spread": 0.0005, "slippage": 0.00005},
+        {"symbol": "US Tech 100", "enabled": False, "levels": 10, "step": 3.0, "first_offset": 3.6, "initial_sl": 15.0,
+         "trail_distance": 15.0, "trail_start": 0.0, "trail_step": 0.3, "max_spread": 15.0, "base_lot": 0.1,
+         "slippage": 1.5},
+        {"symbol": "EURUSD", "enabled": False, "levels": 20, "step": 0.0002, "first_offset": 0.00024, "initial_sl": 0.0016,
+         "trail_distance": 0.0016, "trail_start": 0.0, "trail_step": 0.00002, "max_spread": 0.0005, "slippage": 0.00005},
     ],
 }
 

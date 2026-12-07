@@ -14,6 +14,13 @@ from backend.news import sim as S
 
 UTC = timezone.utc
 T0 = 1_000_000.0
+# the simulator tests were written for these grid settings (not the shipped defaults, which may change with research)
+OLD = {"step": 1.0, "first_offset": 1.2, "trail_start": 0.0, "opposite": "keep", "rearm_after_reversal": False,
+       "lead_seconds": 120}
+
+
+def RM(d):
+    return R.merge({**OLD, **d})
 
 
 def _path(moves, start=100.0, spread=0.3, dt=15):
@@ -44,14 +51,14 @@ def test_lot_ladders_and_sizing():
     assert R.lots(dict(r, ladder="custom", custom_lots=[1, 3]), 0.01) == [0.01, 0.03, 0.03, 0.03, 0.03, 0.03]
     assert R.lots(r, 0.001, vol_min=0.01) == [0.01] * 6          # never below the broker minimum
     wc = R.worst_case_per_side(r, R.lots(r, 0.01), 100)
-    assert wc == pytest.approx(0.14 * 100 * 5.5)
+    assert wc == pytest.approx(0.14 * 100 * (2.4 + 0.5))
     base = R.auto_base_lot(dict(r, sizing="risk", risk_pct=50), 1000, 100, 0.01, 0.01, 100)
     assert R.worst_case_per_side(r, R.lots(r, base), 100) <= 500 + 1e-6
     assert R.worst_case_per_side(r, R.lots(r, base + 0.01), 100) > 500
 
 
 def test_a_clean_one_way_release_makes_money_and_trails():
-    r = R.merge({"levels": 10, "trail_distance": 5, "initial_sl": 5})
+    r = RM({"levels": 10, "trail_distance": 5, "initial_sl": 5})
     res = S.simulate(_path([min(40, k * 2) for k in range(120)]), T0, r, 0.01)
     assert res["fills_buy"] == 10 and res["fills_sell"] == 0 and res["pnl"] > 0
     assert res["move_up"] == pytest.approx(40.07, abs=0.2)
@@ -60,14 +67,14 @@ def test_a_clean_one_way_release_makes_money_and_trails():
 def test_whipsaw_costs_money_with_flat_lots():
     # up 6 (buys fill) then straight back down through the stops and on below (sells fill), then back to start
     mv = [0, 2, 4, 6, 4, 2, 0, -2, -4, -6, -4, -2, 0, 2] + [2] * 50
-    r = R.merge({"levels": 5, "ladder": "flat", "trail_distance": 3, "initial_sl": 3})
+    r = RM({"levels": 5, "ladder": "flat", "trail_distance": 3, "initial_sl": 3})
     res = S.simulate(_path(mv), T0, r, 0.01)
     assert res["fills_buy"] > 0 and res["fills_sell"] > 0 and res["pnl"] < 0
 
 
 def test_cancel_first_and_rearm():
     mv = [0, 3, 6, 3, 0, -3, -8, -15, -20] + [-20] * 40
-    base = R.merge({"levels": 5, "trail_distance": 3, "initial_sl": 3, "opposite": "cancel_first"})
+    base = RM({"levels": 5, "trail_distance": 3, "initial_sl": 3, "opposite": "cancel_first"})
     no = S.simulate(_path(mv), T0, base, 0.01)
     assert no["fills_sell"] == 0 and not no["rearmed"]
     yes = S.simulate(_path(mv), T0, dict(base, rearm_after_reversal=True), 0.01)
@@ -78,7 +85,7 @@ def test_cancel_first_and_rearm():
 
 def test_slow_stop_updates_and_rejections_change_the_result():
     mv = [min(30, k * 3) for k in range(12)] + [30 - k * 2 for k in range(15)] + [0] * 30
-    r = R.merge({"levels": 10, "trail_distance": 5, "initial_sl": 5})
+    r = RM({"levels": 10, "trail_distance": 5, "initial_sl": 5})
     fast = S.simulate(_path(mv), T0, r, 0.01)
     slow = S.simulate(_path(mv), T0, r, 0.01, lag=60)
     assert fast["pnl"] > slow["pnl"]
@@ -87,7 +94,7 @@ def test_slow_stop_updates_and_rejections_change_the_result():
 
 
 def test_no_ticks_before_the_grid_time_is_no_result():
-    assert S.simulate([(T0 + 1, 1, 1.1)], T0, R.merge({}), 0.01) is None
+    assert S.simulate([(T0 + 1, 1, 1.1)], T0, RM({}), 0.01) is None
 
 
 def test_summary():
@@ -221,7 +228,7 @@ def test_api_backtest_job(api, monkeypatch, tmp_path):
 def test_engine_grid_and_magic():
     from backend.news.engine import NewsEngine, magic_for
 
-    g = NewsEngine._grid(R.merge({"levels": 3}), 100.0, [0.01, 0.01, 0.02], ("B", "S"))
+    g = NewsEngine._grid(R.merge({"levels": 3, "step": 1.0, "first_offset": 1.2}), 100.0, [0.01, 0.01, 0.02], ("B", "S"))
     assert [(s, round(p, 2), v) for s, p, v in g] == [("B", 101.2, 0.01), ("S", 98.8, 0.01), ("B", 102.2, 0.01),
                                                       ("S", 97.8, 0.01), ("B", 103.2, 0.02), ("S", 96.8, 0.02)]
     assert magic_for(5) == 7_700_005 and magic_for(123_456) == 7_723_456
