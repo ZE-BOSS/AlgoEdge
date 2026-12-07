@@ -12,6 +12,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  Newspaper,
   Settings,
   Sparkles,
   Terminal,
@@ -48,6 +49,7 @@ const SettingsPage = lazy(() => import('./pages/Settings/index'));
 const Investors = lazy(() => import('./pages/Investors/index'));
 const CopyTrading = lazy(() => import('./pages/CopyTrading'));
 const Groups = lazy(() => import('./pages/Groups'));
+const NewsTrading = lazy(() => import('./pages/NewsTrading'));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 30000, retry: 1 } },
@@ -91,6 +93,7 @@ function Sidebar({ isCollapsed, setIsCollapsed, isNavOpen, closeNav }) {
     { to: '/portfolio-report', icon: PieChart, label: 'Portfolio Report' },
     { to: '/signals', icon: Zap, label: 'Signals' },
     { to: '/copy-trading', icon: Copy, label: 'Copy Trading' },
+    { to: '/news-trading', icon: Newspaper, label: 'News Trading' },
     ...(user?.is_admin === false ? [] : [{ to: '/groups', icon: Megaphone, label: 'Signal Groups' }]),
     { to: '/analysis', icon: Sparkles, label: 'Analysis' },
     // admin-only on the server; hidden here for operators who are not admins.
@@ -197,6 +200,7 @@ function AppContent() {
               <Route path="/analytics" element={<Navigate to="/journal" replace />} />
               <Route path="/signals" element={<Signals />} />
               <Route path="/copy-trading" element={<CopyTrading />} />
+              <Route path="/news-trading" element={<NewsTrading />} />
               <Route path="/groups" element={<Groups />} />
               <Route path="/analysis" element={<Analysis />} />
               <Route path="/investors/*" element={<Investors />} />

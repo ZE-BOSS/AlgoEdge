@@ -8,7 +8,7 @@
 # Used for news trading: each instance trades news on its OWN separate MT5 account, never its main one. The
 # terminal gets its own Wine prefix, virtual screen and bridge port; the instance named last gets
 #   NEWS_MT5_BRIDGE=127.0.0.1:<bridge_port>   NEWS_MT5_BRIDGE_KEY_FILE=/opt/algoedge/<name>/bridge.key
-# in its .env (and is restarted when that changes).
+# in its .env (and is restarted when that changes, unless SKIP_PARENT_RESTART=1).
 #
 # Log the terminal into the news account once, either in the browser (mt5_web_view.sh on, then
 # /mt5/<name>/) or with:  bash mt5_login.sh <name>
@@ -94,7 +94,11 @@ set_env() {
 set_env NEWS_MT5_BRIDGE "127.0.0.1:$BRIDGE_PORT"
 set_env NEWS_MT5_BRIDGE_KEY_FILE "$BASE/bridge.key"
 if [ "$CHANGED" = 1 ]; then
-    systemctl restart "algoedge-api@$PARENT"
-    echo "   $PARENT now uses $NAME for news trading (API restarted)"
+    if [ "${SKIP_PARENT_RESTART:-0}" = 1 ]; then
+        echo "   $PARENT will use $NAME for news trading from its next restart"
+    else
+        systemctl restart "algoedge-api@$PARENT"
+        echo "   $PARENT now uses $NAME for news trading (API restarted - start the bot again from the Dashboard)"
+    fi
 fi
 echo "== [$NAME] ready on bridge port $BRIDGE_PORT. Log it into the NEWS account: bash $HERE/mt5_login.sh $NAME"

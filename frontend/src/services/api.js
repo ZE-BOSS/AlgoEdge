@@ -538,3 +538,23 @@ export const portfolioReport = {
   csv: (id) => api.get(`${PFR}/${id}/trades.csv`, { responseType: 'blob', timeout: 120000 }),
   remove: (id) => api.delete(`${PFR}/${id}`),
 };
+
+// ── News trading (its own MT5 account; grid around high-impact USD releases) ─
+const NEWS = '/news';
+export const news = {
+  status: () => api.get(`${NEWS}/status`),
+  settings: () => api.get(`${NEWS}/settings`),
+  save: (data) => api.put(`${NEWS}/settings`, data),
+  calendar: () => api.get(`${NEWS}/calendar`),
+  addEvent: (data) => api.post(`${NEWS}/events`, data),
+  removeEvent: (id) => api.delete(`${NEWS}/events/${id}`),
+  journal: (limit = 100) => api.get(`${NEWS}/journal`, { params: { limit } }),
+  run: (id) => api.get(`${NEWS}/journal/${id}`),
+  stop: () => api.post(`${NEWS}/stop`),
+  test: () => api.post(`${NEWS}/test`),
+  backtest: (data) => api.post(`${NEWS}/backtest`, data),
+  backtestJob: (id) => api.get(`${NEWS}/backtest/jobs/${id}`),
+  backtests: () => api.get(`${NEWS}/backtests`),
+  backtestGet: (id) => api.get(`${NEWS}/backtests/${id}`, { timeout: 120000 }),
+  backtestRemove: (id) => api.delete(`${NEWS}/backtests/${id}`),
+};

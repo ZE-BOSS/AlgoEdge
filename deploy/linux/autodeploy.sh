@@ -2,7 +2,7 @@
 # deploy/linux/autodeploy.sh - let the server deploy itself from GitHub.
 #
 # The server checks the `deploy` branch every 5 minutes. When that branch has
-# moved, it runs update.sh for it (demo, live, flip and the admin site), the
+# moved, it runs update.sh for it (demo, live, their news terminals and the admin site), the
 # same as pasting the update command into the Hostinger terminal. Only a push to
 # `deploy` does this - ordinary work on `dev` never restarts anything.
 #

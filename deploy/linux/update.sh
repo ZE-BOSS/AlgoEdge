@@ -38,13 +38,15 @@ echo "== demo"
 bash "$SRC/deploy/linux/add_instance.sh" demo 8001 18811 1
 echo "== live"
 bash "$SRC/deploy/linux/add_instance.sh" live 8002 18812 2
-# the separate flip account, once it has been created (deploy/linux/FLIP_ACCOUNT.md)
 NAMES="demo live"
-if [ -d /opt/algoedge/flip ]; then
-    echo "== flip"
-    bash "$SRC/deploy/linux/add_instance.sh" flip 8003 18813 3
-    NAMES="demo live flip"
-fi
+# The news trading terminals (deploy/linux/add_terminal.sh): MT5 + bridge only, no API. New bridge code, then
+# their bridge restarts with the others below.
+for d in /opt/algoedge/*-news; do
+    [ -f "$d/instance.env" ] || continue
+    n="$(basename "$d")"
+    install -o algoedge -g algoedge -m644 "$SRC/deploy/linux/mt5_bridge_server.py" "$d/wine/drive_c/algoedge/" || true
+    TERMINALS="${TERMINALS:-} $n"
+done
 # VVIP client instances (deploy/linux/add_client.sh): every /opt/algoedge/client*
 # with an API service enabled, rebuilt with its own ports.
 for d in /opt/algoedge/client*; do
@@ -64,8 +66,12 @@ done
 # the fresh bridge at startup.
 # The API must not start before its bridge listens: if it does, it comes up in
 # mock mode (seen on live, 9 Nov). Wait up to 2 minutes for the port.
-bridge_port() { case "$1" in demo) echo 18811;; live) echo 18812;; flip) echo 18813;;
+bridge_port() { case "$1" in demo) echo 18811;; live) echo 18812;;
     *) grep -E '^BRIDGE_PORT=' "/opt/algoedge/$1/instance.env" | cut -d= -f2;; esac; }
+# news terminals first: their API (demo / live) restarts below, after them
+for n in ${TERMINALS:-}; do
+    systemctl restart "algoedge-bridge@$n" || true
+done
 for n in $NAMES; do
     systemctl restart "algoedge-bridge@$n"
     port=$(bridge_port "$n")

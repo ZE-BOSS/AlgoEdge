@@ -18,8 +18,8 @@ set -euo pipefail
 
 INST="${1:-}"
 case "$INST" in
-    demo) PORT=18811;; live) PORT=18812;; flip) PORT=18813;;
-    "") echo "usage: $0 demo|live|flip|<instance>"; exit 1;;
+    demo) PORT=18811;; live) PORT=18812;; demo-news) PORT=18821;; live-news) PORT=18822;;
+    "") echo "usage: $0 demo|live|demo-news|live-news|<instance>"; exit 1;;
     *) PORT="$(grep -E '^BRIDGE_PORT=' "/opt/algoedge/$INST/instance.env" 2>/dev/null | cut -d= -f2)"
        [ -n "$PORT" ] || { echo "no instance '$INST'"; exit 1; };;
 esac
@@ -36,7 +36,7 @@ pids() {   # every terminal64.exe running in this instance's Wine prefix
 }
 
 echo "== stopping the $INST API and MT5 terminal"
-systemctl stop "algoedge-api@$INST"
+systemctl stop "algoedge-api@$INST" 2>/dev/null || true
 systemctl stop "algoedge-mt5@$INST" || true
 for p in $(pids); do kill "$p" 2>/dev/null || true; done   # also one the bridge started itself (/portable)
 for _ in $(seq 1 30); do [ -z "$(pids)" ] && break; sleep 1; done
@@ -77,7 +77,7 @@ systemctl start "algoedge-mt5@$INST"
 sleep 15
 systemctl restart "algoedge-bridge@$INST"
 for _ in $(seq 1 60); do ss -ltn 2>/dev/null | grep -q ":$PORT " && break; sleep 2; done
-systemctl start "algoedge-api@$INST"
+[ -d "/opt/algoedge/$INST/app" ] && systemctl start "algoedge-api@$INST"
 sleep 20
 journalctl -u "algoedge-api@$INST" --since "-1 min" --no-pager | grep -E "MT5 Connected|mock mode|connect failed" | tail -n 2 || true
 echo "== done. In the app the $INST account should trade again; an order refused with 10027 means Algo Trading is still off."
