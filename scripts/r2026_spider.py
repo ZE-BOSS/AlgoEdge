@@ -30,7 +30,10 @@ def lots(n: int, kind: str) -> list[int]:
     return [2 ** (i // 2) for i in range(n)]          # 1,1,2,2,4,4,...
 
 
-def sim(pts, t0, c, slip_news=SLIP_NEWS, slip_norm=SLIP_NORM):
+def sim(pts, t0, c, slip_news=SLIP_NEWS, slip_norm=SLIP_NORM, rnd=None):
+    """c may also carry: lag = seconds between the EA's trailing-stop updates (server round trip during news),
+    rej = chance a stop order triggering in the release minute is rejected (requote / off quotes)."""
+    lag, rej = c.get("lag", 0.0), c.get("rej", 0.0)
     t_place = t0 - c["lead"]
     before = [p for p in pts if p[0] <= t_place]
     if not before:
@@ -39,7 +42,7 @@ def sim(pts, t0, c, slip_news=SLIP_NEWS, slip_norm=SLIP_NORM):
     L = lots(c["n"], c["lots"])
     pend = [("B", ref + c["d0"] + i * c["step"], L[i], i) for i in range(c["n"])] + \
            [("S", ref - c["d0"] - i * c["step"], L[i], i) for i in range(c["n"])]
-    pos = []            # [side, entry, lot, stop]
+    pos = []            # [side, entry, lot, stop, last trail update]
     pnl = 0.0
     worst_float = 0.0
     max_lots = 0
@@ -53,8 +56,10 @@ def sim(pts, t0, c, slip_news=SLIP_NEWS, slip_norm=SLIP_NORM):
         keep = []
         for s, px, lot, i in pend:
             if (s == "B" and ask >= px) or (s == "S" and bid <= px):
+                if rej and rnd is not None and 0 <= t - t0 < 60 and rnd.random() < rej:
+                    continue
                 e = max(px, ask) + slip if s == "B" else min(px, bid) - slip
-                pos.append([s, e, lot, None])
+                pos.append([s, e, lot, None, t])
                 filled[s] += 1
             else:
                 keep.append((s, px, lot, i))
@@ -65,13 +70,14 @@ def sim(pts, t0, c, slip_news=SLIP_NEWS, slip_norm=SLIP_NORM):
                     pend = [p for p in pend if p[0] != o]
         still = []
         for p in pos:
-            s, e, lot, stp = p
+            s, e, lot, stp, tu = p
             px = bid if s == "B" else ask
             gain = (px - e) if s == "B" else (e - px)
-            if c["trail"] is not None and gain >= c["trail_start"]:
+            if c["trail"] is not None and gain >= c["trail_start"] and t - tu >= lag:
                 ns = (px - c["trail"]) if s == "B" else (px + c["trail"])
                 if stp is None or (s == "B" and ns > stp) or (s == "S" and ns < stp):
                     p[3] = stp = ns
+                    p[4] = t
             if c["sl"] is not None and stp is None:
                 stp = e - c["sl"] if s == "B" else e + c["sl"]
                 p[3] = stp
@@ -81,7 +87,7 @@ def sim(pts, t0, c, slip_news=SLIP_NEWS, slip_norm=SLIP_NORM):
                 continue
             still.append(p)
         pos = still
-        flo = sum(((bid - e) if s == "B" else (e - ask)) * lot for s, e, lot, _ in pos)
+        flo = sum(((bid - e) if s == "B" else (e - ask)) * lot for s, e, lot, _, _ in pos)
         worst_float = min(worst_float, pnl + flo)
         max_lots = max(max_lots, sum(p[2] for p in pos))
         tot = pnl + flo
@@ -90,7 +96,7 @@ def sim(pts, t0, c, slip_news=SLIP_NEWS, slip_norm=SLIP_NORM):
             break
     if pos:
         t, bid, ask = [p for p in pts if p[0] < t0 + c["hold"]][-1]
-        pnl += sum(((bid - e) if s == "B" else (e - ask)) * lot for s, e, lot, _ in pos)
+        pnl += sum(((bid - e) if s == "B" else (e - ask)) * lot for s, e, lot, _, _ in pos)
     return {"pnl": round(pnl, 1), "worst_float": round(worst_float, 1), "max_lots": max_lots, "fills": filled}
 
 

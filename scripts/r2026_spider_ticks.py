@@ -37,6 +37,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--symbol", default="XAUUSD")
     ap.add_argument("--extra-slip", type=float, default=1.0)
+    ap.add_argument("--stress", action="store_true")
     a = ap.parse_args()
     mt5.initialize()
     sym = a.symbol
@@ -62,8 +63,10 @@ def main() -> int:
             "sl": None, "oco": None, "btp": None, "bsl": None, "hold": 1800}
     sn, sm = SLIP_NEWS * 0.5 * a.extra_slip, SLIP_NORM * a.extra_slip
 
-    def run(c):
-        rs = [(d, sim(p, t0, c, sn, sm)) for d, t0, p in ok]
+    import random
+    def run(c, k=1.0):
+        rnd = random.Random(5)
+        rs = [(d, sim(p, t0, c, sn * k, sm * k, rnd)) for d, t0, p in ok]
         rs = [(d, r) for d, r in rs if r]
         net = sum(r["pnl"] for _, r in rs)
         eq = pk = dd = 0.0
@@ -78,6 +81,14 @@ def main() -> int:
     def cs(c):
         return (f"n{c['n']} {c['lots']} tr{c['trail']}/{c['trail_start']} sl{c['sl']} oco{c['oco']} btp{c['btp']} "
                 f"bsl{c['bsl']} h{c['hold']}")
+    if a.stress:
+        for tr in (5.0, 8.0):
+            for lag, k, rej in ((0, 1, 0), (1, 1, 0), (3, 1, 0), (0, 3, 0), (0, 1, .15), (2, 3, .15), (5, 3, .15)):
+                c = dict(base, trail=tr, lag=lag, rej=rej)
+                r = run(c, k)
+                print(f"STRESS tr{tr} lag{lag}s slipx{k} rej{rej} | net {r['net']} up {r['up']}/{r['n']} dd {r['dd']} "
+                      f"wf {r['wf']} | " + " ".join(f"{d}:{v:.0f}" for d, v in r["per"]))
+        return 0
     for tr in (3.0, 5.0, 8.0, 12.0):
         for ts in (0.0, 3.0):
             c = dict(base, trail=tr, trail_start=ts)
