@@ -51,7 +51,11 @@ ex = {"from": r["from"], "to": r["to"][:16], "bal": r["balance"], "inst": r["ins
       "dd_usd": r["dd_usd"], "dd_from": r["dd_from"], "dd_to": r["dd_to"], "mor": r["max_open_risk"],
       "all": {k: r["all"].get(k) for k in ("n", "w", "l", "wr", "net", "pf", "avg_w", "avg_l", "ws", "ls", "best", "worst",
                                            "best_day", "worst_day", "best_wk", "worst_wk", "dow")},
-      "per": per, "sub": r["sub"], "mc": r["mc"], "months": r["months"], "weeks": r["weeks"], "eqw": wk,
+      "per": per, "sub": r["sub"], "mc": r["mc"], "mc_tenth": r.get("mc_tenth"), "months": r["months"], "weeks": r["weeks"], "eqw": wk,
+      "views": {k: {**{kk: vv for kk, vv in v.items() if kk not in ("curve", "dd_curve")},
+                    "w": [[v["curve"][i][0], v["curve"][i][1], v["dd_curve"][i]] for i in range(len(v["curve"]))
+                          if i % 7 == 6 or i == len(v["curve"]) - 1 or v["dd_curve"][i] == max(v["dd_curve"])]}
+                for k, v in (r.get("views") or {}).items()},
       "t1": r["t1"], "t2": r["t2"]}
 if n:
     ex["nfp"] = {"events": [{k: e.get(k) for k in ("date", "move_gc", "deriv_spread")} for e in n["events"]],

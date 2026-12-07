@@ -254,7 +254,9 @@ def trade_money(t: dict, eq: float, risk_pct: float, spec: dict | None, floor_on
 
 
 def money(trades: list[dict], risk_of: dict, specs: dict, balance: float, floor_of: dict, notional_src: set,
-          ruin_at: float = 0.0) -> dict:
+          ruin_at: float = 0.0, compound: bool = True, scale: float = 1.0) -> dict:
+    """compound: size each trade off the balance at that moment; else off the starting balance (fixed $ risk).
+    scale: multiply every risk % (0.1 = a tenth of the settings)."""
     ev = []
     for k, t in enumerate(trades):
         if risk_of.get(t["src"], 0) > 0:
@@ -275,8 +277,8 @@ def money(trades: list[dict], risk_of: dict, specs: dict, balance: float, floor_
             break
         if is_open:
             sym = tr.get("symbol")
-            rk, pn = trade_money(tr, eq, risk_of[tr["src"]], specs.get(sym), floor_of.get(tr["src"], True),
-                                 tr["src"] in notional_src)
+            rk, pn = trade_money(tr, eq if compound else float(balance), risk_of[tr["src"]] * scale, specs.get(sym),
+                                 floor_of.get(tr["src"], True), tr["src"] in notional_src)
             open_[k] = (rk, pn)
             max_open_risk = max(max_open_risk, sum(v[0] for v in open_.values()) / eq * 100 if eq > 0 else 0)
             continue
@@ -342,19 +344,19 @@ def stats_rows(rows: list[dict]) -> dict:
 
 
 def monte_carlo(seq: list[tuple[float, float]], balance: float, runs: int = 3000, seed: int = 7) -> dict:
-    """seq: (r, risk_pct_effective) per trade in order. Reshuffle the order; compounding at the same % risk."""
+    """seq: (result in R of the $ risked, % of the balance risked) per trade. Bootstrap: the same number of trades
+    drawn at random (with replacement) from these, compounding at the same % risk."""
     rnd = random.Random(seed)
     finals, dds, ruin50 = [], [], 0
+    n = len(seq)
     for _ in range(runs):
-        s = seq[:]
-        rnd.shuffle(s)
         eq = pk = balance
         dd = 0.0
-        for r, rp in s:
+        for _k in range(n):
+            r, rp = seq[rnd.randrange(n)]
             eq += eq * rp / 100.0 * r
             if eq <= 0:
-                eq = 0.0
-                dd = 100.0
+                eq, dd = 0.0, 100.0
                 break
             pk = max(pk, eq)
             dd = max(dd, (pk - eq) / pk * 100)
@@ -542,13 +544,41 @@ async def main_async(a) -> int:
     print(f"  risk: {risk_of}\n  floor: {floor_of}\n  notional: {notional}", flush=True)
 
     M = money(trades, risk_of, specs, a.balance, floor_of, notional, ruin_at=0.0)
+    F = money(trades, risk_of, specs, a.balance, floor_of, notional, compound=False)
+    L = money(trades, risk_of, specs, a.balance, floor_of, notional, scale=0.1)
     for k, (rk, pn, eq) in M["res"].items():
+        trades[k]["pnl_c"] = pn
+        trades[k]["risk_c"] = rk
+        trades[k]["eq_c"] = eq
+    for k, (rk, pn, eq) in F["res"].items():
         trades[k]["pnl"] = pn
         trades[k]["risk_usd"] = rk
         trades[k]["eq_after"] = eq
     done = [t for t in trades if "pnl" in t]
-    # daily curve + drawdown series
-    curve = M["curve"]
+
+    def daily(m):
+        cd_, out_, dd_, last_, hi_, cur_ = {}, [], [], a.balance, a.balance, start_dt
+        for t_, e_ in m["curve"]:
+            cd_[day(t_)] = e_
+        while cur_.date() <= end.date():
+            d_ = cur_.strftime("%Y-%m-%d")
+            last_ = cd_.get(d_, last_)
+            hi_ = max(hi_, last_)
+            out_.append([d_, round(last_, 2)])
+            dd_.append(round((hi_ - last_) / hi_ * 100, 2) if hi_ > 0 else 0)
+            cur_ += timedelta(days=1)
+        return out_, dd_
+
+    def summ(m):
+        return {"end": round(m["end"], 2), "ret": round((m["end"] - a.balance) / a.balance * 100, 1),
+                "dd": round(m["dd_pct"], 1), "dd_usd": round(m["dd_usd"], 2), "dd_from": m["dd_from"], "dd_to": m["dd_to"],
+                "mor": round(m["max_open_risk_pct"], 1)}
+    views = {}
+    for nm, m in (("compound", M), ("fixed", F), ("tenth", L)):
+        cv, dv = daily(m)
+        views[nm] = {**summ(m), "curve": cv, "dd_curve": dv}
+    # daily curve + drawdown series (fixed risk = the per-source $ view)
+    curve = F["curve"]
     days_eq, cur, last, hi = [], start_dt, a.balance, a.balance
     cd = {}
     for t, e in curve:
@@ -581,20 +611,20 @@ async def main_async(a) -> int:
     for name, keep in (("strategies", lambda t: t["kind"] == "strategy"), ("copy", lambda t: t["kind"] == "copy")):
         tt = sorted([dict(t) for t in trades if keep(t)], key=lambda t: t["t_in"])
         m2 = money(tt, risk_of, specs, a.balance, floor_of, notional)
-        sub[name] = {"end": round(m2["end"], 2), "ret": round((m2["end"] - a.balance) / a.balance * 100, 1),
-                     "dd": round(m2["dd_pct"], 1), "dd_from": m2["dd_from"], "dd_to": m2["dd_to"], "n": len(m2["res"])}
+        m3 = money(tt, risk_of, specs, a.balance, floor_of, notional, compound=False)
+        m4 = money(tt, risk_of, specs, a.balance, floor_of, notional, scale=0.1)
+        sub[name] = {"n": len(m2["res"]), "compound": summ(m2), "fixed": summ(m3), "tenth": summ(m4)}
     # Monte Carlo on the effective % risk each trade carried
     seq = []
     for t in done:
-        eq_before = t["eq_after"] - t["pnl"]
-        if eq_before > 0 and t["risk_usd"] > 0:
-            seq.append((t["pnl"] / t["risk_usd"], t["risk_usd"] / eq_before * 100))
+        if t.get("risk_usd", 0) > 0:
+            seq.append((t["pnl"] / t["risk_usd"], t["risk_usd"] / a.balance * 100))
     mc = monte_carlo(seq, a.balance)
+    mc_tenth = monte_carlo([(r_, p_ / 10) for r_, p_ in seq], a.balance)
     eff_risk = defaultdict(list)
     for t in done:
-        eq_before = t["eq_after"] - t["pnl"]
-        if eq_before > 0:
-            eff_risk[t["src"]].append(t["risk_usd"] / eq_before * 100)
+        if t.get("risk_usd"):
+            eff_risk[t["src"]].append(t["risk_usd"] / a.balance * 100)
     eff = {s: [round(statistics.median(v), 1), round(max(v), 1)] for s, v in eff_risk.items()}
 
     # ── task 2: Sunny ──
@@ -619,6 +649,7 @@ async def main_async(a) -> int:
                     x["r"] = x["r_tp1"]
                 tt.append(x)
             m = money(tt, {"S": rp}, specs, a.balance, {"S": True}, set(), ruin_at=0.0)
+            mf = money(tt, {"S": rp}, specs, a.balance, {"S": True}, set(), compound=False)
             rr = [(v[1] / v[0] if v[0] else 0.0, v[0] / (v[2] - v[1]) * 100 if v[2] - v[1] > 0 else rp)
                   for k, v in m["res"].items()]
             pn = [v[1] for v in m["res"].values()]
@@ -633,7 +664,9 @@ async def main_async(a) -> int:
                               "avg_loss": st.get("avg_l"), "avg_win": st.get("avg_w"), "ws": st.get("ws"), "ls": st.get("ls"),
                               "worst": st.get("worst"), "months": {k: v[0] for k, v in (st.get("m") or {}).items()},
                               "mc": monte_carlo(rr, a.balance),
-                              "eff_risk_median": round(statistics.median([x[1] for x in rr]), 1) if rr else None}
+                              "eff_risk_median": round(statistics.median([x[1] for x in rr]), 1) if rr else None,
+                              "fixed_net": round(mf["end"] - a.balance, 2), "fixed_dd": round(mf["dd_pct"], 1),
+                              "fixed_dd_usd": round(mf["dd_usd"], 2)}
         tp1 = sum(1 for t in rows if t["tp1_hit"])
         t2 = {"title": sunny["title"], "rules": {k: sunny["rules"].get(k) for k in ("risk_pct", "max_legs", "split_weights",
                                                                                "be_after_tp", "sl_fraction")},
@@ -701,6 +734,7 @@ async def main_async(a) -> int:
             "end": round(M["end"], 2), "ret": round((M["end"] - a.balance) / a.balance * 100, 1),
             "dd": round(M["dd_pct"], 1), "dd_usd": round(M["dd_usd"], 2), "dd_from": M["dd_from"], "dd_to": M["dd_to"],
             "max_open_risk": round(M["max_open_risk_pct"], 1), "all": allst, "per": per, "sub": sub, "mc": mc,
+            "mc_tenth": mc_tenth, "views": views,
             "months": months, "weeks": weeks, "curve": days_eq, "dd_curve": dd_curve, "t1": t1, "t2": t2}
     out_p.write_text(json.dumps(full, default=str))
     # compact: drop per-source weekly maps and thin the curve to one point every 2 days
