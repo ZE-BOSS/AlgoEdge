@@ -524,8 +524,11 @@ async def main_async(a) -> int:
         sunny = {k: v for k, v in extra["sunny"].items()}
         bars = extra["bars"]
         raw.write_text(json.dumps({"s": st_tr, "eng": eng, "c": cp_tr, "ch": ch_info, "sunny": sunny}, default=str))
-    for sym in specs:
-        pass
+    for sym in {t.get("symbol") for t in st_tr + cp_tr} - set(specs) - {None}:
+        info = mt5.symbol_info(sym)
+        if info is not None:
+            specs[sym] = {k: getattr(info, k, None) for k in ("trade_tick_size", "trade_tick_value", "volume_min",
+                                                              "volume_step", "volume_max", "point")}
     trades = sorted([t for t in st_tr + cp_tr if t["t_in"] >= start_dt.timestamp()], key=lambda t: t["t_in"])
     risk0 = dataclasses.asdict(__import__("backend.core.config_schema", fromlist=["UserConfigV2"]).UserConfigV2
                                .from_dict({"risk": dict(inp["risk"])}).risk)
