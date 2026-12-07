@@ -2,6 +2,7 @@
 backend/api/routes/news.py - the News Trading page's API.
 
     GET    /api/news/status                  news terminal, engine state, next release
+    POST   /api/news/account/login           log the news terminal in to the news account (never a main account)
     GET    /api/news/settings                on/off and rules (+ defaults)
     PUT    /api/news/settings                save them
     GET    /api/news/calendar                upcoming releases (feed + NFP rule + added by hand), marked if selected
@@ -81,6 +82,24 @@ async def status(user: User = Depends(get_current_user)):
     return {"terminal": st, "engine": news_engine.state(), "enabled": bool(row.enabled),
             "dry_run": bool(rules.get("dry_run", True)), "next_event": nxt,
             "instruments": [i["symbol"] for i in R.enabled_instruments(rules)]}
+
+
+class AccountLoginIn(BaseModel):
+    login: int
+    password: str
+    server: str
+
+
+@router.post("/account/login")
+async def account_login(body: AccountLoginIn, user: User = Depends(get_current_user)):
+    if body.login <= 0 or not body.password or not body.server.strip():
+        raise HTTPException(400, "Account number, password and server are all needed.")
+    if news_engine.active:
+        raise HTTPException(409, "A release is being traded right now. Log in again once it has finished.")
+    res = await T.login(int(body.login), body.password, body.server.strip())
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error") or "Login failed.")
+    return res["status"]
 
 
 @router.get("/settings")

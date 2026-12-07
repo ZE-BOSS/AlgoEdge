@@ -544,6 +544,7 @@ export const portfolioReport = {
 const NEWS = '/news';
 export const news = {
   status: () => api.get(`${NEWS}/status`),
+  login: (data) => api.post(`${NEWS}/account/login`, data, { timeout: 60000 }),
   settings: () => api.get(`${NEWS}/settings`),
   save: (data) => api.put(`${NEWS}/settings`, data),
   calendar: () => api.get(`${NEWS}/calendar`),

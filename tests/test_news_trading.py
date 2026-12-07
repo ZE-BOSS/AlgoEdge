@@ -232,3 +232,77 @@ def test_engine_grid_and_magic():
     assert [(s, round(p, 2), v) for s, p, v in g] == [("B", 101.2, 0.01), ("S", 98.8, 0.01), ("B", 102.2, 0.01),
                                                       ("S", 97.8, 0.01), ("B", 103.2, 0.02), ("S", 96.8, 0.02)]
     assert magic_for(5) == 7_700_005 and magic_for(123_456) == 7_723_456
+
+
+# ── the news terminal: never a main account, never a hanging status ──────────────────────────────────────────────
+def _fake_terminal(monkeypatch, login=40111222, hang=False):
+    import asyncio as _a
+    from types import SimpleNamespace as NS
+    from backend.news import terminal as TT
+
+    class Fake:
+        def account_info(self):
+            if hang:
+                import time as _t
+                _t.sleep(30)
+            return NS(login=login, server="Deriv-Demo", name="N", company="Deriv", currency="USD", balance=500.0,
+                      equity=500.0, margin_free=500.0, leverage=1000, trade_mode=0)
+
+        def terminal_info(self):
+            return NS(connected=True, trade_allowed=True)
+
+        def initialize(self, **kw):
+            return True
+
+        def login(self, *a, **kw):
+            return True
+
+        def last_error(self):
+            return (1, "ok")
+
+    monkeypatch.setenv("NEWS_MT5_BRIDGE", "127.0.0.1:1")
+    monkeypatch.setenv("NEWS_MT5_BRIDGE_KEY_FILE", "/opt/algoedge/demo-news/bridge.key")
+    monkeypatch.setattr(TT, "_mt5", Fake())
+    monkeypatch.setattr(TT, "_init_ok", True)
+    monkeypatch.setattr(TT, "_status_cache", None)
+    return TT, _a
+
+
+def test_status_reports_the_news_account_and_terminal(monkeypatch):
+    TT, a = _fake_terminal(monkeypatch)
+
+    async def none():
+        return set()
+    monkeypatch.setattr(TT, "main_logins", none)
+    st = a.run(TT.status(0))
+    assert st["connected"] and st["login"] == 40111222 and st["terminal"] == "demo-news" and st["demo"]
+
+
+def test_a_main_account_on_the_news_terminal_blocks_news_trading(monkeypatch):
+    TT, a = _fake_terminal(monkeypatch, login=140747450)
+
+    async def mains():
+        return {140747450}
+    monkeypatch.setattr(TT, "main_logins", mains)
+    st = a.run(TT.status(0))
+    assert st["main_account"] and not st["connected"]          # the engine skips every release while this holds
+    res = a.run(TT.login(140747450, "x", "DerivSVG-Server-03"))
+    assert not res["ok"] and "main trading account" in res["error"]
+
+
+def test_login_to_a_separate_account(monkeypatch):
+    TT, a = _fake_terminal(monkeypatch)
+
+    async def mains():
+        return {140747450}
+    monkeypatch.setattr(TT, "main_logins", mains)
+    res = a.run(TT.login(40111222, "pw", "Deriv-Demo"))
+    assert res["ok"] and res["status"]["login"] == 40111222
+
+
+def test_status_does_not_hang_on_a_stuck_terminal(monkeypatch):
+    import time
+    TT, a = _fake_terminal(monkeypatch, hang=True)
+    t = time.monotonic()
+    st = a.run(TT.status(0))
+    assert not st["connected"] and "not answering" in st["message"] and time.monotonic() - t < 12

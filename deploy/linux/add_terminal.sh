@@ -10,8 +10,9 @@
 #   NEWS_MT5_BRIDGE=127.0.0.1:<bridge_port>   NEWS_MT5_BRIDGE_KEY_FILE=/opt/algoedge/<name>/bridge.key
 # in its .env (and is restarted when that changes, unless SKIP_PARENT_RESTART=1).
 #
-# Log the terminal into the news account once, either in the browser (mt5_web_view.sh on, then
-# /mt5/<name>/) or with:  bash mt5_login.sh <name>
+# Log the terminal into the news account once: on the app's News Trading page (News MT5 account), or with
+#   bash mt5_login.sh <name>
+# Its screen is always on localhost:<5820+display> (5915 for demo-news, 5916 for live-news) for a VNC viewer over SSH.
 #
 # Re-run with the same arguments to update the bridge code; the MT5 login is kept.
 set -euo pipefail
@@ -81,6 +82,16 @@ chown algoedge:algoedge "$BASE/instance.env"; chmod 640 "$BASE/instance.env"
 systemctl daemon-reload
 systemctl enable --now "algoedge-mt5@$NAME" "algoedge-bridge@$NAME"
 systemctl restart "algoedge-bridge@$NAME"
+
+echo "== [$NAME] broker server list, algo trading on, screen on port $((5820 + DNUM))"
+NCFG="$WINEPREFIX/drive_c/Program Files/MetaTrader 5/Config"
+PCFG="/opt/algoedge/$PARENT/wine/drive_c/Program Files/MetaTrader 5/Config"
+if [ ! -f "$NCFG/accounts.dat" ]; then          # first set-up only: never touch a terminal that has logged in
+    # the parent's server list (Deriv's servers), so a login by server name works; NOT its accounts
+    [ -f "$PCFG/servers.dat" ] && install -o algoedge -g algoedge -m644 "$PCFG/servers.dat" "$NCFG/servers.dat"
+    bash "$HERE/mt5_enable_algo.sh" "$NAME" || echo "   (switch Algo Trading on by hand if orders are refused with 10027)"
+fi
+systemctl enable --now "algoedge-vncview@$NAME" 2>/dev/null || true
 
 echo "== [$NAME] wire it into $PARENT"
 CHANGED=0

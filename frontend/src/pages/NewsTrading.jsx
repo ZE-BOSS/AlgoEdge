@@ -12,7 +12,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Newspaper, Play, Square, Save, Plus, Trash2, Loader2, FlaskConical, CalendarClock, BookOpen, Settings2, Radio,
+  Newspaper, Play, Square, Save, Plus, Trash2, Loader2, FlaskConical, CalendarClock, BookOpen, Settings2, Radio, KeyRound,
 } from 'lucide-react';
 import {
   ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid, Cell, ReferenceLine,
@@ -133,9 +133,9 @@ function StatusPanel({ st, onToggle, saving }) {
   return (
     <>
       <div className="metrics-grid" style={{ marginBottom: 12 }}>
-        <Kpi label="News account" value={t.connected ? `${t.login}` : (t.configured ? 'Not logged in' : 'Not set up')}
-             color={t.connected ? undefined : 'var(--yellow)'}
-             sub={t.connected ? `${t.server} · ${t.demo ? 'DEMO' : 'REAL MONEY'}` : t.message} />
+        <Kpi label="News account" value={t.login ? `${t.login}` : (t.configured ? 'Not logged in' : 'Not set up')}
+             color={t.connected ? undefined : (t.main_account ? 'var(--red)' : 'var(--yellow)')}
+             sub={t.login ? `${t.server} · ${t.demo ? 'DEMO' : 'REAL MONEY'}${t.connected ? '' : ' · not connected'}` : (t.terminal ? `terminal ${t.terminal}` : '')} />
         <Kpi label="Balance" value={t.connected ? money(t.balance) : '—'} sub={t.connected ? `equity ${money(t.equity)} · 1:${t.leverage}` : ''} />
         <Kpi label="News trading" value={st?.enabled ? (st.dry_run ? 'On · dry run' : 'On · LIVE') : 'Off'}
              color={st?.enabled ? (st.dry_run ? 'var(--blue)' : 'var(--green)') : 'var(--text-secondary)'}
@@ -180,15 +180,91 @@ function StatusPanel({ st, onToggle, saving }) {
           </div>
         </Section>
       )}
-      {!t.connected && (
-        <Section title="Set up the news account" icon={Settings2}
-                 note="News trading uses a separate MT5 account so the news risk never touches this server's trading account. Once per server, in the Hostinger terminal:">
-          <pre style={{ fontSize: 12.5, whiteSpace: 'pre-wrap', margin: 0 }}>{`sudo bash /opt/algoedge/src/deploy/linux/add_terminal.sh demo-news 18821 95 demo   # on the demo server
-sudo bash /opt/algoedge/src/deploy/linux/add_terminal.sh live-news 18822 96 live   # on the live server
-bash /opt/algoedge/src/deploy/linux/mt5_login.sh demo-news    # then type the news account's password at the hidden prompt`}</pre>
-        </Section>
-      )}
+      <NewsAccount t={t} busyTrading={active.length > 0} />
     </>
+  );
+}
+
+// ── the news MT5 account ─────────────────────────────────────────────────────
+const SERVERS = ['Deriv-Demo', 'DerivSVG-Server', 'DerivSVG-Server-02', 'DerivSVG-Server-03', 'DerivBVI-Server', 'DerivBVI-Server-02'];
+
+function NewsAccount({ t, busyTrading }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState({ login: '', password: '', server: '' });
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const showForm = open || (t.configured && !t.login);
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true); setMsg(null);
+    try {
+      const r = await news.login({ login: Number(f.login), password: f.password, server: f.server.trim() });
+      setMsg({ ok: true, text: `Logged in to ${r.data.login} on ${r.data.server}.` });
+      setF({ login: '', password: '', server: '' }); setOpen(false);
+      qc.invalidateQueries({ queryKey: qk('news') });
+    } catch (err) { setMsg({ ok: false, text: err?.response?.data?.detail || err.message }); }
+    setBusy(false);
+  };
+  const row = (k, v, color) => (
+    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '5px 0', borderBottom: '1px solid var(--border-color, rgba(255,255,255,.06))' }}>
+      <span style={muted}>{k}</span><b style={{ color, textAlign: 'right' }}>{v}</b>
+    </div>
+  );
+  const state = !t.configured ? ['Not set up on this server', 'var(--red)']
+    : t.main_account ? ['Blocked: logged in to a MAIN account', 'var(--red)']
+    : t.connected ? ['Connected', 'var(--green)']
+    : t.login ? ['Logged in, not connected to the broker', 'var(--yellow)'] : ['Not logged in', 'var(--yellow)'];
+  return (
+    <Section title="News MT5 account" icon={KeyRound}
+             note="News trading runs on its own MT5 terminal with its own account, never this server's trading account. Log it in here; MT5 remembers the account after restarts.">
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 20 }}>
+        <div>
+          {row('Status', state[0], state[1])}
+          {row('Terminal', t.terminal ? `${t.terminal} (its own Wine prefix and bridge)` : '—')}
+          {row('Account', t.login ? `${t.login}${t.name ? ` · ${t.name}` : ''}` : '—')}
+          {row('Server', t.server || '—')}
+          {row('Type', t.login ? (t.demo ? 'Demo' : 'Real money') : '—', t.login && !t.demo ? 'var(--yellow)' : undefined)}
+          {row('Balance / equity', t.login ? `${money(t.balance)} / ${money(t.equity)}` : '—')}
+          {row('Leverage', t.leverage ? `1:${t.leverage}` : '—')}
+          {row('Algo trading allowed', t.login ? (t.trade_allowed ? 'Yes' : 'No: orders will be refused') : '—',
+               t.login ? (t.trade_allowed ? 'var(--green)' : 'var(--red)') : undefined)}
+          {t.message && !t.connected && <p style={{ ...muted, fontSize: 12.5, margin: '8px 0 0' }}>{t.message}</p>}
+          {t.configured && t.login && !showForm && (
+            <button className="btn btn-sm btn-secondary" style={{ marginTop: 10 }} disabled={busyTrading} onClick={() => setOpen(true)}>
+              <KeyRound size={14} /> Log in to a different account
+            </button>
+          )}
+        </div>
+        {t.configured && showForm && (
+          <form onSubmit={submit} autoComplete="off" style={{ display: 'grid', gap: 10, alignContent: 'start' }}>
+            <label style={{ display: 'grid', gap: 4 }}><span style={{ ...muted, fontSize: 12.5 }}>Account number</span>
+              <input style={{ ...input, width: "100%" }} inputMode="numeric" required value={f.login}
+                     onChange={(e) => setF({ ...f, login: e.target.value.replace(/\D/g, '') })} placeholder="e.g. 40123456" /></label>
+            <label style={{ display: 'grid', gap: 4 }}><span style={{ ...muted, fontSize: 12.5 }}>MT5 trading password</span>
+              <input style={{ ...input, width: "100%" }} type="password" required autoComplete="new-password" value={f.password}
+                     onChange={(e) => setF({ ...f, password: e.target.value })} /></label>
+            <label style={{ display: 'grid', gap: 4 }}><span style={{ ...muted, fontSize: 12.5 }}>Server (as shown in Deriv's Trader's Hub)</span>
+              <input style={{ ...input, width: "100%" }} list="news-servers" required value={f.server}
+                     onChange={(e) => setF({ ...f, server: e.target.value })} placeholder="Deriv-Demo" />
+              <datalist id="news-servers">{SERVERS.map((x) => <option key={x} value={x} />)}</datalist></label>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <button className="btn btn-sm btn-primary" disabled={busy || busyTrading}>
+                {busy ? <Loader2 size={14} className="spin" /> : <KeyRound size={14} />} Log in the news terminal
+              </button>
+              {open && <button type="button" className="btn btn-sm btn-secondary" onClick={() => setOpen(false)}>Cancel</button>}
+            </div>
+            <span style={{ ...muted, fontSize: 12 }}>The password goes straight to the news MT5 terminal on this server and is not stored by AlgoEdge. This server's main trading accounts are refused.</span>
+          </form>
+        )}
+        {!t.configured && (
+          <pre style={{ fontSize: 12.5, whiteSpace: 'pre-wrap', margin: 0 }}>{`The news terminal is not installed on this server. In the Hostinger terminal:
+sudo bash /opt/algoedge/src/deploy/linux/add_terminal.sh demo-news 18821 95 demo   # demo server
+sudo bash /opt/algoedge/src/deploy/linux/add_terminal.sh live-news 18822 96 live   # live server`}</pre>
+        )}
+      </div>
+      {msg && <p style={{ margin: '10px 0 0', fontSize: 13, color: msg.ok ? 'var(--green)' : 'var(--red)' }}>{msg.text}</p>}
+    </Section>
   );
 }
 
