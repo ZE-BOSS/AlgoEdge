@@ -13,6 +13,8 @@ crosses them minus slippage. What is new:
                      when a side is re-laid, the other side's unfilled grid moves to the same price too
          2 FLIP      like BOTH, but a fill on one side closes every open position of the other side
                      ("take the sell out when the buy reopens")
+         3 REOPEN    like BOTH, but only the side that was taken out is re-laid at the new price; the other side's
+                     orders stay where they were (so after a move the far side waits for a real reversal)
   * `allow[i]` = 0 forbids laying a NEW grid at that tick (zone-only / session tests); open orders keep working
   * money lives in a POT of size P carved out of a fund. Every `harvest` seconds the realised profit above P goes back
     to the fund (skim). If the pot's equity falls to `blow` x P it is blown: everything is closed and the fund tops it
@@ -137,7 +139,7 @@ def run(t, bid, ask, allow, lots, step, off, isl, trd, trs, tst, slip, mode, coo
                         # re-lay this side - and move the other side's grid to the same price if that side is not
                         # holding anything (otherwise an unfilled side is stranded where the market was hours ago)
                         for q in range(2):
-                            if q != s and nopen[q] > 0:
+                            if q != s and (nopen[q] > 0 or mode == 3):
                                 continue
                             for j in range(n):
                                 ppx[q, j] = (mid + off + j * step) if q == 0 else (mid - off - j * step)

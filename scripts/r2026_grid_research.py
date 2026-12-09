@@ -233,7 +233,7 @@ def run_all(only: list[str] | None = None) -> None:
                 "regimes": day_regimes(_G["t"], _G["bid"], _G["ask"])}
         grid = [dict(k=k, m=m, lv=lv, lad=lad, mode=mode, ts=ts)
                 for k, m, lv, lad, mode, ts in itertools.product((0.25, 0.5, 1.0), (0.5, 1.0, 2.0, 4.0), (3, 5, 10, 15, 20),
-                                                                 ("flat", "double_pairs"), (0, 1, 2), (0, 1))]
+                                                                 ("flat", "double_pairs"), (0, 1, 2, 3), (0, 1))]
         s1 = sweep(gold, grid)
         s1.sort(key=score, reverse=True)
         res["gold"] = {"meta": meta, "n1": len(s1), "pos1": sum(r["net"] > 0 for r in s1),
@@ -266,7 +266,7 @@ def run_all(only: list[str] | None = None) -> None:
                 s3.append(dict(best, lv=lv, pot=p, tag="levels"))
         for cool in (0.0, 900.0, 3600.0, 4 * H):
             s3.append(dict(best, cool=cool, tag="cool"))
-        for mode in (0, 1, 2):
+        for mode in (0, 1, 2, 3):
             s3.append(dict(best, mode=mode, tag="mode", keep=True))
         for z in (0.5, 1.0, 2.0):
             s3.append(dict(best, mask=f"zone:{z}:0", tag="zone"))
@@ -291,7 +291,7 @@ def run_all(only: list[str] | None = None) -> None:
         meta = {"A": _G["A"], "spread": _G["spr"], "ticks": len(_G["t"]), "from": _G["t"][0], "to": _G["t"][-1],
                 "pv": specs[sym]["pv"], "vmin": specs[sym]["vmin"]}
         grid = [dict(k=k, m=m, lv=lv, lad=lad, mode=mode, ts=0)
-                for k, m, lv, lad, mode in itertools.product((0.5, 1.0), (1.0, 2.0, 4.0), (3, 5, 10), ("flat", "double_pairs"), (0, 1, 2))]
+                for k, m, lv, lad, mode in itertools.product((0.5, 1.0), (1.0, 2.0, 4.0), (3, 5, 10), ("flat", "double_pairs"), (0, 1, 2, 3))]
         rs = sweep(sym, grid)
         rs.sort(key=score, reverse=True)
         bestc = {k: rs[0][k] for k in ("k", "m", "lv", "lad", "mode", "ts")}
