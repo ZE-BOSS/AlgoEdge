@@ -15,7 +15,8 @@ crosses them minus slippage. What is new:
   * `allow[i]` = 0 forbids laying a NEW grid at that tick (zone-only / session tests); open orders keep working
   * money lives in a POT of size P carved out of a fund. Every `harvest` seconds the realised profit above P goes back
     to the fund (skim). If the pot's equity falls to `blow` x P it is blown: everything is closed and the fund tops it
-    back up to P ("anyone that gets blown gets blown, we put a new one")
+    back up to P ("anyone that gets blown gets blown, we put a new one"). The fund pays the whole loss, also what a gap
+    took below zero (no negative-balance protection assumed). If the fund goes negative it is ruined and trading stops.
 
 Prices in the instrument's own units; `pv` = account money per 1.0 price move per 1 lot.
 """
@@ -69,6 +70,7 @@ def run(t, bid, ask, allow, lots, step, off, isl, trd, trs, tst, slip, mode, coo
     fills = 0
     grids = 0
     blow_times = np.zeros(4000)
+    ruin_t = 0.0
     for i in range(t.shape[0]):
         ti = t[i]
         b = bid[i]
@@ -272,7 +274,8 @@ def run(t, bid, ask, allow, lots, step, off, isl, trd, trs, tst, slip, mode, coo
             if blows < 4000:
                 blow_times[blows] = ti
             blows += 1
-            top = pot - max(bal, 0.0)
+            # the fund pays the WHOLE loss: a gap that takes the pot below zero is not forgiven
+            top = pot - bal
             fund -= top
             injected += top
             bal = pot
@@ -280,13 +283,19 @@ def run(t, bid, ask, allow, lots, step, off, isl, trd, trs, tst, slip, mode, coo
             side_free[0] = ti
             side_free[1] = ti
             eq = pot
+            if fund < 0.0:                         # the fund cannot pay for a new pot: ruined, trading stops
+                ruin_t = ti
+                if ci < ncurve:
+                    curve[ci] = fund + eq
+                    ci += 1
+                break
         if ti >= next_c and ci < ncurve:
             curve[ci] = fund + eq
             ci += 1
             next_c += curve_dt
-    # close what is open at the last tick
-    b = bid[-1]
-    a = ask[-1]
+    # close what is open at the last tick traded
+    b = bid[i]
+    a = ask[i]
     for k in range(npos):
         if pa[k] == 1:
             pnl = ((b - pe[k]) if ps[k] == 0 else (pe[k] - a)) * pl[k] * pv
@@ -294,12 +303,12 @@ def run(t, bid, ask, allow, lots, step, off, isl, trd, trs, tst, slip, mode, coo
             daily[ndays - 1] += pnl
     final = fund + bal
     stats = np.array([final, blows, harvests, harvested, injected, nclose, wins, losses, gw, gl, max_lots,
-                      worst_eq, fills, grids])
+                      worst_eq, fills, grids, ruin_t])
     return stats, daily, curve[:ci], blow_times[:min(blows, 4000)]
 
 
 STAT_NAMES = ["final", "blows", "harvests", "harvested", "injected", "closes", "wins", "losses", "gross_win",
-              "gross_loss", "max_lots", "worst_pot_equity", "fills", "grids"]
+              "gross_loss", "max_lots", "worst_pot_equity", "fills", "grids", "ruin_t"]
 
 
 def ladder(levels: int, kind: str) -> np.ndarray:

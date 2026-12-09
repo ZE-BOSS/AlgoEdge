@@ -189,7 +189,9 @@ def one(c: dict) -> dict:
            "closes": int(s["closes"]), "win_rate": round(100 * s["wins"] / max(1, s["closes"]), 1),
            "pf": round(s["gross_win"] / s["gross_loss"], 3) if s["gross_loss"] > 0 else None,
            "max_lots": round(s["max_lots"], 2), "fund_dd": round(dd, 2), "base_lot": float(L[0]),
-           "side_risk": round(side_risk, 2), "grids": int(s["grids"]), "fills": int(s["fills"])}
+           "side_risk": round(side_risk, 2), "grids": int(s["grids"]), "fills": int(s["fills"]),
+           "trade_pnl": round(float(daily.sum()), 2),
+           "ruin_day": round((s["ruin_t"] - g["t"][0]) / 86400, 1) if s["ruin_t"] > 0 else None}
     if c.get("keep"):
         out["daily"] = [round(x, 2) for x in daily]
         out["curve"] = [round(x, 1) for x in eq[:: max(1, len(eq) // 90)]]
@@ -209,7 +211,7 @@ def score(r):           # money made per unit of fund drawdown, penalising blown
 def compact(r, extra=()):
     keys = ["k", "m", "lv", "lad", "mode", "ts", "risk", "pot", "harvest", "lock", "cool", "mask", "slipx",
             "net", "blows", "harvests", "harvested", "closes", "win_rate", "pf", "max_lots", "fund_dd", "base_lot",
-            "side_risk", "grids"] + list(extra)
+            "side_risk", "grids", "trade_pnl", "ruin_day"] + list(extra)
     return {k: r[k] for k in keys if k in r}
 
 
@@ -246,11 +248,13 @@ def run_all(only: list[str] | None = None) -> None:
         save()
         print("stage1", len(s1), "pos", res["gold"]["pos1"], f"{time.time() - t0:.0f}s", flush=True)
         # ---------- stage 2: the best shapes x money management
-        top = [compact(r) for r in s1[:10]]
+        top = [compact(r) for r in s1[:8]]
         shapes = [{k: r[k] for k in ("k", "m", "lv", "lad", "mode", "ts")} for r in top]
         hv = (900.0, 1800.0, 3600.0, 4 * H, 8 * H, 16 * H, 24 * H, 0.0)
-        s2 = sweep(gold, [dict(**sh, harvest=h, pot=p, risk=rk, lock=lk) for sh in shapes for h in hv
-                          for p in (200.0, 500.0, 1000.0) for rk in (0.1, 0.25, 0.5, 1.0) for lk in (0, 1)])
+        cfg2 = [dict(**sh, harvest=h, pot=p, risk=rk, lock=0) for sh in shapes for h in hv
+                for p in (200.0, 500.0, 1000.0) for rk in (0.1, 0.25, 0.5, 1.0)]
+        cfg2 += [dict(**shapes[0], harvest=h, pot=500.0, risk=0.25, lock=1) for h in hv]
+        s2 = sweep(gold, cfg2)
         res["gold"]["s2"] = [compact(r) for r in s2]
         save()
         print("stage2", len(s2), f"{time.time() - t0:.0f}s", flush=True)
