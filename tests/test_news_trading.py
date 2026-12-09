@@ -306,3 +306,63 @@ def test_status_does_not_hang_on_a_stuck_terminal(monkeypatch):
     t = time.monotonic()
     st = a.run(TT.status(0))
     assert not st["connected"] and "not answering" in st["message"] and time.monotonic() - t < 12
+
+
+def test_a_restarted_terminal_logs_back_in_with_the_saved_login(monkeypatch):
+    """After a restart MT5 keeps the account but shows a password dialog and answers nothing; the status check
+    closes the dialog and logs back in with the saved (encrypted) login, in the background."""
+    TT, a = _fake_terminal(monkeypatch)
+    state = {"logged": False, "closed": 0, "logins": []}
+    fake = TT._mt5
+    orig_acc = fake.account_info.__func__
+
+    def acc(self):
+        return orig_acc(self) if state["logged"] else None
+
+    def init(self, **kw):
+        if kw.get("login"):
+            state["logins"].append((kw["login"], kw["server"]))
+            state["logged"] = True
+        return state["logged"]
+    monkeypatch.setattr(type(fake), "account_info", acc)
+    monkeypatch.setattr(type(fake), "initialize", init)
+
+    async def mains():
+        return {140747450}
+
+    async def saved():
+        return {"login": 40111222, "server": "Deriv-Demo", "password": "pw"}
+    monkeypatch.setattr(TT, "main_logins", mains)
+    monkeypatch.setattr(TT, "saved_login", saved)
+    monkeypatch.setattr(TT, "_close_dialogs", lambda: state.__setitem__("closed", state["closed"] + 1) or 1)
+    monkeypatch.setattr(TT, "_recover_last", 0.0)
+    monkeypatch.setattr(TT, "_recover_task", None)
+
+    async def go():
+        st = await TT.status(0)
+        assert not st["logged_in"] and st["recovering"] and st["saved_login"]["login"] == 40111222
+        await TT._recover_task
+        return await TT.status(0)
+    st = a.run(go())
+    assert st["logged_in"] and st["login"] == 40111222 and state["closed"] == 1
+    assert state["logins"] == [(40111222, "Deriv-Demo")]
+
+
+def test_no_relogin_to_a_main_account(monkeypatch):
+    TT, a = _fake_terminal(monkeypatch)
+    calls = []
+
+    async def mains():
+        return {140747450}
+
+    async def saved():
+        return {"login": 140747450, "server": "DerivSVG-Server-03", "password": "pw"}
+    monkeypatch.setattr(TT, "main_logins", mains)
+    monkeypatch.setattr(TT, "saved_login", saved)
+
+    async def dl(*a_):
+        calls.append(a_)
+        return True, None
+    monkeypatch.setattr(TT, "_do_login", dl)
+    a.run(TT._recover())
+    assert calls == []

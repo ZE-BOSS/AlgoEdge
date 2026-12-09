@@ -181,6 +181,15 @@ async def status(max_age: float = 3.0) -> dict:
         st = {"configured": True, "connected": False, "logged_in": False,
               "message": "The news terminal is not answering (starting up, or waiting on a dialog). Try again in a minute."}
     st = {**base, **st}
+    creds = await saved_login()
+    if creds:
+        st["saved_login"] = {"login": creds["login"], "server": creds["server"]}
+    if not st.get("logged_in"):
+        if creds:
+            if _kick_recover():
+                st["recovering"] = True
+                st["message"] = (f"Logging the news terminal back in to {creds['login']} ({creds['server']}) with the "
+                                 "saved login - this takes up to a minute after a restart.")
     if st.get("login") and st["login"] in await main_logins():
         st["connected"] = False
         st["main_account"] = True
@@ -190,16 +199,85 @@ async def status(max_age: float = 3.0) -> dict:
     return st
 
 
-async def login(account: int, password: str, server: str) -> dict:
-    """Log the news terminal in to `account`. MT5 remembers it (as with Save password) across restarts."""
-    global _init_ok, _status_cache
-    if not configured():
-        return {"ok": False, "error": "No news terminal on this server."}
-    if account in await main_logins():
-        return {"ok": False, "error": f"{account} is one of this server's main trading accounts. Use a separate account for news."}
+# ── the saved login, and logging back in after a restart ───────────────────────────────────────────────────────
+_recover_task: asyncio.Task | None = None
+_recover_last = 0.0
+RECOVER_EVERY = 90.0
+
+
+async def saved_login() -> dict | None:
+    """{"login", "server", "password"} of the news account, or None."""
+    try:
+        from backend.copytrade import crypto
+        from backend.data.database import async_session
+        from backend.news.models import NewsAccount
+        async with async_session() as s:
+            row = await s.get(NewsAccount, "default")
+            if row is None:
+                return None
+            return {"login": int(row.login), "server": row.server, "password": crypto.decrypt(row.password_enc)}
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[NEWS] cannot read the saved news login: {e}")
+        return None
+
+
+async def _save_login(account: int, password: str, server: str) -> None:
+    try:
+        from backend.copytrade import crypto
+        from backend.data.database import async_session
+        from backend.news.models import NewsAccount
+        async with async_session() as s:
+            row = await s.get(NewsAccount, "default")
+            if row is None:
+                row = NewsAccount(id="default", login=account, server=server, password_enc=crypto.encrypt(password))
+                s.add(row)
+            else:
+                row.login, row.server, row.password_enc = account, server, crypto.encrypt(password)
+            await s.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[NEWS] could not save the news login (it will not log back in by itself): {e}")
+
+
+def _display() -> str | None:
+    """The news terminal's X display, from its instance.env (/opt/algoedge/<terminal>/instance.env)."""
+    if os.environ.get("NEWS_MT5_DISPLAY"):
+        return os.environ["NEWS_MT5_DISPLAY"]
+    kf = os.environ.get("NEWS_MT5_BRIDGE_KEY_FILE", "")
+    env = Path(kf).parent / "instance.env" if kf else None
+    try:
+        for line in env.read_text().splitlines() if env and env.exists() else []:
+            if line.startswith("DISPLAY="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return None
+
+
+def _close_dialogs() -> int:
+    """Press Escape on MT5's 'Login' (password) and 'Welcome to LiveUpdate' dialogs: while one is open the terminal
+    does not answer the API at all. Returns how many were closed."""
+    import subprocess
+    disp = _display()
+    if not disp:
+        return 0
+    env = {**os.environ, "DISPLAY": disp}
+    n = 0
+    for name in ("^Login$", "^Welcome to LiveUpdate$"):
+        try:
+            ids = subprocess.run(["xdotool", "search", "--name", name], env=env, capture_output=True, text=True,
+                                 timeout=10).stdout.split()
+            for w in ids:
+                subprocess.run(["xdotool", "key", "--window", w, "Escape"], env=env, capture_output=True, timeout=10)
+                n += 1
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return n
+
+
+async def _do_login(account: int, password: str, server: str) -> tuple[bool, Any]:
     mt5 = _client()
     if mt5 is None:
-        return {"ok": False, "error": "The news terminal's bridge key is missing."}
+        return False, (0, "The news terminal's bridge key is missing.")
 
     def go():
         global _init_ok
@@ -214,11 +292,52 @@ async def login(account: int, password: str, server: str) -> dict:
             ok, err = False, (0, str(e))
         _init_ok = ok
         return ok, err
-    ok, err = await asyncio.get_running_loop().run_in_executor(_executor, go)
+    return await asyncio.get_running_loop().run_in_executor(_executor, go)
+
+
+async def _recover() -> None:
+    global _status_cache
+    creds = await saved_login()
+    if not creds or creds["login"] in await main_logins():
+        return
+    closed = await asyncio.get_running_loop().run_in_executor(None, _close_dialogs)
+    if closed:
+        await asyncio.sleep(3)
+    ok, err = await _do_login(creds["login"], creds["password"], creds["server"])
+    _status_cache = None
+    if ok:
+        logger.info(f"[NEWS] news terminal logged back in to {creds['login']} @ {creds['server']}"
+                    f"{f' (closed {closed} MT5 dialog(s))' if closed else ''}")
+    else:
+        logger.warning(f"[NEWS] could not log the news terminal back in to {creds['login']}: {err}")
+
+
+def _kick_recover() -> bool:
+    """Start one background re-login if none is running and the last one was over RECOVER_EVERY ago."""
+    global _recover_task, _recover_last
+    if _recover_task is not None and not _recover_task.done():
+        return True
+    if time.monotonic() - _recover_last < RECOVER_EVERY:
+        return False
+    _recover_last = time.monotonic()
+    _recover_task = asyncio.get_running_loop().create_task(_recover())
+    return True
+
+
+async def login(account: int, password: str, server: str) -> dict:
+    """Log the news terminal in to `account`, and keep the login (encrypted) so it logs back in after a restart."""
+    global _status_cache
+    if not configured():
+        return {"ok": False, "error": "No news terminal on this server."}
+    if account in await main_logins():
+        return {"ok": False, "error": f"{account} is one of this server's main trading accounts. Use a separate account for news."}
+    await asyncio.get_running_loop().run_in_executor(None, _close_dialogs)
+    ok, err = await _do_login(account, password, server)
     _status_cache = None
     if not ok:
         msg = err[1] if isinstance(err, (tuple, list)) and len(err) > 1 else str(err)
         logger.warning(f"[NEWS] news terminal login to {account} @ {server} failed: {err}")
         return {"ok": False, "error": f"MT5 refused the login: {msg}. Check the account number, password and server."}
+    await _save_login(account, password, server)
     logger.info(f"[NEWS] news terminal logged in to {account} @ {server}")
     return {"ok": True, "status": await status(0)}

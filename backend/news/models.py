@@ -23,6 +23,18 @@ class NewsSettings(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
 
+class NewsAccount(Base):
+    """The news terminal's MT5 login, so the API can log it back in after the terminal restarts (MT5 itself keeps the
+    account but asks for the password again). One row per server; the password is Fernet-encrypted
+    (backend.copytrade.crypto, the key the Telegram session uses) and never returned by the API."""
+    __tablename__ = "news_account"
+    id = Column(String(16), primary_key=True, default="default")
+    login = Column(BigInteger, nullable=False)
+    server = Column(String(64), nullable=False)
+    password_enc = Column(String(512), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
 class NewsCustomEvent(Base):
     __tablename__ = "news_events"
     id = Column(BigInteger, primary_key=True, default=generate_id)

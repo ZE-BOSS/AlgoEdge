@@ -45,6 +45,7 @@ class NewsEngine:
         self.active: dict[int, dict] = {}        # run id -> the instrument being traded on the current release
         self.stop_requested = False
         self.last_error: str | None = None
+        self._keepalive = 0.0
 
     # ── lifecycle ────────────────────────────────────────────────────────────
     def start(self) -> None:
@@ -120,6 +121,14 @@ class NewsEngine:
             except Exception as e:  # noqa: BLE001 - the loop must survive anything one release throws
                 self.last_error = f"{type(e).__name__}: {e}"
                 logger.exception(f"[NEWS] scheduler: {e}")
+            try:
+                # keeps the news terminal logged in: a status check starts a re-login with the saved account after a
+                # terminal restart, even when nobody has the page open
+                if T.configured() and time.monotonic() - self._keepalive > 60:
+                    self._keepalive = time.monotonic()
+                    await T.status(30)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[NEWS] keep-alive: {e}")
             await asyncio.sleep(15)
 
     # ── one release ──────────────────────────────────────────────────────────

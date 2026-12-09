@@ -214,10 +214,11 @@ function NewsAccount({ t, busyTrading }) {
   const state = !t.configured ? ['Not set up on this server', 'var(--red)']
     : t.main_account ? ['Blocked: logged in to a MAIN account', 'var(--red)']
     : t.connected ? ['Connected', 'var(--green)']
-    : t.login ? ['Logged in, not connected to the broker', 'var(--yellow)'] : ['Not logged in', 'var(--yellow)'];
+    : t.login ? ['Logged in, not connected to the broker', 'var(--yellow)']
+    : t.recovering ? ['Logging back in…', 'var(--yellow)'] : ['Not logged in', 'var(--yellow)'];
   return (
     <Section title="News MT5 account" icon={KeyRound}
-             note="News trading runs on its own MT5 terminal with its own account, never this server's trading account. Log it in here; MT5 remembers the account after restarts.">
+             note="News trading runs on its own MT5 terminal with its own account, never this server's trading account. Log it in once here; AlgoEdge logs it back in by itself after a restart.">
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 20 }}>
         <div>
           {row('Status', state[0], state[1])}
@@ -227,6 +228,7 @@ function NewsAccount({ t, busyTrading }) {
           {row('Type', t.login ? (t.demo ? 'Demo' : 'Real money') : '—', t.login && !t.demo ? 'var(--yellow)' : undefined)}
           {row('Balance / equity', t.login ? `${money(t.balance)} / ${money(t.equity)}` : '—')}
           {row('Leverage', t.leverage ? `1:${t.leverage}` : '—')}
+          {row('Saved login', t.saved_login ? `${t.saved_login.login} · ${t.saved_login.server}${t.recovering ? ' · logging back in…' : ''}` : 'none: log in once below')}
           {row('Algo trading allowed', t.login ? (t.trade_allowed ? 'Yes' : 'No: orders will be refused') : '—',
                t.login ? (t.trade_allowed ? 'var(--green)' : 'var(--red)') : undefined)}
           {t.message && !t.connected && <p style={{ ...muted, fontSize: 12.5, margin: '8px 0 0' }}>{t.message}</p>}
@@ -254,7 +256,7 @@ function NewsAccount({ t, busyTrading }) {
               </button>
               {open && <button type="button" className="btn btn-sm btn-secondary" onClick={() => setOpen(false)}>Cancel</button>}
             </div>
-            <span style={{ ...muted, fontSize: 12 }}>The password goes straight to the news MT5 terminal on this server and is not stored by AlgoEdge. This server's main trading accounts are refused.</span>
+            <span style={{ ...muted, fontSize: 12 }}>The login is kept encrypted on this server, so after a restart AlgoEdge logs the news terminal back in by itself (MT5 keeps the account but asks for the password again). This server's main trading accounts are refused.</span>
           </form>
         )}
         {!t.configured && (
