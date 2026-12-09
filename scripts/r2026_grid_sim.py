@@ -9,7 +9,8 @@ crosses them minus slippage. What is new:
   * mode 0 ONE-WAY   the first fill cancels the other side; once every position is closed, any orders left are
                      cancelled and a fresh grid goes in on both sides
          1 BOTH      both sides stay; each side is re-laid on its own as soon as it has had fills and has no open
-                     position left (buy and sell can be open at once - the "keep both / reopen the buy" variant)
+                     position left (buy and sell can be open at once - the "keep both / reopen the buy" variant);
+                     when a side is re-laid, the other side's unfilled grid moves to the same price too
          2 FLIP      like BOTH, but a fill on one side closes every open position of the other side
                      ("take the sell out when the buy reopens")
   * `allow[i]` = 0 forbids laying a NEW grid at that tick (zone-only / session tests); open orders keep working
@@ -133,12 +134,17 @@ def run(t, bid, ask, allow, lots, step, off, isl, trd, trs, tst, slip, mode, coo
             else:
                 for s in range(2):
                     if nopen[s] == 0 and (pcnt[s] == 0 or used[s] > 0) and ti - side_free[s] >= cooldown:
-                        for j in range(n):
-                            ppx[s, j] = (mid + off + j * step) if s == 0 else (mid - off - j * step)
-                            plot[s, j] = lots[j]
-                        phead[s] = 0
-                        pcnt[s] = n
-                        used[s] = 0
+                        # re-lay this side - and move the other side's grid to the same price if that side is not
+                        # holding anything (otherwise an unfilled side is stranded where the market was hours ago)
+                        for q in range(2):
+                            if q != s and nopen[q] > 0:
+                                continue
+                            for j in range(n):
+                                ppx[q, j] = (mid + off + j * step) if q == 0 else (mid - off - j * step)
+                                plot[q, j] = lots[j]
+                            phead[q] = 0
+                            pcnt[q] = n
+                            used[q] = 0
                         grids += 1
         # ---- fills
         for s in range(2):
