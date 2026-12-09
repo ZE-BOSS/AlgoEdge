@@ -7,6 +7,9 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 R = json.loads((HERE / "out" / "grid.json").read_text())
+_m = HERE / "out" / "grid_markets.json"
+if _m.exists():
+    R.setdefault("markets", {}).update(json.loads(_m.read_text()).get("markets", {}))
 F = ("k", "m", "lv", "lad", "mode", "ts")
 
 
