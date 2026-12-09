@@ -49,12 +49,14 @@ def fetch(days: int) -> None:
     names = {s.name.lower(): s.name for s in (mt5.symbols_get() or [])}
     end = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)
     start = end - dt.timedelta(days=days)
-    specs = {}
+    specs = json.loads((DATA / "specs.json").read_text()) if (DATA / "specs.json").exists() else {}
     for want in WANT:
         sym = names.get(want.lower())
         if not sym:
             print("missing", want, flush=True)
             continue
+        if sym in specs and (DATA / f"{sym.replace(' ', '_')}.npz").exists():
+            continue                                   # already fetched (re-run after an interruption)
         mt5.symbol_select(sym, True)
         si = mt5.symbol_info(sym)
         parts, a = [], start
