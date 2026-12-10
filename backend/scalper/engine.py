@@ -7,8 +7,8 @@ On the news MT5 account (or on paper), all the time except around news:
     from the price; every fill carries `initial_sl` and its stop then trails `trail_distance` behind the price
   * `reopen`: once a side has had fills and holds no position any more, that side alone is laid again around the new
     price (the other side's orders stay where they are); `both`: the other side's unfilled grid moves with it
-  * new orders only in session hours, with a normal spread, and (live) with at least `min_balance`; outside the
-    session unfilled orders are removed and open positions trail out
+  * new grids only in session hours, with a normal spread, and (live) with at least `min_balance`; outside the
+    session the orders already working stay and fill as usual - only nothing new is laid
   * stands aside around news: while News Trading trades a release, and from 2 minutes before its grid goes in, every
     scalper position is closed and every order removed; it starts again once the release is over - which can be well
     before its 30 minutes (the spike's trailing exit, a hand close, nothing left). With News Trading off it stands
@@ -202,12 +202,8 @@ class ScalperEngine:
         # ── lay / re-lay ────────────────────────────────────────────────────
         can, why = True, "trading"
         if not R.in_session(r, now.hour):
-            can, why = False, f"outside session hours ({r['session_start_utc']}-{r['session_end_utc']} UTC)"
-            if os_:
-                await b.cancel([o["ticket"] for o in os_])
-                self.note(f"session over: removed {len(os_)} orders")
-                os_ = []
-                self.used, self.laid = {"B": False, "S": False}, {"B": 0, "S": 0}
+            # the orders already working stay; only no new grid is laid (see sim.py: removing them lost money)
+            can, why = False, f"outside session hours ({r['session_start_utc']}-{r['session_end_utc']} UTC): no new grids"
         elif spread > float(r["max_spread"]):
             can, why = False, f"spread {spread:.2f} above {r['max_spread']}"
         elif b.live and bal is not None and bal < float(r["min_balance"]):
