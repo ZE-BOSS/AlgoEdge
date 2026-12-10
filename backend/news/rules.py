@@ -32,7 +32,18 @@ DEFAULT_RULES: dict[str, Any] = {
     "trail_step": 0.03,             # move the stop only when it improves by at least this much
     # the other side
     "opposite": "cancel_first",     # keep: both sides stay until cancel_unfilled | cancel_first: first fill cancels the other side
-    "rearm_after_reversal": True,   # cancel_first only: once the first side is stopped out, lay ONE fresh grid the other way
+    "rearm_after_reversal": True,   # cancel_first only: once the first side is stopped out AT A LOSS, lay ONE fresh grid
+                                    # the other way (never after a profitable exit, never after you close positions by hand)
+    # the end of a release
+    "end_on_trail_exit": True,      # follow the spike only: the first position closed by its TRAILED stop in profit (from
+                                    # 5 s before the release on) ends the release - every other position is closed, every
+                                    # order removed, nothing new is laid. Off = the old behaviour (keep going to flat time)
+    "max_loss_pct": 40.0,           # close everything on the release once the news account's equity is this % below its
+                                    # balance when the release started (0 = off)
+    # which releases are left alone
+    "skip_titles": ["Press Conference"],  # releases whose title contains any of these are not traded (the Fed chair's
+                                    # press conference 30 min after the statement is a second, choppier release)
+    "cluster_minutes": 90,          # a release this soon after one already traded is not traded (0 = off)
     # guards
     "max_spread": 3.0,              # do not place the grid while the spread is wider than this
     "slippage": 0.25,               # backtests: stop orders fill this much worse in the release minute (a fifth of it after)
@@ -66,6 +77,15 @@ def merge(saved: dict | None) -> dict:
     return out
 
 
+def skipped_title(title: str, r: dict) -> str | None:
+    """The word in `skip_titles` that keeps this release out, or None."""
+    t = (title or "").lower()
+    for w in r.get("skip_titles") or []:
+        if str(w).strip() and str(w).strip().lower() in t:
+            return str(w).strip()
+    return None
+
+
 def for_instrument(r: dict, inst: dict) -> dict:
     """One instrument's flat rules: the top level, overridden by what the instrument sets."""
     out = {k: v for k, v in r.items() if k != "instruments"}
@@ -93,6 +113,12 @@ def validate(r: dict) -> list[str]:
         e.append("sizing must be fixed or risk")
     if not 1 <= float(r["risk_pct"]) <= 100:
         e.append("risk_pct must be 1-100")
+    if not 0 <= float(r.get("max_loss_pct") or 0) <= 100:
+        e.append("max_loss_pct must be 0-100 (0 = off)")
+    if not 0 <= float(r.get("cluster_minutes") or 0) <= 720:
+        e.append("cluster_minutes must be 0-720")
+    if not isinstance(r.get("skip_titles") or [], list):
+        e.append("skip_titles must be a list of words")
     for inst in enabled_instruments(r):
         e += [f"{inst['symbol']}: {x}" for x in validate_instrument(inst)]
     return e

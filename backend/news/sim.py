@@ -11,7 +11,10 @@ the same thing. Deliberately mirrors what engine.py does live:
     moves when it improves by `trail_step` and at most once every `lag` seconds (the time a modify takes live)
   * a stop fills at the tick that crosses it, minus slippage
   * `opposite == cancel_first`: the first fill cancels the other side; `rearm_after_reversal` then lays one fresh
-    grid the other way once the first side is fully stopped out
+    grid the other way once the first side is fully stopped out at a loss (never after a profitable exit)
+  * `end_on_trail_exit`: the first position closed in profit by its trailed stop (from 5 s before the release on) ends
+    the release - everything else is closed at that tick, no order is left
+  * `max_loss_pct` (with `balance`): once realised + open loss reaches that share of the balance, everything is closed
   * unfilled orders are removed `cancel_unfilled_after_min` after the release, everything is closed `flat_after_min`
     after it
 
@@ -28,7 +31,7 @@ from backend.news.rules import lots as ladder_lots
 def simulate(ticks: Iterable[tuple[float, float, float]], release_ts: float, r: dict, base_lot: float,
              contract: float = 100.0, vol_min: float = 0.01, vol_step: float = 0.01, vol_max: float = 100.0,
              slip_news: float | None = None, slip_norm: float | None = None, lag: float = 0.0, reject: float = 0.0,
-             seed: int = 5) -> dict | None:
+             seed: int = 5, balance: float | None = None) -> dict | None:
     """ticks: (epoch seconds, bid, ask) in time order. Returns None when there are no ticks before the grid time.
     Slippage in price units; by default the instrument's `slippage` setting (a fifth of it after the release minute)."""
     if slip_news is None:
@@ -61,7 +64,11 @@ def simulate(ticks: Iterable[tuple[float, float, float]], release_ts: float, r: 
     fills = {"B": 0, "S": 0}
     first_side = None
     rearmed = False
-    closes = {"stop": 0, "time": 0}
+    closes = {"stop": 0, "time": 0, "trail_end": 0, "loss_limit": 0}
+    end_on_trail = bool(r.get("end_on_trail_exit", False))
+    loss_cap = (float(r.get("max_loss_pct") or 0) / 100.0 * balance) if balance else 0.0
+    profit_exit = False
+    ended = None
     rel_spreads = []
     hi = lo = (b0 + a0) / 2
     last = before[-1]
@@ -102,6 +109,7 @@ def simulate(ticks: Iterable[tuple[float, float, float]], release_ts: float, r: 
                 buys = []
         # stops: trail, then check
         still = []
+        trail_exit = False
         for p in pos:
             s, e, v, stp, tm, best = p
             px = bid if s == "B" else ask
@@ -115,13 +123,37 @@ def simulate(ticks: Iterable[tuple[float, float, float]], release_ts: float, r: 
                     p[4] = t
             if (s == "B" and bid <= stp) or (s == "S" and ask >= stp):
                 x = (min(stp, bid) - slip) if s == "B" else (max(stp, ask) + slip)
-                realised += ((x - e) if s == "B" else (e - x)) * v * contract
+                got = ((x - e) if s == "B" else (e - x)) * v * contract
+                realised += got
                 closes["stop"] += 1
+                if got > 0:
+                    profit_exit = True
+                    trail_exit = trail_exit or t >= release_ts - 5
                 continue
             still.append(p)
         pos = still
+        if end_on_trail and trail_exit:
+            # the spike is over for us: close the rest at this tick, remove every order
+            for s, e, v, *_ in pos:
+                x = (bid - slip) if s == "B" else (ask + slip)
+                realised += ((x - e) if s == "B" else (e - x)) * v * contract
+                closes["trail_end"] += 1
+            pos, buys, sells = [], [], []
+            ended = "trail_exit"
+            break
+        if loss_cap > 0:
+            flo_now = sum(((bid - e) if s == "B" else (e - ask)) * v * contract for s, e, v, *_ in pos)
+            if realised + flo_now <= -loss_cap:
+                for s, e, v, *_ in pos:
+                    x = (bid - slip) if s == "B" else (ask + slip)
+                    realised += ((x - e) if s == "B" else (e - x)) * v * contract
+                    closes["loss_limit"] += 1
+                worst_float = min(worst_float, realised)
+                pos, buys, sells = [], [], []
+                ended = "loss_limit"
+                break
         if (r["opposite"] == "cancel_first" and r.get("rearm_after_reversal") and first_side and not rearmed
-                and not pos and fills[first_side] and t < t_cancel):
+                and not pos and fills[first_side] and t < t_cancel and not profit_exit):
             if first_side == "B":
                 sells = grid(mid, "S")
             else:
@@ -137,7 +169,8 @@ def simulate(ticks: Iterable[tuple[float, float, float]], release_ts: float, r: 
     rel_spreads.sort()
     return {"pnl": round(realised, 2), "worst_float": round(worst_float, 2), "max_lots": round(max_lots, 2),
             "fills_buy": fills["B"], "fills_sell": fills["S"], "first_side": first_side, "rearmed": rearmed,
-            "closed_by_stop": closes["stop"], "closed_at_time": closes["time"],
+            "closed_by_stop": closes["stop"], "closed_at_time": closes["time"], "ended": ended,
+            "closed_at_trail_end": closes["trail_end"], "closed_at_loss_limit": closes["loss_limit"],
             "move_up": round(hi - (b0 + a0) / 2, 2), "move_down": round((b0 + a0) / 2 - lo, 2),
             "spread_at_place": round(spread_at_place, 3),
             "spread_release_max": round(rel_spreads[-1], 3) if rel_spreads else None,

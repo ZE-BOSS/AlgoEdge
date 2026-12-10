@@ -11,7 +11,19 @@ One release at a time, on the news MT5 terminal only (backend/news/terminal.py):
      unfilled orders at `cancel_unfilled_after_min`
   3. at `flat_after_min`: close what is left, remove every order, and write the result to the journal
 
-Nothing is ever added after the grid is laid, except the one optional fresh grid of `rearm_after_reversal`.
+The release ends EARLY when (each logged in the journal):
+  * `end_on_trail_exit`: a position is closed in profit by its trailed stop (from 5 s before the release on) - the
+    spike is over; every other position is closed and every order removed. No retracement is ever followed.
+  * you close positions by hand (MT5 desktop, mobile or web): every pending order is removed at once, nothing new is
+    ever laid on that release, what you left open keeps its trailing stop, and the release ends when nothing is open
+  * `max_loss_pct`: the news account's equity falls that far below its balance at the start of the release
+  * nothing is left to manage (no position, no order) after the release
+
+Nothing is ever added after the grid is laid, except the one optional fresh grid of `rearm_after_reversal`, and that
+only after the first side was stopped out at a LOSS.
+
+Releases left alone: titles containing a `skip_titles` word (the Fed press conference), a release within
+`cluster_minutes` of one already traded, and any release while news positions from an earlier one are still open.
 
 Dry run: no order is sent. The loop records the live bid/ask instead, and the journal gets what the same rules would
 have done on those prices (backend/news/sim.py).
@@ -32,7 +44,18 @@ from backend.utils.logger import get_logger
 logger = get_logger(__name__)
 UTC = timezone.utc
 MAGIC_BASE = 7_700_000
+MAGIC_SPAN = 100_000                             # news magics are MAGIC_BASE .. MAGIC_BASE + MAGIC_SPAN - 1
 FAST_LOOP_S = 0.15
+MANUAL_REASONS = (0, 1, 2)                       # DEAL_REASON_CLIENT, _MOBILE, _WEB: closed by a person
+END_GRACE_S = 5                                  # a profitable trailed exit this long before the release ends it too
+PAUSE_BEFORE_S = 120                             # the scalper stops this long before the grid goes in
+
+
+def is_news_magic(m) -> bool:
+    try:
+        return MAGIC_BASE <= int(m) < MAGIC_BASE + MAGIC_SPAN
+    except (TypeError, ValueError):
+        return False
 
 
 def magic_for(run_id: int) -> int:
@@ -46,6 +69,9 @@ class NewsEngine:
         self.stop_requested = False
         self.last_error: str | None = None
         self._keepalive = 0.0
+        self.halt: str | None = None             # set once the release must end everywhere (loss limit)
+        self.next_release: dict | None = None    # what the scheduler will trade next: {key, title, time, t_place}
+        self._skipped: set[str] = set()          # releases already recorded as skipped
 
     # ── lifecycle ────────────────────────────────────────────────────────────
     def start(self) -> None:
@@ -94,8 +120,61 @@ class NewsEngine:
             t = datetime.fromisoformat(ev["time"])
             if not (calendar.selected(ev["kind"], rules.get("events")) or ev["source"] == "manual"):
                 continue
+            if ev.get("key") in self._skipped:
+                continue
             if t - timedelta(seconds=int(rules["lead_seconds"])) > datetime.now(UTC) - timedelta(seconds=30):
                 return ev
+        return None
+
+    async def skip_reason(self, user_id: str, rules: dict, ev: dict) -> str | None:
+        """Why this release is not traded at all, or None. Manual (added by hand) releases skip only on clusters."""
+        if ev.get("source") != "manual":
+            w = R.skipped_title(ev.get("title") or "", rules)
+            if w:
+                return f"title contains \"{w}\" (skip_titles)"
+        mins = float(rules.get("cluster_minutes") or 0)
+        if mins > 0:
+            from sqlalchemy import select
+
+            from backend.data.database import async_session
+            from backend.news.models import NewsRun
+
+            t = datetime.fromisoformat(ev["time"])
+            async with async_session() as s:
+                prior = (await s.execute(select(NewsRun).where(
+                    NewsRun.user_id == user_id, NewsRun.event_key != ev["key"],
+                    NewsRun.status.in_(("armed", "active", "done", "stopped")),
+                    NewsRun.release_time >= t - timedelta(minutes=mins), NewsRun.release_time < t)
+                    .order_by(NewsRun.release_time.desc()))).scalars().first()
+            if prior is not None:
+                pt = prior.release_time if prior.release_time.tzinfo else prior.release_time.replace(tzinfo=UTC)
+                return (f"{int((t - pt).total_seconds() // 60)} min after {prior.kind} {pt:%H:%M} UTC, which was traded "
+                        f"(cluster_minutes {mins:g})")
+        return None
+
+    async def _record_skip(self, user_id: str, rules: dict, ev: dict, why: str) -> None:
+        from backend.data.database import async_session
+        from backend.news.models import NewsRun
+
+        self._skipped.add(ev["key"])
+        logger.info(f"[NEWS] {ev['key']} {ev.get('title')}: not traded - {why}")
+        async with async_session() as s:
+            s.add(NewsRun(user_id=user_id, event_key=ev["key"], kind=ev["kind"], title=ev.get("title") or "",
+                          release_time=datetime.fromisoformat(ev["time"]), mode="dry" if rules.get("dry_run", True) else "live",
+                          status="skipped", symbol="ALL", rules=rules, note=why, orders=[],
+                          log=[{"t": datetime.now(UTC).isoformat(timespec="seconds"), "what": f"not traded: {why}"}],
+                          finished_at=datetime.now(UTC)))
+            await s.commit()
+
+    def blocking(self) -> str | None:
+        """Why other bots on the news account (the scalper) must stand aside now, or None."""
+        if self.active:
+            return "a news release is being traded"
+        nr = self.next_release
+        if nr:
+            t_place = datetime.fromisoformat(nr["t_place"])
+            if datetime.now(UTC) >= t_place - timedelta(seconds=PAUSE_BEFORE_S):
+                return f"news release {nr['title'] or nr['key']} at {datetime.fromisoformat(nr['time']):%H:%M} UTC"
         return None
 
     async def _loop(self) -> None:
@@ -107,15 +186,26 @@ class NewsEngine:
         while True:
             try:
                 got = await self._settings()
+                if not got:
+                    self.next_release = None
                 if got:
                     row, rules = got
                     ev = await self.next_event(row.user_id, rules)
                     if ev:
                         t_place = datetime.fromisoformat(ev["time"]) - timedelta(seconds=int(rules["lead_seconds"]))
                         wait = (t_place - datetime.now(UTC)).total_seconds()
+                        why = await self.skip_reason(row.user_id, rules, ev) if wait <= 3600 else None
+                        if why:
+                            await self._record_skip(row.user_id, rules, ev, why)
+                            continue
+                        self.next_release = {"key": ev["key"], "title": ev.get("title") or "", "time": ev["time"],
+                                             "t_place": t_place.isoformat()}
                         if wait <= 45:
                             await self.trade(row.user_id, rules, ev)
+                            self.next_release = None
                             continue
+                    else:
+                        self.next_release = None
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 - the loop must survive anything one release throws
@@ -165,12 +255,46 @@ class NewsEngine:
     async def trade(self, user_id: str, rules: dict, ev: dict) -> list[int]:
         """Trade one release on every enabled instrument at once. Returns the journal row ids."""
         self.stop_requested = False
+        self.halt = None
         insts = R.enabled_instruments(rules)
         if rules["sizing"] == "risk" and insts:
             for i in insts:                       # the account's risk budget is shared between the instruments
                 i["risk_pct"] = float(rules["risk_pct"]) / len(insts)
-        ids = await asyncio.gather(*(self.trade_instrument(user_id, i, ev) for i in insts), return_exceptions=True)
+        dry = bool(rules.get("dry_run", True))
+        if not dry:
+            left = await self._open_news_positions()
+            if left:
+                await self._record_skip(user_id, rules, ev, f"{left} news position(s) from an earlier release are still "
+                                                            f"open on the news account")
+                return []
+        guard = None
+        st = await T.status()
+        pct = float(rules.get("max_loss_pct") or 0)
+        if not dry and pct > 0 and st.get("connected") and st.get("balance"):
+            guard = asyncio.create_task(self._loss_guard(float(st["balance"]), pct), name="news-loss-guard")
+        try:
+            ids = await asyncio.gather(*(self.trade_instrument(user_id, i, ev) for i in insts), return_exceptions=True)
+        finally:
+            if guard:
+                guard.cancel()
         return [x for x in ids if isinstance(x, int)]
+
+    async def _open_news_positions(self) -> int:
+        got = await T.call("positions_get")
+        return sum(1 for p in (got or ()) if is_news_magic(getattr(p, "magic", 0)))
+
+    async def _loss_guard(self, start_balance: float, pct: float) -> None:
+        """Ends the release on every instrument once equity is `pct` % below the balance it started with."""
+        floor = start_balance * (1 - pct / 100.0)
+        while True:
+            await asyncio.sleep(1.0)
+            acc = await T.call("account_info")
+            if acc is not None and float(acc.equity) <= floor:
+                self.halt = (f"loss limit: equity {float(acc.equity):.2f} is {pct:g}% below the starting balance "
+                             f"{start_balance:.2f}")
+                for rid in list(self.active):
+                    self._log(rid, self.halt)
+                return
 
     async def trade_instrument(self, user_id: str, rules: dict, ev: dict, resume: dict | None = None) -> int | None:
         """One instrument on one release, from its grid time to flat. `rules` are that instrument's flat rules."""
@@ -273,13 +397,15 @@ class NewsEngine:
         # result
         pnl, bal_after = None, None
         if dry:
-            ticks = self.active.get("ticks") or []
+            ticks = self.active[run_id].get("ticks") or []
             res = sim.simulate(ticks, release.timestamp(), rules, float(self.active[run_id].get("base") or rules["base_lot"]), spec["contract"],
                                spec["vol_min"], spec["vol_step"], spec["vol_max"]) if len(ticks) > 2 else None
             if res:
                 pnl = res["pnl"]
                 self.active[run_id]["fills"] = {"B": res["fills_buy"], "S": res["fills_sell"]}
                 self.active[run_id]["max_lots"], self.active[run_id]["worst_float"] = res["max_lots"], res["worst_float"]
+                if res.get("ended") == "trail_exit":
+                    self.active[run_id]["ended"] = "the spike's trailing stop was hit in profit (dry run)"
             self._log(run_id, f"dry run result on the live prices: {pnl if pnl is not None else 'no prices'}")
         else:
             pnl = await self._realised(magic, t_place - timedelta(minutes=5))
@@ -287,7 +413,9 @@ class NewsEngine:
             bal_after = st2.get("balance")
             self._log(run_id, f"done: result {pnl:+.2f}")
         a = self.active[run_id]
+        note = a.get("ended") or ("stop button" if self.stop_requested else "flat time")
         await self._save(run_id, status="stopped" if self.stop_requested else "done", pnl=pnl, balance_after=bal_after,
+                         note=f"ended: {note}",
                          fills_buy=a["fills"]["B"], fills_sell=a["fills"]["S"], max_lots=round(a["max_lots"], 2),
                          worst_float=round(a["worst_float"], 2), sl_moves=a["sl_moves"], move_up=a.get("move_up"),
                          move_down=a.get("move_down"), spread_release_max=a.get("spread_release_max"),
@@ -312,7 +440,23 @@ class NewsEngine:
 
         def go(mt5):
             out = []
-            for s, p, v in grid:
+            # a stop order must sit beyond the current price by the broker's stops level; in a news spread the
+            # nearest levels can be inside it ("10015 Invalid price"). Shift that side out, keeping the spacing.
+            q = mt5.symbol_info_tick(sym)
+            if q is not None:
+                gap = max(float(spec.get("stops_level") or 0) * float(spec.get("point") or ts), 2 * ts)
+                lo_buy = min((p for s, p, v in grid if s == "B"), default=None)
+                hi_sell = max((p for s, p, v in grid if s == "S"), default=None)
+                up = max(0.0, float(q.ask) + gap - lo_buy) if lo_buy is not None else 0.0
+                dn = max(0.0, hi_sell - (float(q.bid) - gap)) if hi_sell is not None else 0.0
+                if up or dn:
+                    grid_ = [(s, p + up if s == "B" else p - dn, v) for s, p, v in grid]
+                    out.append({"note": f"moved buys up {up:.5g} / sells down {dn:.5g} to clear the spread"})
+                else:
+                    grid_ = grid
+            else:
+                grid_ = grid
+            for s, p, v in grid_:
                 buy = s == "B"
                 req = {"action": int(mt5.TRADE_ACTION_PENDING),
                        "type": int(mt5.ORDER_TYPE_BUY_STOP if buy else mt5.ORDER_TYPE_SELL_STOP),
@@ -326,6 +470,9 @@ class NewsEngine:
                             "error": None if ok else (f"{r.retcode} {r.comment}" if r is not None else str(mt5.last_error()))})
             return out
         placed = await T.run(go) or []
+        for x in [x for x in placed if "note" in x]:
+            self._log(run_id, x["note"])
+        placed = [x for x in placed if "note" not in x]
         for x in placed:
             if x.get("error"):
                 self._log(run_id, f"order refused: {x['side']} stop {x['price']} {x['lot']} lots: {x['error']}")
@@ -336,15 +483,23 @@ class NewsEngine:
         trd, trs, tst = float(rules["trail_distance"]), float(rules["trail_start"]), float(rules["trail_step"])
         ts, dg = spec["tick_size"], spec["digits"]
         rnd = lambda p: round(round(p / ts) * ts, dg)  # noqa: E731
+        end_on_trail = bool(rules.get("end_on_trail_exit", True))
         first_side = None
         cancelled_other = False
         cancelled_all = False
         rearmed = False
-        known: set[int] = set()
+        known: dict[int, dict] = {}              # ticket -> side, open price, last stop seen, lots (open positions)
+        gone: dict[int, float] = {}              # ticket -> when it disappeared, until its closing deal is read
+        losses = 0
+        profit_exit = False                      # any position closed in profit: never re-arm after that
+        manual = False                           # you closed something by hand: no new orders, ever, on this release
+        manual_cancelled = False
+        ended: str | None = None
+        empty_since: float | None = None
         hi = lo = None
         rel_spreads = []
         last_save = time.monotonic()
-        while datetime.now(UTC) < t_flat and not self.stop_requested:
+        while datetime.now(UTC) < t_flat and not self.stop_requested and not self.halt:
             q = await T.call("symbol_info_tick", sym)
             if q is None:
                 await asyncio.sleep(0.5)
@@ -361,21 +516,69 @@ class NewsEngine:
                 continue
 
             def snapshot(mt5):
-                ps = [p for p in (mt5.positions_get(symbol=sym) or ()) if int(p.magic) == magic]
-                os_ = [o for o in (mt5.orders_get(symbol=sym) or ()) if int(o.magic) == magic]
+                rp, ro = mt5.positions_get(symbol=sym), mt5.orders_get(symbol=sym)
+                if (rp is None or ro is None) and int((mt5.last_error() or (0,))[0]) != 1:
+                    return None                  # a failed read is not "everything closed"
+                ps = [p for p in (rp or ()) if int(p.magic) == magic]
+                os_ = [o for o in (ro or ()) if int(o.magic) == magic]
                 return ps, os_
             got = await T.run(snapshot)
             if got is None:
                 await asyncio.sleep(0.5)
                 continue
             ps, os_ = got
-            for p in ps:
-                if int(p.ticket) not in known:
-                    known.add(int(p.ticket))
+            cur = {int(p.ticket): p for p in ps}
+            for tk, p in cur.items():
+                if tk not in known:
                     side = "B" if int(p.type) == 0 else "S"
                     a["fills"][side] += 1
                     first_side = first_side or side
                     self._log(run_id, f"filled {'buy' if side == 'B' else 'sell'} {p.volume} at {p.price_open}")
+                known[tk] = {"side": "B" if int(p.type) == 0 else "S", "open": float(p.price_open),
+                             "sl": float(p.sl or 0), "lots": float(p.volume)}
+            for tk in known:
+                if tk not in cur and tk not in gone:
+                    gone[tk] = time.monotonic()
+            # how did the positions that disappeared close? (their closing deal: by a person, by a stop, in profit?)
+            if gone:
+                how = await self._closed_how(list(gone))
+                for tk in list(gone):
+                    h = how.get(tk)
+                    k = known[tk]
+                    if h is None:
+                        if time.monotonic() - gone[tk] < 5:
+                            continue             # the deal is not in the history yet; look again next pass
+                        locked = (k["sl"] > k["open"]) if k["side"] == "B" else (0 < k["sl"] < k["open"])
+                        h = {"reason": -1, "net": 1.0 if locked else -1.0, "price": None}
+                    gone.pop(tk)
+                    known.pop(tk)
+                    what = "buy" if k["side"] == "B" else "sell"
+                    if h["reason"] in MANUAL_REASONS:
+                        manual = True
+                        where = {0: "desktop", 1: "mobile", 2: "web"}[h["reason"]]
+                        self._log(run_id, f"you closed the {what} {k['lots']} from {k['open']} by hand ({where}), "
+                                          f"result {h['net']:+.2f}")
+                    elif h["net"] > 0:
+                        profit_exit = True
+                        self._log(run_id, f"{what} {k['lots']} from {k['open']} closed by its trailing stop, {h['net']:+.2f}")
+                        if end_on_trail and now >= release - timedelta(seconds=END_GRACE_S):
+                            ended = "the spike's trailing stop was hit in profit - the rest closed, no retracement followed"
+                    else:
+                        losses += 1
+                        self._log(run_id, f"{what} {k['lots']} from {k['open']} stopped out, {h['net']:+.2f}")
+            if ended:
+                self._log(run_id, f"release over: {ended}")
+                break
+            if manual and not manual_cancelled:
+                manual_cancelled = True
+                if os_:
+                    await self._cancel([int(o.ticket) for o in os_])
+                    self._log(run_id, f"removed the {len(os_)} pending orders - nothing new is laid after a hand close")
+                os_ = []
+            if manual and not cur and not gone:
+                ended = "you closed the positions by hand - left alone, nothing reopened"
+                self._log(run_id, f"release over: {ended}")
+                break
             # the other side
             if rules["opposite"] == "cancel_first" and first_side and not cancelled_other:
                 other = [o for o in os_ if (int(o.type) == 4) != (first_side == "B")]   # 4 = BUY_STOP
@@ -384,16 +587,28 @@ class NewsEngine:
                 if other:
                     self._log(run_id, f"first fill was a {'buy' if first_side == 'B' else 'sell'}: removed {len(other)} orders on the other side")
             if (rules["opposite"] == "cancel_first" and rules.get("rearm_after_reversal") and first_side and not rearmed
-                    and not ps and a["fills"][first_side] and now < t_cancel):
+                    and not cur and not gone and a["fills"][first_side] and losses and not profit_exit and not manual
+                    and now < t_cancel):
                 lot_list = R.lots(rules, float(a.get("base") or rules["base_lot"]), spec["vol_min"], spec["vol_step"], spec["vol_max"])
                 other = "S" if first_side == "B" else "B"
                 await self._place(run_id, sym, self._grid(rules, mid, lot_list, (other,)), rules, spec, magic, "REARM")
                 rearmed = True
-                self._log(run_id, f"first side stopped out: laid a fresh {'sell' if other == 'S' else 'buy'} grid from {mid:.2f}")
+                self._log(run_id, f"first side stopped out at a loss: laid a fresh {'sell' if other == 'S' else 'buy'} grid from {mid:.2f}")
+                await asyncio.sleep(FAST_LOOP_S)
+                continue
             if now >= t_cancel and not cancelled_all and os_:
                 await self._cancel([int(o.ticket) for o in os_])
                 cancelled_all = True
                 self._log(run_id, f"removed {len(os_)} unfilled orders")
+                os_ = []
+            if not cur and not gone and not os_ and now >= release + timedelta(seconds=10):
+                empty_since = empty_since or time.monotonic()
+                if time.monotonic() - empty_since >= 2:          # seen twice, two seconds apart: really empty
+                    ended = "nothing left open or pending"
+                    self._log(run_id, f"release over: {ended}")
+                    break
+            else:
+                empty_since = None
             # trail, largest first
             moves = []
             for p in sorted(ps, key=lambda x: -float(x.volume)):
@@ -403,8 +618,8 @@ class NewsEngine:
                 if gain < trs:
                     continue
                 ns = rnd(px - trd if buy else px + trd)
-                cur = float(p.sl or 0)
-                if (buy and (cur == 0 or ns >= cur + tst)) or (not buy and (cur == 0 or ns <= cur - tst)):
+                cur_sl = float(p.sl or 0)
+                if (buy and (cur_sl == 0 or ns >= cur_sl + tst)) or (not buy and (cur_sl == 0 or ns <= cur_sl - tst)):
                     moves.append((int(p.ticket), ns))
             if moves:
                 def modify(mt5, moves=moves):
@@ -422,6 +637,10 @@ class NewsEngine:
                 await self._save(run_id, log=a["log"], fills_buy=a["fills"]["B"], fills_sell=a["fills"]["S"])
                 last_save = time.monotonic()
             await asyncio.sleep(FAST_LOOP_S)
+        if ended:
+            a["ended"] = ended
+        elif self.halt:
+            a["ended"] = self.halt
         ref = None
         for x in (a.get("ticks") or [])[:1]:
             ref = (x[1] + x[2]) / 2
@@ -431,7 +650,24 @@ class NewsEngine:
         if rel_spreads:
             a["spread_release_max"] = round(max(rel_spreads), 3)
         if not dry:
-            await self._flatten(run_id, sym, magic, "stop button" if self.stop_requested else "flat time")
+            why = ("release over" if ended else "loss limit" if self.halt
+                   else "stop button" if self.stop_requested else "flat time")
+            await self._flatten(run_id, sym, magic, why)
+
+    async def _closed_how(self, tickets: list[int]) -> dict[int, dict]:
+        """For positions no longer open: who closed each (deal reason) and its net result."""
+        def go(mt5):
+            out = {}
+            for tk in tickets:
+                ds = mt5.history_deals_get(position=int(tk)) or ()
+                outs = [d for d in ds if int(d.entry) in (1, 2, 3)]          # OUT, INOUT, OUT_BY
+                if not outs:
+                    continue
+                net = sum(float(d.profit) + float(d.commission) + float(d.swap) + float(getattr(d, "fee", 0) or 0)
+                          for d in ds)
+                out[int(tk)] = {"reason": int(outs[-1].reason), "net": round(net, 2), "price": float(outs[-1].price)}
+            return out
+        return await T.run(go) or {}
 
     async def _cancel(self, tickets: list[int]) -> None:
         if not tickets:

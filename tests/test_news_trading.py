@@ -16,7 +16,7 @@ UTC = timezone.utc
 T0 = 1_000_000.0
 # the simulator tests were written for these grid settings (not the shipped defaults, which may change with research)
 OLD = {"step": 1.0, "first_offset": 1.2, "trail_start": 0.0, "opposite": "keep", "rearm_after_reversal": False,
-       "lead_seconds": 120}
+       "lead_seconds": 120, "end_on_trail_exit": False, "max_loss_pct": 0}
 
 
 def RM(d):
@@ -81,6 +81,48 @@ def test_cancel_first_and_rearm():
     assert yes["rearmed"] and yes["fills_sell"] > 0
     keep = S.simulate(_path(mv), T0, dict(base, opposite="keep"), 0.01)
     assert keep["fills_sell"] > 0
+
+
+def test_the_spike_s_trailing_exit_ends_the_release():
+    # up 20 (buys fill and trail), back down 30 (the retracement / reversal sells would catch), then flat
+    mv = [min(20, k * 2) for k in range(12)] + [20 - k * 3 for k in range(11)] + [-10] * 40
+    r = RM({"levels": 5, "trail_distance": 3, "initial_sl": 3})                     # keep both sides
+    old = S.simulate(_path(mv), T0, r, 0.01)
+    new = S.simulate(_path(mv), T0, dict(r, end_on_trail_exit=True), 0.01)
+    assert old["fills_sell"] > 0 and old["ended"] is None
+    assert new["ended"] == "trail_exit" and new["fills_sell"] == 0 and new["fills_buy"] > 0 and new["pnl"] > 0
+    # cancel_first + rearm: a PROFITABLE first side never lays the reversal grid (the US Tech 100 re-entry of 9 Dec)
+    cf = dict(r, opposite="cancel_first", rearm_after_reversal=True)
+    assert not S.simulate(_path(mv), T0, cf, 0.01)["rearmed"]
+    assert not S.simulate(_path(mv), T0, dict(cf, end_on_trail_exit=True), 0.01)["rearmed"]
+
+
+def test_rearm_only_after_a_losing_first_side():
+    # a small pop fills one buy, then the real move is down: the buy is stopped at a loss, the fresh sell grid follows it
+    mv = [0, 2, 0, -3, -8, -15, -20, -25, -30] + [-30] * 40
+    r = RM({"levels": 5, "trail_distance": 3, "initial_sl": 3, "trail_start": 5, "opposite": "cancel_first",
+            "rearm_after_reversal": True, "end_on_trail_exit": True})
+    res = S.simulate(_path(mv), T0, r, 0.01)
+    assert res["fills_buy"] >= 1 and res["rearmed"] and res["fills_sell"] > 0
+
+
+def test_a_trailing_exit_before_the_release_does_not_end_it():
+    # pre-release noise: up 4 and back 60 s before the release, then the real spike up
+    pts = [(T0 - 600 + i * 15, 100.0, 100.16) for i in range(36)]
+    pts += [(T0 - 60 + k * 5, 100 + m, 100.16 + m) for k, m in enumerate([2, 4, 4, 1, 0, 0])]
+    pts += [(T0 + k * 15, 100 + min(30, k * 3), 100.3 + min(30, k * 3)) for k in range(40)]
+    r = RM({"levels": 5, "trail_distance": 2, "initial_sl": 2, "end_on_trail_exit": True})
+    res = S.simulate(pts, T0, r, 0.01)
+    assert res["fills_buy"] >= 3 and res["pnl"] > 0
+
+
+def test_loss_limit_closes_everything():
+    mv = [0, 3, 6, 9, 12] + [12 - k * 4 for k in range(12)] + [-36] * 30
+    r = RM({"levels": 10, "ladder": "double", "trail_distance": 50, "initial_sl": 50, "trail_start": 99})
+    free = S.simulate(_path(mv), T0, r, 0.01, balance=500)
+    capped = S.simulate(_path(mv), T0, dict(r, max_loss_pct=20), 0.01, balance=500)
+    assert free["pnl"] < -100
+    assert capped["ended"] == "loss_limit" and capped["pnl"] > free["pnl"] / 4   # closed at the first tick past -$100
 
 
 def test_slow_stop_updates_and_rejections_change_the_result():
@@ -366,3 +408,191 @@ def test_no_relogin_to_a_main_account(monkeypatch):
     monkeypatch.setattr(TT, "_do_login", dl)
     a.run(TT._recover())
     assert calls == []
+
+
+# ── the live loop against a scripted terminal: end on the spike's trailing exit, respect hand closes ─────────────────
+class _FakeMT5:
+    """Just enough MT5 for engine._manage: positions, orders, closing deals, and a script run on every price read."""
+    TRADE_ACTION_SLTP, TRADE_ACTION_REMOVE, TRADE_ACTION_DEAL, TRADE_ACTION_PENDING = 6, 8, 1, 5
+    ORDER_TYPE_BUY, ORDER_TYPE_SELL, ORDER_TYPE_BUY_STOP, ORDER_TYPE_SELL_STOP = 0, 1, 4, 5
+    ORDER_FILLING_IOC, ORDER_FILLING_FOK, ORDER_FILLING_RETURN, ORDER_TIME_GTC = 1, 0, 2, 0
+
+    def __init__(self, magic, script):
+        from types import SimpleNamespace as NS
+        self.NS, self.magic, self.script, self.n = NS, magic, script, 0
+        self.positions, self.orders, self.deals, self.sent = [], [], {}, []
+        self.bid, self.ask = 100.0, 100.3
+
+    def pos(self, ticket, typ, price, vol=0.01, sl=0.0):
+        self.positions.append(self.NS(ticket=ticket, type=typ, price_open=price, volume=vol, sl=sl, profit=0.0,
+                                      magic=self.magic))
+
+    def order(self, ticket, typ, price):
+        self.orders.append(self.NS(ticket=ticket, type=typ, price_open=price, magic=self.magic))
+
+    def close(self, ticket, reason, net):
+        self.positions = [p for p in self.positions if p.ticket != ticket]
+        self.deals[ticket] = [self.NS(entry=0, reason=3, profit=0.0, commission=0.0, swap=0.0, fee=0.0, price=0.0),
+                              self.NS(entry=1, reason=reason, profit=net, commission=0.0, swap=0.0, fee=0.0, price=0.0)]
+
+    def symbol_info_tick(self, sym):
+        self.n += 1
+        self.script(self, self.n)
+        return self.NS(bid=self.bid, ask=self.ask)
+
+    def positions_get(self, symbol=None):
+        return tuple(self.positions)
+
+    def orders_get(self, symbol=None):
+        return tuple(self.orders)
+
+    def history_deals_get(self, *a, position=None):
+        return tuple(self.deals.get(position, ()))
+
+    def last_error(self):
+        return (1, "ok")
+
+    def order_send(self, req):
+        self.sent.append(req)
+        if req["action"] == self.TRADE_ACTION_REMOVE:
+            self.orders = [o for o in self.orders if o.ticket != req["order"]]
+        elif req["action"] == self.TRADE_ACTION_DEAL:
+            self.close(req["position"], 3, 0.0)
+        elif req["action"] == self.TRADE_ACTION_PENDING:
+            self.order(900 + len(self.sent), req["type"], req["price"])
+        return self.NS(retcode=10009, order=900 + len(self.sent), comment="done")
+
+
+def _run_manage(monkeypatch, script, rules=None):
+    from backend.news import engine as E
+
+    eng = E.NewsEngine()
+    magic = E.magic_for(1)
+    fake = _FakeMT5(magic, script)
+
+    async def run(fn):
+        return fn(fake)
+
+    async def call(name, *a, **kw):
+        return getattr(fake, name)(*a, **kw)
+    monkeypatch.setattr(E.T, "run", run)
+    monkeypatch.setattr(E.T, "call", call)
+    monkeypatch.setattr(E, "FAST_LOOP_S", 0.01)
+    r = R.for_instrument(R.merge(dict({"opposite": "cancel_first", "rearm_after_reversal": True}, **(rules or {}))),
+                         {"symbol": "XAUUSD"})
+    eng.active[1] = {"run_id": 1, "symbol": "XAUUSD", "event": {}, "phase": "trading", "magic": magic, "dry": False,
+                     "log": [], "fills": {"B": 0, "S": 0}, "sl_moves": 0, "max_lots": 0.0, "worst_float": 0.0,
+                     "base": 0.01}
+    spec = {"tick_size": 0.01, "digits": 2, "vol_min": 0.01, "vol_step": 0.01, "vol_max": 100, "stops_level": 0,
+            "point": 0.01, "contract": 100}
+    now = datetime.now(UTC)
+    asyncio.run(eng._manage(1, r, "XAUUSD", spec, magic, now - timedelta(seconds=20), now + timedelta(minutes=5),
+                            now + timedelta(seconds=4), False))
+    return eng, fake
+
+
+def test_live_a_profitable_trailing_exit_ends_the_release_and_closes_the_rest(monkeypatch):
+    def script(f, n):
+        if n == 1:
+            f.pos(11, 1, 100.0)                               # sells filled on the spike down
+            f.pos(12, 1, 99.7)
+            f.order(21, 5, 99.4)                              # one sell stop still pending
+        if n == 4:
+            f.close(11, 4, 5.0)                               # the first sell's trailed stop: +5
+    eng, f = _run_manage(monkeypatch, script)
+    a = eng.active[1]
+    assert "spike's trailing stop" in a["ended"]
+    assert not f.positions and not f.orders                   # the other sell closed, the pending sell removed
+    assert not any(x["action"] == f.TRADE_ACTION_PENDING for x in f.sent)   # no reversal grid
+
+
+def test_live_a_hand_close_removes_the_orders_and_never_reopens(monkeypatch):
+    def script(f, n):
+        if n == 1:
+            f.pos(11, 0, 100.5)
+            f.order(21, 4, 100.8)
+        if n == 4:
+            f.close(11, 1, -3.0)                              # closed on the phone at a loss
+    eng, f = _run_manage(monkeypatch, script)
+    assert "by hand" in eng.active[1]["ended"]
+    assert not f.orders and not any(x["action"] == f.TRADE_ACTION_PENDING for x in f.sent)
+    assert any("by hand (mobile)" in x["what"] for x in eng.active[1]["log"])
+
+
+def test_live_rearm_only_after_a_loss(monkeypatch):
+    def script(f, n):
+        if n == 1:
+            f.pos(11, 0, 100.5)
+        if n == 4:
+            f.close(11, 4, -2.4)                              # the buy's initial stop: a loss
+    eng, f = _run_manage(monkeypatch, script)
+    laid = [x for x in f.sent if x["action"] == f.TRADE_ACTION_PENDING]
+    assert laid and all(x["type"] == f.ORDER_TYPE_SELL_STOP for x in laid)
+    assert any("at a loss: laid a fresh sell grid" in x["what"] for x in eng.active[1]["log"])
+
+
+def test_live_pending_prices_clear_the_spread():
+    from backend.news import engine as E
+
+    eng = E.NewsEngine()
+    fake = _FakeMT5(1, lambda f, n: None)
+    fake.bid, fake.ask = 100.0, 101.0                         # a news spread of $1
+    eng.active[1] = {"log": [], "symbol": "XAUUSD"}
+
+    async def run(fn):
+        return fn(fake)
+    E.T.run, old = run, E.T.run
+    try:
+        spec = {"tick_size": 0.01, "digits": 2, "stops_level": 10, "point": 0.01}
+        grid = [("B", 100.86, 0.01), ("S", 99.64, 0.01), ("B", 101.16, 0.01), ("S", 99.34, 0.01)]
+        out = asyncio.run(eng._place(1, "XAUUSD", grid, R.merge({}), spec, 1, "FOMC"))
+    finally:
+        E.T.run = old
+    buys = sorted(x["price"] for x in out if x["side"] == "B")
+    sells = sorted(x["price"] for x in out if x["side"] == "S")
+    assert buys[0] >= 101.1 and round(buys[1] - buys[0], 2) == 0.3       # moved out, spacing kept
+    assert sells == [99.34, 99.64]                                       # already clear: untouched
+    assert any("moved buys up" in x["what"] for x in eng.active[1]["log"])
+
+
+def test_skip_titles_and_blocking():
+    from backend.news import engine as E
+
+    r = R.merge({})
+    assert R.skipped_title("FOMC Press Conference", r) == "Press Conference"
+    assert R.skipped_title("Federal Funds Rate", r) is None
+    eng = E.NewsEngine()
+    assert eng.blocking() is None
+    soon = datetime.now(UTC) + timedelta(seconds=60)
+    eng.next_release = {"key": "k", "title": "CPI m/m", "time": (soon + timedelta(seconds=60)).isoformat(),
+                        "t_place": soon.isoformat()}
+    assert "CPI" in eng.blocking()
+    eng.next_release = None
+    eng.active[3] = {}
+    assert eng.blocking() and E.is_news_magic(7_700_003) and not E.is_news_magic(7701)
+
+
+def test_the_press_conference_after_a_traded_statement_is_skipped(api):
+    from backend.news import engine as E
+    from backend.news.models import NewsRun
+    import backend.data.database as D
+
+    t = datetime(2026, 12, 9, 19, 0, tzinfo=UTC)
+
+    async def go():
+        async with D.async_session() as s:
+            s.add(NewsRun(user_id="u1", event_key="FOMC:2026-12-09T19:00", kind="FOMC", title="Federal Funds Rate",
+                          release_time=t, mode="live", status="done", symbol="XAUUSD", rules={}, log=[], orders=[]))
+            await s.commit()
+        eng = E.NewsEngine()
+        r = R.merge({"skip_titles": []})
+        pc = {"key": "FOMC:2026-12-09T19:30", "kind": "FOMC", "title": "FOMC Press Conference", "source": "forexfactory",
+              "time": (t + timedelta(minutes=30)).isoformat()}
+        why = await eng.skip_reason("u1", r, pc)
+        later = await eng.skip_reason("u1", r, dict(pc, key="CPI:x", time=(t + timedelta(hours=3)).isoformat()))
+        by_title = await eng.skip_reason("u1", R.merge({"cluster_minutes": 0}), pc)
+        await eng._record_skip("u1", r, pc, why)
+        nxt = pc["key"] in eng._skipped
+        return why, later, by_title, nxt
+    why, later, by_title, nxt = asyncio.run(go())
+    assert "30 min after FOMC 19:00" in why and later is None and "Press Conference" in by_title and nxt
