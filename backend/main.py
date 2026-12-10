@@ -261,6 +261,12 @@ async def lifespan(app: FastAPI):
             scalper_engine.start()
         except Exception as e:
             logger.warning(f"Scalping bot not started: {e}")
+        # Journal: copy trading, news trading and the scalper write no Journal rows of their own - this does
+        try:
+            from backend.services import journal_sync
+            app.state.journal_sync_task = asyncio.create_task(journal_sync.loop(), name="journal-sync")
+        except Exception as e:
+            logger.warning(f"Journal sync not started: {e}")
 
     yield
 
@@ -274,6 +280,9 @@ async def lifespan(app: FastAPI):
         await _se.stop()
     except Exception:
         pass
+    _js = getattr(app.state, "journal_sync_task", None)
+    if _js is not None:
+        _js.cancel()
 
     if daily_report_task is not None:
         daily_report_task.cancel()

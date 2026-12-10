@@ -379,8 +379,12 @@ async def collect_and_send_daily_report(day_start_utc: datetime, day_end_utc: da
     naive = lambda d: d.astimezone(timezone.utc).replace(tzinfo=None)  # noqa: E731 - DB stores naive UTC
     a, b = naive(day_start_utc), naive(day_end_utc)
     async with async_session() as s:
+        from backend.services.journal_sync import not_external
+        # the strategies' own rows: copy legs are counted below from copytrade_orders, and the news account's
+        # rows (news trading, scalper) are not this account's trading
         trades = (await s.execute(select(Trade).where(
-            Trade.status == "CLOSED", Trade.exit_time >= a, Trade.exit_time < b))).scalars().all()
+            Trade.status == "CLOSED", Trade.exit_time >= a, Trade.exit_time < b,
+            not_external(Trade.strategy_id)))).scalars().all()
         chans = {c.id: (c.title or str(c.chat_id)) for c in (await s.execute(select(CopyTradeChannel))).scalars().all()}
         sigs = (await s.execute(select(CopyTradeSignal).where(
             CopyTradeSignal.kind == "OPEN", CopyTradeSignal.created_at >= a,

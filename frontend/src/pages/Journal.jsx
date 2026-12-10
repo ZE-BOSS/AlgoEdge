@@ -71,10 +71,17 @@ function SummaryCell({ label, value, color }) {
   );
 }
 
-function JournalSummary() {
+// Every bot's trades are in the journal (backend/services/journal_sync.py), each under its own source.
+const SOURCES = [
+  ['ALL', 'All bots'], ['strategy', 'Strategies'], ['copy', 'Copy trading'], ['news', 'News trading'],
+  ['scalper', 'Scalping bot'], ['manual', 'Manual'],
+];
+const SOURCE_LABEL = { strategy: 'Strategy', copy: 'Copy', news: 'News', scalper: 'Scalper', manual: 'Manual' };
+
+function JournalSummary({ source }) {
   const { data: s } = useQuery({
-    queryKey: ['trades-summary'],
-    queryFn: () => getTradesSummary().then(r => r.data),
+    queryKey: ['trades-summary', source],
+    queryFn: () => getTradesSummary({ source: source !== 'ALL' ? source : undefined }).then(r => r.data),
     refetchInterval: 30000,
   });
 
@@ -105,7 +112,7 @@ function JournalSummary() {
 
       {(s.by_symbol?.length > 0 || s.by_session?.length > 0) && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 20, marginTop: 20 }}>
-          {[['By symbol', s.by_symbol], ['By strategy', s.by_strategy], ['By session', s.by_session]].map(([title, rows]) => (
+          {[['By bot', source === 'ALL' ? s.by_source : null], ['By symbol', s.by_symbol], ['By strategy', s.by_strategy], ['By session', s.by_session]].map(([title, rows]) => (
             rows?.length > 0 && (
               <div key={title}>
                 <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', marginBottom: 6 }}>{title}</div>
@@ -172,7 +179,14 @@ function TradeRow({ trade }) {
         <td>
           {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </td>
-        <td><strong>{trade.symbol}</strong></td>
+        <td>
+          <strong>{trade.symbol}</strong>
+          {trade.source && trade.source !== 'strategy' && (
+            <span className="badge badge-yellow" style={{ marginLeft: 6, fontSize: '0.65rem' }} title={trade.strategy_id}>
+              {SOURCE_LABEL[trade.source] || trade.source}
+            </span>
+          )}
+        </td>
         <td>
           <span className={`badge ${trade.direction === 'BUY' ? 'badge-green' : 'badge-red'}`}>
             {trade.direction === 'BUY' ? '▲ LONG' : '▼ SHORT'}
@@ -300,10 +314,11 @@ export default function Journal() {
   const { status } = useConnectionStore();
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const [filter, setFilter] = useState('ALL');
+  const [source, setSource] = useState('ALL');
 
   const { data: trades, isLoading } = useQuery({
-    queryKey: ['trades', filter],
-    queryFn: () => getTrades({ status: filter !== 'ALL' ? filter : undefined, limit: 500 }).then(r => r.data),
+    queryKey: ['trades', filter, source],
+    queryFn: () => getTrades({ status: filter !== 'ALL' ? filter : undefined, source: source !== 'ALL' ? source : undefined, limit: 500 }).then(r => r.data),
     enabled: status === 'ONLINE' && isAuthenticated,
   });
 
@@ -418,7 +433,15 @@ export default function Journal() {
         </div>
       </div>
 
-      <JournalSummary />
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
+        {SOURCES.map(([k, label]) => (
+          <button key={k} className={`btn ${source === k ? 'btn-primary' : 'btn-secondary'} btn-sm`} onClick={() => setSource(k)}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <JournalSummary source={source} />
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
         <div style={{ display: 'flex', gap: 8 }}>

@@ -560,3 +560,13 @@ export const news = {
   backtestGet: (id) => api.get(`${NEWS}/backtests/${id}`, { timeout: 120000 }),
   backtestRemove: (id) => api.delete(`${NEWS}/backtests/${id}`),
 };
+
+// Scalping Bot: always-on grid on the news account (backend/api/routes/scalper.py)
+const SCALP = '/scalper';
+export const scalper = {
+  status: () => api.get(`${SCALP}/status`),
+  settings: () => api.get(`${SCALP}/settings`),
+  save: (data) => api.put(`${SCALP}/settings`, data),
+  resume: () => api.post(`${SCALP}/resume`),
+  trades: (mode, limit = 200) => api.get(`${SCALP}/trades`, { params: { mode, limit } }),
+};

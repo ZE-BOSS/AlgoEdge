@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  Activity,
   BookOpen,
   Copy,
   ChevronLeft,
@@ -50,6 +51,7 @@ const Investors = lazy(() => import('./pages/Investors/index'));
 const CopyTrading = lazy(() => import('./pages/CopyTrading'));
 const Groups = lazy(() => import('./pages/Groups'));
 const NewsTrading = lazy(() => import('./pages/NewsTrading'));
+const ScalpingBot = lazy(() => import('./pages/ScalpingBot'));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 30000, retry: 1 } },
@@ -94,6 +96,7 @@ function Sidebar({ isCollapsed, setIsCollapsed, isNavOpen, closeNav }) {
     { to: '/signals', icon: Zap, label: 'Signals' },
     { to: '/copy-trading', icon: Copy, label: 'Copy Trading' },
     { to: '/news-trading', icon: Newspaper, label: 'News Trading' },
+    { to: '/scalping-bot', icon: Activity, label: 'Scalping Bot' },
     ...(user?.is_admin === false ? [] : [{ to: '/groups', icon: Megaphone, label: 'Signal Groups' }]),
     { to: '/analysis', icon: Sparkles, label: 'Analysis' },
     // admin-only on the server; hidden here for operators who are not admins.
@@ -201,6 +204,7 @@ function AppContent() {
               <Route path="/signals" element={<Signals />} />
               <Route path="/copy-trading" element={<CopyTrading />} />
               <Route path="/news-trading" element={<NewsTrading />} />
+              <Route path="/scalping-bot" element={<ScalpingBot />} />
               <Route path="/groups" element={<Groups />} />
               <Route path="/analysis" element={<Analysis />} />
               <Route path="/investors/*" element={<Investors />} />
