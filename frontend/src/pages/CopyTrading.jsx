@@ -504,6 +504,7 @@ const RULES = [
     ['duplicate_window_minutes', 'Ignore repeats for', 'num', 'A signal from the same channel, same symbol and direction, with the same stop or entry as one still open from the last N minutes, is the same trade posted twice and is skipped. 0 = off.', 'min'],
     ['duplicate_price_pct', 'Repeat tolerance', 'num', 'How close (in % of price) the stop or entry must be to count as the same trade.', '%'],
     ['min_confidence', 'Min parse confidence', 'num', '0 - 1. Lower reads looser formats.'],
+    ['skip_signals_with_links', 'Skip signals that carry a link', 'bool', 'A new signal whose message has a Telegram or web link is treated as an advert and not taken (XAUUSD Profit Trader posts adverts shaped like signals and deletes them). Follow-ups with links still act.'],
     ['only_admins', 'In groups, follow only the admins', 'bool', 'Members chat in groups too ("closed all", "move SL…"). Channels are unaffected.'],
     ['allowed_symbols', 'Only these symbols', 'list-str', 'Comma separated. Empty = all.'],
     ['symbol_suffix', 'Broker symbol suffix', 'text', 'e.g. .m or .pro'],

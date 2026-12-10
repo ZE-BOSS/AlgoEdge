@@ -265,7 +265,7 @@ def test_live_hand_close_pauses_until_resume(monkeypatch, db):
     ne.next_release = {"key": "x", "title": "far", "time": "2099-01-01T00:00:00+00:00", "t_place": "2099-01-01T00:00:00+00:00"}
     monkeypatch.setattr(NE, "news_engine", ne)
     eng = SE.ScalperEngine()
-    r = _rules(live=True)
+    r = _rules(live=True, pause_on_hand_close=True)
     row = NS(user_id="u1")
 
     async def go():

@@ -13,8 +13,10 @@ On the news MT5 account (or on paper), all the time except around news:
     scalper position is closed and every order removed; it starts again once the release is over - which can be well
     before its 30 minutes (the spike's trailing exit, a hand close, nothing left). With News Trading off it stands
     aside around every high-impact USD release from the calendar (`news_before_min` .. `news_after_min`)
-  * stops for the day (closes everything) once the day's result reaches `daily_loss_pct` of the day's start balance
-  * a position closed by hand pauses it (orders removed) until Resume, when `pause_on_hand_close`
+  * stops for the day (closes everything) once the day's result, open positions included, reaches `daily_loss_pct` of
+    the day's start balance
+  * a position closed by hand (on MT5 or with the page's close buttons) frees its side, which is laid again as usual;
+    with `pause_on_hand_close` it pauses the bot (orders removed) until Resume instead
   * turned off: everything of the scalper is closed and removed
 
 Every closed position goes to scalper_trades (paper and live); live trades also reach the Journal (journal_sync).
@@ -184,8 +186,8 @@ class ScalperEngine:
             self.day, self.day_start_balance = day, bal
         lim = float(r["daily_loss_pct"])
         if lim > 0 and self.day_start_balance:
-            today = await self.today_pnl(row.user_id, b.live)
-            if today <= -lim / 100.0 * self.day_start_balance:
+            today = await self.today_pnl(row.user_id, b.live) + sum(float(p.get("profit") or 0) for p in ps)
+            if today <= -lim / 100.0 * self.day_start_balance:          # open losses count too
                 if ps or os_:
                     await self.flatten("daily loss limit")
                 self._set("paused", f"daily loss limit: {today:+.2f} today (limit {lim:g}% of {self.day_start_balance:.2f})")
@@ -274,6 +276,29 @@ class ScalperEngine:
         if os_ or ps:
             self.note(f"{why}: removed {len(os_)} orders, closed {n}/{len(ps)} positions")
         self.used, self.laid = {"B": False, "S": False}, {"B": 0, "S": 0}
+
+    async def close_positions(self, which: str = "all", cancel_orders: bool = False) -> dict:
+        """The page's close buttons. Live: straight on the news terminal (backend/news/closer.py); paper: the book."""
+        from backend.news import closer
+
+        b = self.broker
+        if b is None or b.live:
+            return await closer.close("scalper", which, cancel_orders)
+        snap = await b.snapshot()
+        if snap is None:
+            return {"ok": False, "closed": 0, "error": "no paper book"}
+        ps, os_ = snap
+        pick = [p for p in ps if which == "all" or (which == "profit" and p["profit"] > 0)
+                or (which == "loss" and p["profit"] < 0) or (which == "buy" and p["side"] == "B")
+                or (which == "sell" and p["side"] == "S")]
+        pnl = round(sum(p["profit"] for p in pick), 2)
+        n = await b.close(str(self.last.get("symbol") or ""), [p["ticket"] for p in pick], reason="hand")
+        removed = 0
+        if cancel_orders and os_:
+            await b.cancel([o["ticket"] for o in os_])
+            removed = len(os_)
+        self.note(f"closed {n} paper position(s) from the page ({which}), {pnl:+.2f}")
+        return {"ok": True, "matched": len(pick), "closed": n, "failed": [], "pnl": pnl, "orders_removed": removed}
 
     def resume(self) -> None:
         self.hand_paused = False
@@ -388,7 +413,7 @@ class ScalperEngine:
         self._sums.clear()
         for c in closed:
             self.side_free[c["side"]] = time.time()
-            if c["reason"] == "hand" and r.get("pause_on_hand_close", True) and not self.hand_paused:
+            if c["reason"] == "hand" and r.get("pause_on_hand_close", False) and not self.hand_paused:
                 self.hand_paused = True
                 self.note("a position was closed by hand: pausing (orders removed) until Resume")
 

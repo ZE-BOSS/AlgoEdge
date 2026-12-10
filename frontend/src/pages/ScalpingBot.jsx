@@ -14,6 +14,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Zap, Radio, Save, Play, BookOpen, Settings2, Loader2 } from 'lucide-react';
 import { scalper } from '../services/api';
 import { qk, confirmOnLive } from '../services/servers';
+import ClosePositions from '../components/ClosePositions';
+import ScalperBacktest from '../components/ScalperBacktest';
 
 const money = (v, d = 2) => (v == null || Number.isNaN(v) ? '—'
   : `${v < 0 ? '−' : ''}$${Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d })}`);
@@ -203,7 +205,7 @@ export default function ScalpingBot() {
             <Field label="Re-open delay (s)" hint="wait this long after a side is flat before laying it again"><Num value={rules.cooldown_s} onChange={(x) => set('cooldown_s', x)} step={1} width={70} /></Field>
             <Field label="A hand close" hint="a position you close yourself (desktop, mobile or web)">
               <select value={rules.pause_on_hand_close ? '1' : '0'} style={input} onChange={(x) => set('pause_on_hand_close', x.target.value === '1')}>
-                <option value="1">Pauses the bot until Resume</option><option value="0">Is ignored</option>
+                <option value="0">Frees that side: laid again</option><option value="1">Pauses the bot until Resume</option>
               </select>
             </Field>
             <Field label="News Trading off: aside from (min before)"><Num value={rules.news_before_min} onChange={(x) => set('news_before_min', x)} width={70} /></Field>
@@ -213,7 +215,16 @@ export default function ScalpingBot() {
         </Section>
       )}
 
-      <Section title="Open positions" icon={Zap}>
+      <ScalperBacktest rules={rules} />
+
+      <Section title="Open positions" icon={Zap}
+               note="Close from here instead of waiting on MT5. A close from here counts as a close by hand: the bot lays that side again (or pauses, if set to).">
+        <div style={{ marginBottom: 10 }}>
+          <ClosePositions scopes={[['scalper', 'Scalper positions'], ['bots', 'Scalper + News'], ['account', 'Everything on the news account']]}
+                          call={scalper.close} onDone={() => qc.invalidateQueries({ queryKey: qk('scalper') })}
+                          counts={{ all: positions.length, profit: positions.filter((p) => p.profit > 0).length, loss: positions.filter((p) => p.profit < 0).length,
+                                    buy: positions.filter((p) => p.side === 'B').length, sell: positions.filter((p) => p.side === 'S').length }} />
+        </div>
         <Table head={['Opened', 'Side', 'Lots', 'Entry', 'Stop', 'Floating']}
                rows={positions.map((p) => [when(p.open_time), p.side === 'B' ? 'BUY' : 'SELL', p.lots, p.open, p.sl, { v: signed(p.profit), c: tone(p.profit) }])} />
       </Section>

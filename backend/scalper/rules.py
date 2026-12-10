@@ -27,10 +27,12 @@ DEFAULT_RULES: dict[str, Any] = {
     "session_start_utc": 12,        # new orders only between these hours (UTC); outside them unfilled orders are
     "session_end_utc": 21,          #   removed and open positions trail out (start == end: all day)
     "max_spread": 0.5,              # no new orders while the spread is wider than this
-    "daily_loss_pct": 20.0,         # stop for the day (close everything) once today's result is this % of the
+    "daily_loss_pct": 20.0,         # stop for the day (close everything) once today's result (open positions
+                                    #   included) is this % of the
                                     #   balance at the start of the day (0 = off)
     "min_balance": 50.0,            # live: no new orders below this balance
-    "pause_on_hand_close": True,    # a position closed by hand pauses the bot (orders removed) until Resume
+    "pause_on_hand_close": False,   # True: a position closed by hand (MT5 or the page's close buttons) pauses the bot
+                                    #   until Resume. False: that side is simply laid again, like any other close
     "news_before_min": 5,           # when News Trading is off: stand aside from this long before every high-impact
     "news_after_min": 30,           #   USD release to this long after it (when it is on, its own schedule decides)
     "paper_balance": 500.0,         # the paper book's starting balance

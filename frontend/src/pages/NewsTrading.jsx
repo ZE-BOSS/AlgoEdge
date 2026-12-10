@@ -18,6 +18,7 @@ import {
   ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid, Cell, ReferenceLine,
 } from 'recharts';
 import { news } from '../services/api';
+import ClosePositions from '../components/ClosePositions';
 import { qk } from '../services/servers';
 
 const KIND_HELP = {
@@ -120,6 +121,31 @@ function multiples(levels, ladder, custom) {
     return Array.from({ length: n }, (_, i) => cc[Math.min(i, cc.length - 1)]);
   }
   return Array.from({ length: n }, (_, i) => 2 ** Math.floor(i / 2));
+}
+
+// ── what is open on the news account, and the close buttons ─────────────────
+const BOT_LABEL = { news: 'News', scalper: 'Scalper', manual: 'By hand', other: 'Other' };
+function AccountPositions() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: qk('news', 'positions'), queryFn: () => news.positions('account').then((r) => r.data), refetchInterval: 2000, retry: false });
+  const ps = q.data?.positions || [];
+  const count = (f) => ps.filter(f).length;
+  const counts = { all: ps.length, profit: count((p) => p.profit > 0), loss: count((p) => p.profit < 0),
+                   buy: count((p) => p.side === 'BUY'), sell: count((p) => p.side === 'SELL') };
+  return (
+    <Section title={`Open on the news account${ps.length ? ` · ${ps.length} · floating ${signed(q.data?.floating)}` : ''}`} icon={Radio}
+             note="Close from here instead of waiting on MT5: one trip to the terminal, most profitable first. News Trading treats these like closes by hand - it removes the release's pending orders and never re-arms it.">
+      <ClosePositions scopes={[['news', 'News trading positions'], ['bots', 'News + Scalper'], ['account', 'Everything on the news account']]}
+                      call={news.close} counts={counts} onDone={() => qc.invalidateQueries({ queryKey: qk('news') })} />
+      {ps.length > 0 && (
+        <div style={{ marginTop: 10 }}>
+          <Table head={['Bot', 'Symbol', 'Side', 'Lots', 'Entry', 'Stop', 'Now', 'Floating']} maxHeight={260}
+                 rows={ps.map((p) => [BOT_LABEL[p.bot] || p.bot, p.symbol, p.side, p.lots, p.open, p.sl || '—', p.price, { v: signed(p.profit), c: tone(p.profit) }])} />
+        </div>
+      )}
+      {q.isError && <p style={{ ...muted, fontSize: 13 }}>The news terminal is not answering.</p>}
+    </Section>
+  );
 }
 
 // ── status bar ───────────────────────────────────────────────────────────────
@@ -462,6 +488,14 @@ function BacktestResult({ rep, onUse }) {
         <Kpi label="Max drawdown" value={money(s.max_drawdown)} color="var(--red)" sub={`${s.max_drawdown_pct ?? '—'}% of the balance`} />
         <Kpi label="Worst open loss" value={money(s.worst_open_loss)} color="var(--red)" sub={`${s.worst_open_loss_pct ?? '—'}% · max ${s.max_lots} lots open`} />
       </div>
+      {rep.account && (
+        <div style={{ ...muted, fontSize: 13, marginBottom: 12, lineHeight: 1.5 }}>
+          <b style={{ color: 'var(--text-primary)' }}>On one running balance</b> (all instruments together, each release sized from the balance at that moment):{' '}
+          {money(rep.balance, 0)} → <span style={{ color: tone(rep.account.net) }}>{money(rep.account.end)}</span> ({pct(rep.account.return_pct)}),
+          max drawdown {money(rep.account.max_dd)} ({rep.account.max_dd_pct}%), worst release {money(rep.account.worst_day)}
+          {rep.account.blown && <b style={{ color: 'var(--red)' }}> · the account was wiped out on {rep.account.blown_at?.slice(0, 10)}</b>}
+        </div>
+      )}
       {(rep.per_instrument || []).length > 1 && (
         <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
           {rep.per_instrument.map((x, i) => <button key={x.symbol} className={`btn btn-sm ${i === inst ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setInst(i)}>{x.symbol}</button>)}
@@ -635,6 +669,7 @@ export default function NewsTrading() {
         <p>A buy-stop / sell-stop grid around high-impact USD releases, with fast trailing stops, on its own MT5 account.</p>
       </div>
       <StatusPanel st={st.data} onToggle={toggle} saving={saving} />
+      <AccountPositions />
       <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
         {tabs.map(([k, l, Icon]) => (
           <button key={k} className={`btn btn-sm ${tab === k ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab(k)}><Icon size={14} /> {l}</button>

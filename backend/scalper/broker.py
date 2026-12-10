@@ -91,11 +91,11 @@ class PaperBroker:
                 p["sl"] = by[p["ticket"]]
         return len(moves)
 
-    async def close(self, symbol: str, tickets: list[int]) -> int:
+    async def close(self, symbol: str, tickets: list[int], reason: str = "flat") -> int:
         drop = set(tickets)
         n = 0
         for p in [p for p in self.pos if p["ticket"] in drop]:
-            self._close(p, self.bid if p["side"] == "B" else self.ask, "flat")
+            self._close(p, self.bid if p["side"] == "B" else self.ask, reason)
             n += 1
         self.pos = [p for p in self.pos if p["ticket"] not in drop]
         return n
@@ -153,7 +153,10 @@ class LiveBroker:
                     continue
                 net = sum(float(d.profit) + float(d.commission) + float(d.swap) + float(getattr(d, "fee", 0) or 0)
                           for d in ds)
-                out[int(tk)] = {"reason": int(outs[-1].reason), "net": round(net, 2), "price": float(outs[-1].price),
+                reason = int(outs[-1].reason)
+                if str(getattr(outs[-1], "comment", "") or "").startswith("AE_USER"):
+                    reason = 0                   # the platform's close buttons: a hand close
+                out[int(tk)] = {"reason": reason, "net": round(net, 2), "price": float(outs[-1].price),
                                 "time": datetime.fromtimestamp(int(outs[-1].time), UTC)}
             return out
         how = await T.run(go) or {}

@@ -20,6 +20,10 @@ GREEN, RED, AMBER, BLUE = (14, 138, 95), (194, 65, 58), (183, 121, 31), (20, 50,
 GH, RH, NH, AH = "#0E8A5F", "#C2413A", "#14325C", "#B7791F"
 
 
+BOOK_NAMES = {"strategies": "Strategies only", "copy": "Copy trading only", "news": "News trading only",
+              "scalper": "Scalping bot only", "news_scalper": "News + scalper (news account)"}
+
+
 def _u(s) -> str:
     return "".join(ch for ch in str(s if s is not None else "") if ord(ch) < 0x2500).strip()
 
@@ -343,9 +347,9 @@ def render_money_pdf(rep: dict, include_trades: bool = False) -> bytes:
             f"{p['ws']} / {p['ls']}", f"{p.get('risk_set')}%", f"{p.get('risk_median')}% (max {p.get('risk_max')}%)"] for s, p in srcs],
           [40, 10, 10, 16, 8, 13, 13, 12, 11, 22], size=6.8, colour_cols=(3,))
     if m.get("books"):
-        h2("Strategies alone, copy trading alone")
+        h2("Each kind of bot alone")
         table(["Book", "Trades", "Fixed: end", "Fixed: max DD", "Live: max DD", "Live: when", "Scaled: end", "Scaled: max DD"],
-              [["Copy trading only" if k == "copy" else "Strategies only", b["trades"], money(b["fixed"]["end"]), f"-{b['fixed']['max_dd_pct']}%",
+              [[BOOK_NAMES.get(k, k), b["trades"], money(b["fixed"]["end"]), f"-{b['fixed']['max_dd_pct']}%",
                 f"-{b['live']['max_dd_pct']}%", f"{b['live']['dd_from'] or ''} > {b['live']['dd_to'] or ''}", money(b["scaled"]["end"]),
                 f"-{b['scaled']['max_dd_pct']}%"] for k, b in m["books"].items()], [26, 10, 16, 14, 14, 30, 16, 14])
     h2("Best case, worst case: the same trades in a different order")

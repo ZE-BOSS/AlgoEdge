@@ -75,6 +75,20 @@ function Section({ title, note, children, right }) {
   );
 }
 
+const KIND_COLOR = { Strategy: '#58a6ff', 'Copy channel': '#bc8cff', News: '#d29922', Scalper: '#3fb68b' };
+
+function SourceCard({ color, title, on, setOn, label, count, children }) {
+  return (
+    <div style={{ border: '1px solid var(--border, #30363d)', borderLeft: `4px solid ${color}`, borderRadius: 8, padding: 10, opacity: on ? 1 : 0.7 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+        <b style={{ color }}>{title}</b>{count && <span style={{ fontSize: 12, color: 'var(--text-secondary, #8b949e)' }}>{count}</span>}
+      </div>
+      <label style={{ fontSize: 13, display: 'block', marginBottom: 6 }}><input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} /> {label}</label>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>{children}</div>
+    </div>
+  );
+}
+
 function RunForm({ onStarted }) {
   const year = new Date().getUTCFullYear();
   const [start, setStart] = useState(`${year}-01-01`);
@@ -87,6 +101,10 @@ function RunForm({ onStarted }) {
   const [saved, setSaved] = useState([]);
   const [title, setTitle] = useState('');
   const [scale, setScale] = useState(0.1);
+  const [useNews, setUseNews] = useState(false);
+  const [newsRisk, setNewsRisk] = useState('');
+  const [useScalper, setUseScalper] = useState(false);
+  const [scalperLot, setScalperLot] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const { data: chData } = useQuery({ queryKey: ['ct-channels'], queryFn: () => copytrade.channels().then((r) => r.data) });
@@ -101,6 +119,8 @@ function RunForm({ onStarted }) {
       const r = await portfolioReport.run({
         start, end: end || null, balance: +balance, target_dd: +targetDd, include_slots: slots,
         include_channels: useChannels && chosen.length > 0, channel_ids: chosen, strategy_backtest_ids: saved, title, scale: +scale,
+        include_news: useNews, include_scalper: useScalper, news_risk_pct: newsRisk === '' ? null : +newsRisk,
+        scalper_lot: scalperLot === '' ? null : +scalperLot,
       });
       onStarted(r.data.job_id);
     } catch (e) {
@@ -111,7 +131,7 @@ function RunForm({ onStarted }) {
   const lbl = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--text-secondary, #8b949e)' };
   const inp = { padding: '6px 8px', background: 'var(--bg-primary, #0d1117)', color: 'inherit', border: '1px solid var(--border, #30363d)', borderRadius: 6 };
   return (
-    <Section title="New portfolio report" note="Runs your enabled strategy slots through the Backtester with your saved Settings (the account's risk settings plus each slot's own overrides), replays your copy channels with the copy defaults plus each channel's overrides (legs, split, stops, entry rules), checks every fill and target against the market, and puts every trade on one balance sized with the broker's lot rules. Channels with a shorter history start from their first signal; prices before the last ~10 weeks use 5-minute bars.">
+    <Section title="New portfolio report" note="Pick the sources (each type has its own colour on the report). Runs your enabled strategy slots through the Backtester with your saved Settings (the account's risk settings plus each slot's own overrides), replays your copy channels with the copy defaults plus each channel's overrides (legs, split, stops, entry rules), checks every fill and target against the market, and puts every trade on one balance sized with the broker's lot rules. Channels with a shorter history start from their first signal; prices before the last ~10 weeks use 5-minute bars.">
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12, marginBottom: 12 }}>
         <label style={lbl}>From<input type="date" value={start} onChange={(e) => setStart(e.target.value)} style={inp} /></label>
         <label style={lbl}>To (blank = now)<input type="date" value={end} onChange={(e) => setEnd(e.target.value)} style={inp} /></label>
@@ -120,32 +140,53 @@ function RunForm({ onStarted }) {
         <label style={lbl}>Scaled view: risk ×<input type="number" step="0.05" value={scale} onChange={(e) => setScale(e.target.value)} style={inp} /></label>
         <label style={lbl}>Title (optional)<input value={title} onChange={(e) => setTitle(e.target.value)} style={inp} /></label>
       </div>
-      <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', marginBottom: 10, fontSize: 13 }}>
-        <label><input type="checkbox" checked={slots} onChange={(e) => setSlots(e.target.checked)} /> My enabled strategy slots (run now)</label>
-        <label><input type="checkbox" checked={useChannels} onChange={(e) => setUseChannels(e.target.checked)} /> Copy-trading channels</label>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12, marginBottom: 12 }}>
+        <SourceCard color={KIND_COLOR.Strategy} title="Strategies" on={slots} setOn={setSlots}
+                    label="My enabled strategy slots (run now)" count={saved.length ? `+ ${saved.length} saved` : ''}>
+          <details>
+            <summary style={{ cursor: 'pointer', fontSize: 12.5 }}>Add saved backtests ({saved.length} chosen)</summary>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 180, overflow: 'auto', marginTop: 6, fontSize: 12 }}>
+              {(bts || []).map((b) => (
+                <label key={b.id}>
+                  <input type="checkbox" checked={saved.includes(b.id)} onChange={() => setSaved((x) => (x.includes(b.id) ? x.filter((y) => y !== b.id) : [...x, b.id]))} />
+                  {' '}{b.title || `${b.strategy_id} ${b.symbol}`} · {String(b.created_at || '').slice(0, 10)} · {b.total_trades} trades
+                </label>
+              ))}
+              {!(bts || []).length && <span style={{ color: 'var(--text-secondary, #8b949e)' }}>No saved backtests.</span>}
+            </div>
+          </details>
+        </SourceCard>
+        <SourceCard color={KIND_COLOR['Copy channel']} title="Copy trading" on={useChannels} setOn={setUseChannels}
+                    label="Copy-trading channels" count={`${chosen.length} of ${chans.length}`}>
+          {useChannels && (
+            <>
+              <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+                <button className="btn btn-sm btn-secondary" onClick={() => setPicked(chans.map((c) => c.id))}>All</button>
+                <button className="btn btn-sm btn-secondary" onClick={() => setPicked([])}>None</button>
+                <button className="btn btn-sm btn-secondary" onClick={() => setPicked(null)}>Enabled only</button>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', maxHeight: 150, overflow: 'auto' }}>
+                {chans.map((c) => (
+                  <label key={c.id} className={`badge ${chosen.includes(c.id) ? 'badge-blue' : ''}`} style={{ cursor: 'pointer', padding: '3px 7px', fontSize: 12 }}>
+                    <input type="checkbox" checked={chosen.includes(c.id)} onChange={() => toggle(c.id)} style={{ marginRight: 5 }} />
+                    {c.title}{c.enabled ? '' : ' (off)'}
+                  </label>
+                ))}
+                {!chans.length && <span style={{ fontSize: 12, color: 'var(--text-secondary, #8b949e)' }}>No channels on this server.</span>}
+              </div>
+            </>
+          )}
+        </SourceCard>
+        <SourceCard color={KIND_COLOR.News} title="News trading" on={useNews} setOn={setUseNews}
+                    label="Every past release in the period, saved settings">
+          {useNews && <label style={lbl}>Account share at risk (%, blank = saved)<input type="number" value={newsRisk} onChange={(e) => setNewsRisk(e.target.value)} style={inp} /></label>}
+        </SourceCard>
+        <SourceCard color={KIND_COLOR.Scalper} title="Scalping bot" on={useScalper} setOn={setUseScalper}
+                    label="On this server's ticks, last 120 days of the period at most">
+          {useScalper && <label style={lbl}>Lot per level (blank = saved)<input type="number" step="0.01" value={scalperLot} onChange={(e) => setScalperLot(e.target.value)} style={inp} /></label>}
+          {useScalper && useNews && <span style={{ fontSize: 12, color: 'var(--text-secondary, #8b949e)' }}>Stands aside around each release, as it does live on the shared news account.</span>}
+        </SourceCard>
       </div>
-      {useChannels && (
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-          {chans.map((c) => (
-            <label key={c.id} className={`badge ${chosen.includes(c.id) ? 'badge-blue' : ''}`} style={{ cursor: 'pointer', padding: '4px 8px' }}>
-              <input type="checkbox" checked={chosen.includes(c.id)} onChange={() => toggle(c.id)} style={{ marginRight: 6 }} />
-              {c.title}{c.enabled ? '' : ' (off)'}
-            </label>
-          ))}
-          {!chans.length && <span style={{ fontSize: 12, color: 'var(--text-secondary, #8b949e)' }}>No channels on this server.</span>}
-        </div>
-      )}
-      <details style={{ marginBottom: 12 }}>
-        <summary style={{ cursor: 'pointer', fontSize: 13 }}>Add saved backtests ({saved.length} chosen)</summary>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflow: 'auto', marginTop: 8, fontSize: 12 }}>
-          {(bts || []).map((b) => (
-            <label key={b.id}>
-              <input type="checkbox" checked={saved.includes(b.id)} onChange={() => setSaved((s) => (s.includes(b.id) ? s.filter((x) => x !== b.id) : [...s, b.id]))} />
-              {' '}{b.title || `${b.strategy_id} ${b.symbol}`} · saved {String(b.created_at || '').slice(0, 10)} · {b.total_trades} trades
-            </label>
-          ))}
-        </div>
-      </details>
       <button className="btn btn-primary" onClick={go} disabled={busy}>
         {busy ? <Loader2 size={14} className="spin" /> : <Play size={14} />} Run portfolio report
       </button>
