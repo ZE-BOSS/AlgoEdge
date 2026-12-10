@@ -9,7 +9,7 @@
  *
  * Paper mode runs the same rules on the live prices and sends nothing. Live sends orders to the news account.
  */
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Zap, Radio, Save, Play, BookOpen, Settings2, Loader2 } from 'lucide-react';
 import { scalper } from '../services/api';
@@ -90,19 +90,19 @@ export default function ScalpingBot() {
   const qc = useQueryClient();
   const st = useQuery({ queryKey: qk('scalper', 'status'), queryFn: () => scalper.status().then((r) => r.data), refetchInterval: 2000 });
   const cfg = useQuery({ queryKey: qk('scalper', 'settings'), queryFn: () => scalper.settings().then((r) => r.data) });
-  const [mode, setMode] = useState('paper');
+  const [modeSel, setMode] = useState(null);
+  const mode = modeSel ?? (st.data?.live ? 'live' : 'paper');
   const tr = useQuery({ queryKey: qk('scalper', 'trades', mode), queryFn: () => scalper.trades(mode).then((r) => r.data), refetchInterval: 5000 });
-  const [rules, setRules] = useState(null);
+  const [edits, setRules] = useState(null);           // the form; until edited, the saved settings
+  const rules = edits ?? cfg.data?.rules ?? null;
   const [msg, setMsg] = useState('');
   const [saving, setSaving] = useState(false);
-  useEffect(() => { if (cfg.data && !rules) setRules(cfg.data.rules); }, [cfg.data, rules]);
-  useEffect(() => { if (st.data) setMode(st.data.live ? 'live' : 'paper'); }, [st.data?.live]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const s = st.data;
   const e = s?.engine || {};
   const t = s?.terminal || {};
   const res = s?.results || {};
-  const set = (k, v) => setRules((r) => ({ ...r, [k]: v }));
+  const set = (k, v) => setRules((r) => ({ ...(r ?? cfg.data?.rules), [k]: v }));
 
   const save = async (patch = {}) => {
     setMsg(''); setSaving(true);

@@ -99,9 +99,11 @@ function Num({ value, onChange, step = 'any', min, width = 110 }) {
 
 // a comma-separated list, kept as typed while editing and saved as a list when the field loses focus
 function WordList({ value, onChange }) {
-  const joined = (value || []).join(', ');
-  const [text, setText] = React.useState(joined);
-  React.useEffect(() => { setText(joined); }, [joined]);
+  return <WordListInput key={(value || []).join(', ')} value={value} onChange={onChange} />;
+}
+
+function WordListInput({ value, onChange }) {
+  const [text, setText] = React.useState((value || []).join(', '));
   return <input style={{ ...input, width: 200 }} value={text} onChange={(e) => setText(e.target.value)}
                 onBlur={() => onChange(text.split(',').map((x) => x.trim()).filter(Boolean))} />;
 }
