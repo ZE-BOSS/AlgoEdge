@@ -94,6 +94,8 @@ DEFAULT_RULES: dict[str, Any] = {
                                   # and SELL 3640, both SL 3647, six minutes apart - taken twice, lost twice). 0 = off
     "duplicate_price_pct": 0.15,
     "min_confidence": 0.8,
+    "skip_signals_with_links": True,  # a new signal whose message carries a Telegram / web link is an advert, not a
+                                  # trade: not taken (XAUUSD Profit Trader, Dec 2026). Follow-ups with links still act
     # broker
     "symbol_map": {},             # canonical -> broker name, e.g. {"NAS100": "US Tech 100"}
     "symbol_suffix": "",          # appended when the broker uses suffixes, e.g. ".m"

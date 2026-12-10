@@ -12,6 +12,11 @@ Gathers the trades of a combined portfolio for the Portfolio Report page, then b
                      rules, on this terminal's bars: M1 where MT5 still has them, M5 before that. Messages are the
                      copier's own store plus the channel's Telegram history fetched through the app's Telegram
                      session, exactly as the Copy Trading page's backtest does
+  news trading       every past release in the period with News Trading's saved settings (backend.news.sim): one
+                     trade per release and instrument, R = its result / its worst case at the base lot
+  scalping bot       the Scalping Bot on this terminal's ticks (backend.scalper.sim), at most the last 120 days of the
+                     period: one trade per position, R = its result / its initial-stop loss. With News Trading in the
+                     same report it stands aside around each release, as it does live on the shared news account
 
 Every source keeps the risk % it is set to trade at ("as set" sizing); the report adds the other sizings.
 """
@@ -256,7 +261,7 @@ async def channels(user_id: str, channel_ids: list[int] | None, start: datetime,
         seen, seen_counts = ctbt.as_seen_live(hist, await ctbt.store_rows_for(ch.id, start),
                                               float(rules.get("edit_window_minutes") or 60))
         allm = [m for m in seen if datetime.fromisoformat(m["date"]) >= start]
-        sigs = ctbt.messages_to_signals(allm, cfg["only_admins"], cfg["follow"])
+        sigs = ctbt.messages_to_signals(allm, cfg["only_admins"], cfg["follow"], cfg.get("skip_links", True))
         src = f"COPY | {title}"
         risk_of[src] = float(rules.get("risk_pct") or 0)
         status: dict[str, int] = {}
@@ -296,6 +301,77 @@ async def channels(user_id: str, channel_ids: list[int] | None, start: datetime,
                      "risk_pct": risk_of[src], "messages": len(allm), "signals": len(sigs), "trades": n,
                      "status": status, "first_message": allm[0]["date"][:10] if allm else None,
                      "as_seen_live": seen_counts})
+    return trades, risk_of, info
+
+
+# ── news trading and the scalping bot ────────────────────────────────────────
+async def news_and_scalper(user_id: str, start: datetime, end: datetime, balance: float, news: bool, scalper: bool,
+                           scalper_lot: float | None = None, news_risk_pct: float | None = None,
+                           progress: Progress | None = None) -> tuple[list[dict], dict[str, float], dict]:
+    from backend.news import rules as NR
+    from backend.news.models import NewsSettings
+    from backend.scalper import backtest as SB, rules as SR, sim as ssim
+    from backend.scalper.models import ScalperSettings
+    from backend.data.database import async_session
+
+    async with async_session() as s:
+        nrow = await s.get(NewsSettings, user_id)
+        srow = await s.get(ScalperSettings, user_id)
+    nrules = NR.merge(nrow.rules if nrow else {})
+    if news_risk_pct:
+        nrules = dict(nrules, sizing="risk", risk_pct=float(news_risk_pct))
+    trades, risk_of, info = [], {}, {}
+
+    def note(msg, pct):
+        if progress:
+            r = progress(msg, pct)
+            if asyncio.iscoroutine(r):
+                asyncio.ensure_future(r)
+    releases: list[dict] = []
+    if news:
+        releases = await SB.news_releases(nrules, start, end, balance, lambda m, p: note(m, 0.4 + 0.1 * p))
+    if news:
+        from backend.news import backtest as NB
+        n_inst = max(1, len(NR.enabled_instruments(nrules)))
+        for rel in releases:
+            for part in rel["parts"]:
+                inst, spec = part["_inst"], part["_spec"]
+                lots = NR.lots(inst, part["base"], spec["vol_min"], spec["vol_step"], spec["vol_max"])
+                worst = NR.worst_case_per_side(inst, lots, spec["contract"])
+                if worst <= 0:
+                    continue
+                src = f"NEWS | {part['symbol']}"
+                risk_of[src] = (float(nrules["risk_pct"]) / n_inst if nrules["sizing"] == "risk"
+                                else round(worst / balance * 100, 3))
+                trades.append({"src": src, "kind": "News", "t_in": rel["time"] - rel["lead"],
+                               "t_out": max(part["t_end"] or rel["t_end"], rel["time"] - rel["lead"] + 1),
+                               "r": part["pnl"] / worst, "symbol": part["symbol"], "side": "",
+                               "exit": f"{rel['kind']} {part.get('ended') or 'flat time'}"})
+        info["news"] = {"releases": len(releases), "sizing": nrules["sizing"], "risk_pct": nrules.get("risk_pct"),
+                        "instruments": [i["symbol"] for i in NR.enabled_instruments(nrules)]}
+        _ = NB
+    if scalper:
+        srules = SR.merge(srow.rules if srow else {})
+        lot = float(scalper_lot or srules["lot"])
+        s_start = max(start, end - timedelta(days=120))
+        tk = await SB.ticks(srules["symbol"], s_start, end, SB.thr_for(srules), lambda m, p: note(m, 0.5 + 0.1 * p))
+        if tk is not None and len(tk[0]) > 10:
+            from backend.news import backtest as NB
+            spec = await NB.spec_of(srules["symbol"])
+            contract = float(spec.get("contract") or 100.0)
+            pauses = SB.pauses_for(releases) if news else SB.calendar_pauses(srules, s_start, end)
+            res = await asyncio.to_thread(ssim.simulate, tk[0], tk[1], tk[2], srules, balance, contract, 0.05, pauses, lot)
+            unit = lot * contract * float(srules["initial_sl"])
+            src = f"SCALPER | {srules['symbol']}"
+            risk_of[src] = round(unit / balance * 100, 3)
+            for tr in res["trades"]:
+                trades.append({"src": src, "kind": "Scalper", "t_in": tr[0], "t_out": max(tr[1], tr[0] + 1),
+                               "r": tr[5] / unit, "symbol": srules["symbol"], "side": "BUY" if tr[2] == 0 else "SELL",
+                               "exit": tr[6]})
+            info["scalper"] = {"from": s_start.strftime("%Y-%m-%d"), "lot": lot, "positions": len(res["trades"]),
+                               "stands_aside_for_news": bool(news), "blown": res["blown_at"] is not None}
+        else:
+            info["scalper"] = {"error": f"no {srules['symbol']} ticks for {s_start:%Y-%m-%d} - {end:%Y-%m-%d} on this terminal"}
     return trades, risk_of, info
 
 
@@ -343,7 +419,9 @@ def money_from_inputs(rep: dict, scale: float = 0.1, overrides: dict | None = No
 async def run(user, start: datetime, end: datetime, balance: float = 10000.0, target_dd: float = 20.0,
               include_slots: bool = True, strategy_backtest_ids: list[str] | None = None,
               channel_ids: list[int] | None = None, include_channels: bool = True, title: str = "",
-              progress: Progress | None = None, scale: float = 0.1) -> dict:
+              progress: Progress | None = None, scale: float = 0.1, include_news: bool = False,
+              include_scalper: bool = False, scalper_lot: float | None = None,
+              news_risk_pct: float | None = None) -> dict:
     from backend.backtester.portfolio_report import build_report
 
     trades, risk_of, notes, meta = [], {}, [], {"channels": [], "saved_backtests": [], "slots": None}
@@ -371,6 +449,22 @@ async def run(user, start: datetime, end: datetime, balance: float = 10000.0, ta
             notes.append("Copy channels: the copy-trading replay with each channel's own copy rules, provider follow-ups "
                          "applied when posted; M1 bars where the terminal still has them, M5 before that. History starts at "
                          + ", ".join(f"{c['title']} {c['first_message'] or '-'}" for c in info) + ".")
+    if include_news or include_scalper:
+        await _note(progress, "News trading and the scalping bot", 0.9)
+        t, r, info = await news_and_scalper(user.id, start, end, balance, include_news, include_scalper, scalper_lot,
+                                            news_risk_pct, progress)
+        trades += t
+        risk_of.update(r)
+        meta["news_scalper"] = info
+        if info.get("news"):
+            x = info["news"]
+            notes.append(f"News trading: {x['releases']} past releases in the period on {', '.join(x['instruments'])}, "
+                         f"News Trading's saved settings ({x['sizing']} sizing); one trade per release and instrument, "
+                         "R = its result / its worst case at the base lot.")
+        if info.get("scalper"):
+            x = info["scalper"]
+            notes.append(f"Scalping bot: {x.get('error') or str(x['positions']) + ' positions from ' + x['from'] + ' (at most the last 120 days), lot ' + str(x['lot'])}"
+                         + ("; it stands aside around every release as it does live on the shared news account." if x.get("stands_aside_for_news") else "."))
     notes.append("Sizing: N = each source's risk % of the STARTING balance (no compounding); A = the same % of the running "
                  "balance (compounding); B = balanced by inverse volatility to the target worst fall; C = B with the "
                  "profitable sources only (after the fact); D = B's sizing fixed on the first half, then unchanged.")

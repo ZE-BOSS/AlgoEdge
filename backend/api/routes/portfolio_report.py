@@ -48,6 +48,10 @@ class RunIn(BaseModel):
     channel_ids: list[int | str] = []           # empty = every enabled channel (the page sends ids as text)
     title: str = ""
     scale: float = 0.1                          # the "scaled" view: every risk % times this
+    include_news: bool = False                  # News Trading on every past release in the period (saved settings)
+    include_scalper: bool = False               # the Scalping Bot (last 120 days of the period at most)
+    scalper_lot: float | None = None
+    news_risk_pct: float | None = None
 
 
 def _day(s: str | None, default: datetime) -> datetime:
@@ -71,7 +75,8 @@ async def start_run(body: RunIn, user: User = Depends(get_current_user)):
         raise HTTPException(400, "the end must be after the start")
     if (end - start).days > 400:
         raise HTTPException(400, "at most about a year at a time (MT5 keeps ~100,000 bars)")
-    if not (body.include_slots or body.strategy_backtest_ids or body.include_channels):
+    if not (body.include_slots or body.strategy_backtest_ids or body.include_channels or body.include_news
+            or body.include_scalper):
         raise HTTPException(400, "pick at least one source")
     try:
         [int(x) for x in body.channel_ids]
@@ -93,7 +98,9 @@ async def start_run(body: RunIn, user: User = Depends(get_current_user)):
         try:
             rep = await pr.run(user, start, end, body.balance, body.target_dd, body.include_slots,
                                body.strategy_backtest_ids, [int(x) for x in body.channel_ids] or None, body.include_channels,
-                               body.title, progress, scale=body.scale)
+                               body.title, progress, scale=body.scale, include_news=body.include_news,
+                               include_scalper=body.include_scalper, scalper_lot=body.scalper_lot,
+                               news_risk_pct=body.news_risk_pct)
             job["report_id"] = pr.save(user.id, rep)
             job["status"], job["stage"], job["pct"] = "done", "Done", 100.0
         except Exception as e:  # noqa: BLE001

@@ -12,6 +12,8 @@ backend/api/routes/news.py - the News Trading page's API.
     GET    /api/news/journal                 what the engine did, newest first
     GET    /api/news/journal/{id}
     POST   /api/news/stop                    close everything of the release in progress now
+    GET    /api/news/positions               open positions on the news account (?scope=news|scalper|bots|account)
+    POST   /api/news/close                   close positions now: all / in profit / at a loss / buys / sells
     POST   /api/news/test                    a dry run starting in a minute (or live on a DEMO news account)
     POST   /api/news/backtest                start a backtest (job)
     GET    /api/news/backtest/jobs/{job_id}
@@ -100,6 +102,37 @@ async def account_login(body: AccountLoginIn, user: User = Depends(get_current_u
     if not res.get("ok"):
         raise HTTPException(400, res.get("error") or "Login failed.")
     return res["status"]
+
+
+@router.get("/positions")
+async def open_positions(scope: str = "account", user: User = Depends(get_current_user)):
+    from backend.news import closer
+
+    if scope not in closer.SCOPES:
+        raise HTTPException(400, f"scope must be one of {', '.join(closer.SCOPES)}")
+    got = await closer.positions(scope)
+    if got is None:
+        raise HTTPException(503, "the news terminal did not answer")
+    return {"positions": got, "floating": round(sum(p["profit"] for p in got), 2)}
+
+
+class CloseIn(BaseModel):
+    scope: str = "news"                 # news | scalper | bots | account
+    which: str = "all"                  # all | profit | loss | buy | sell
+    cancel_orders: bool = False
+    symbol: str | None = None
+
+
+@router.post("/close")
+async def close_positions(body: CloseIn, user: User = Depends(get_current_user)):
+    """The page's close buttons, straight on the news terminal. The engine treats these like closes by hand."""
+    from backend.news import closer
+
+    if body.scope not in closer.SCOPES or body.which not in closer.WHICH:
+        raise HTTPException(400, "bad scope or which")
+    res = await closer.close(body.scope, body.which, body.cancel_orders, body.symbol)
+    logger.info(f"[NEWS] close from the page: {body.scope}/{body.which}: {res}")
+    return res
 
 
 @router.get("/settings")

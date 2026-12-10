@@ -258,6 +258,11 @@ class CopyTradeService:
         return plan, None if plan.ok else plan.reason
 
     async def _open(self, s, sig, ch, pd, rules, dry) -> None:
+        from backend.copytrade.parser import has_link
+
+        if rules.get("skip_signals_with_links", True) and has_link(sig.text):
+            sig.status, sig.detail = "SKIPPED", "the message carries a link - an advert, not a signal"
+            return
         if pd.get("confidence", 0) < float(rules["min_confidence"]):
             sig.status, sig.detail = "SKIPPED", f"low confidence {pd.get('confidence')}"
             return

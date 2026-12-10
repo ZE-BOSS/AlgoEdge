@@ -86,6 +86,31 @@ def _base(r: dict, balance: float, spec: dict, n_inst: int) -> float:
     return float(r["base_lot"])
 
 
+def account_path(per: list[dict], insts: list[dict], specs: dict, rules: dict, balance: float) -> dict | None:
+    """Every release on ONE running balance, all instruments together, in time order: with risk sizing each release
+    is sized from the balance at that moment (what live does), and a balance that reaches zero stops the test. The
+    per-instrument numbers above size every release from the starting balance and never run out of money."""
+    from backend.scalper.backtest import combine
+
+    n = max(1, len(insts))
+    by_sym = {i["symbol"]: dict(i, risk_pct=float(i.get("risk_pct", rules.get("risk_pct", 100))) / n) for i in insts}
+    rel: dict[str, dict] = {}
+    for p in per:
+        for r in p["rows"]:
+            if r.get("pnl") is None:
+                continue
+            t0 = datetime.fromisoformat(r["time"]).timestamp()
+            x = rel.setdefault(r["key"], {"key": r["key"], "time": t0, "t_end": t0, "parts": []})
+            x["t_end"] = max(x["t_end"], float(r.get("t_end") or t0))
+            x["parts"].append({"pnl": r["pnl"], "worst": r["worst_float"], "base": p["base_lot"],
+                               "_inst": by_sym.get(p["symbol"]), "_spec": specs.get(p["symbol"])})
+    if not rel:
+        return None
+    res = combine([], sorted(rel.values(), key=lambda x: x["t_end"]), balance, rules)
+    res.pop("curve", None)
+    return res
+
+
 # The sweep: 36 variations per instrument around the page's settings (a few minutes per instrument).
 VARIATIONS = {
     "levels": [5, 10, 20],
@@ -133,7 +158,8 @@ async def run(user_id: str, rules: dict, kinds: list[str], balance: float, sweep
         per = [one(inst, inst["symbol"]) for inst in insts]
         allrows = sorted((dict(r, symbol=p["symbol"]) for p in per for r in p["rows"] if r.get("pnl") is not None),
                          key=lambda r: r["time"])
-        out = {"per_instrument": per, "summary": sim.summarise(allrows, balance), "variations": []}
+        out = {"per_instrument": per, "summary": sim.summarise(allrows, balance), "variations": [],
+               "account": account_path(per, insts, specs, rules, balance)}
         if sweep:
             vs = []
             keys = list(VARIATIONS)

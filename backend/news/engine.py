@@ -555,7 +555,7 @@ class NewsEngine:
                     what = "buy" if k["side"] == "B" else "sell"
                     if h["reason"] in MANUAL_REASONS:
                         manual = True
-                        where = {0: "desktop", 1: "mobile", 2: "web"}[h["reason"]]
+                        where = {0: "desktop or the platform", 1: "mobile", 2: "web"}[h["reason"]]
                         self._log(run_id, f"you closed the {what} {k['lots']} from {k['open']} by hand ({where}), "
                                           f"result {h['net']:+.2f}")
                     elif h["net"] > 0:
@@ -665,7 +665,10 @@ class NewsEngine:
                     continue
                 net = sum(float(d.profit) + float(d.commission) + float(d.swap) + float(getattr(d, "fee", 0) or 0)
                           for d in ds)
-                out[int(tk)] = {"reason": int(outs[-1].reason), "net": round(net, 2), "price": float(outs[-1].price)}
+                reason = int(outs[-1].reason)
+                if str(getattr(outs[-1], "comment", "") or "").startswith("AE_USER"):
+                    reason = 0                   # closed from the platform's close buttons: a hand close
+                out[int(tk)] = {"reason": reason, "net": round(net, 2), "price": float(outs[-1].price)}
             return out
         return await T.run(go) or {}
 

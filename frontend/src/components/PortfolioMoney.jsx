@@ -205,15 +205,44 @@ function SourceBlock({ s, p }) {
   );
 }
 
-function Reprice({ rep, money: m, onDone }) {
-  const srcs = Object.keys(m.risk || {}).sort();
+// every source type gets its own colour, everywhere on the page
+const KIND_COLOR = { Strategy: '#58a6ff', 'Copy channel': '#bc8cff', News: '#d29922', Scalper: '#3fb68b' };
+const KIND_LABEL = { Strategy: 'Strategy', 'Copy channel': 'Copy', News: 'News', Scalper: 'Scalper' };
+const kindOf = (s, p) => p?.kind || (String(s).startsWith('COPY') ? 'Copy channel' : String(s).startsWith('NEWS') ? 'News' : String(s).startsWith('SCALPER') ? 'Scalper' : 'Strategy');
+function KindTag({ kind }) {
+  const c = KIND_COLOR[kind] || '#8b949e';
+  return <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, padding: '1px 7px', borderRadius: 10, border: `1px solid ${c}`, color: c, whiteSpace: 'nowrap' }}>
+    <span style={{ width: 7, height: 7, borderRadius: 4, background: c }} />{KIND_LABEL[kind] || kind}</span>;
+}
+
+/**
+ * Every source in one place: identify it (colour + type), find it (search, type filter), sort by any column (click
+ * again to reverse), choose which ones count (tick boxes, select all / none of what is shown) and change any risk %;
+ * Re-price recomputes the whole money view from the same trades without re-running a backtest.
+ */
+function SourceExplorer({ rep, money: m, onDone, filter, setFilter }) {
+  const base = rep.money_inputs?.risk_of || {};
+  const all = Object.keys(base).sort();
+  const stats = m.sources || {};
+  const [excl, setExcl] = useState(() => new Set(m.exclude || []));
+  const [over, setOver] = useState(() => ({ ...(m.overrides || {}) }));
   const [scale, setScale] = useState(m.scale ?? 0.1);
   const [floor, setFloor] = useState(m.floor_forced == null ? '' : m.floor_forced ? 'on' : 'off');
-  const [over, setOver] = useState(() => ({ ...(m.overrides || {}) }));
-  const [excl, setExcl] = useState(() => new Set(m.exclude || []));
+  const [sort, setSort] = useState({ k: 'net', dir: -1 });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const base = rep.money_inputs?.risk_of || {};
+  const kinds = [...new Set(all.map((s) => kindOf(s, stats[s])))];
+  const rows = all.map((s) => ({ s, kind: kindOf(s, stats[s]), p: stats[s] || {} }))
+    .filter((x) => (!filter.kinds.length || filter.kinds.includes(x.kind)) && (!filter.q || short(x.s).toLowerCase().includes(filter.q.toLowerCase())));
+  const val = (x, k) => (k === 'name' ? short(x.s).toLowerCase() : k === 'kind' ? x.kind : k === 'risk' ? (over[x.s] ?? base[x.s] ?? 0) : (x.p[k] ?? -1e18));
+  rows.sort((x, y) => { const a = val(x, sort.k); const b2 = val(y, sort.k); return (a < b2 ? -1 : a > b2 ? 1 : 0) * sort.dir; });
+  const head = (k, label) => (
+    <span style={{ cursor: 'pointer', userSelect: 'none', textDecoration: sort.k === k ? 'underline' : 'none' }}
+          onClick={() => setSort((x) => ({ k, dir: x.k === k ? -x.dir : (k === 'name' || k === 'kind' ? 1 : -1) }))}>
+      {label}{sort.k === k ? (sort.dir > 0 ? ' ▲' : ' ▼') : ''}
+    </span>
+  );
+  const setMany = (list, on) => setExcl((x) => { const n = new Set(x); list.forEach((s) => (on ? n.delete(s) : n.add(s))); return n; });
   const go = async (save) => {
     setBusy(true); setErr('');
     try {
@@ -224,9 +253,34 @@ function Reprice({ rep, money: m, onDone }) {
     setBusy(false);
   };
   const inp = { padding: '4px 6px', width: 70, background: 'var(--bg-primary, #0d1117)', color: 'inherit', border: '1px solid var(--border, #30363d)', borderRadius: 5 };
+  const included = all.filter((s) => !excl.has(s)).length;
   return (
-    <Section title="Change the sizing (no re-run)" note="Every number below is re-priced from the same trades: change a source's risk %, leave a source out, change the scaled view's factor or force the minimum-lot rule. Save keeps it in the report and its PDF.">
-      <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 10 }}>
+    <Section title={`Sources · ${included} of ${all.length} counted`}
+             note="Click a column name to sort (again to reverse). Tick the sources that should count, change any risk %, then Re-price: every number on the page is recomputed from the same trades - no backtest is re-run. Save keeps it in the report and its PDF.">
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+        <input placeholder="Find a source…" value={filter.q} onChange={(e) => setFilter((f) => ({ ...f, q: e.target.value }))} style={{ ...inp, width: 200 }} />
+        {kinds.map((k) => {
+          const on = filter.kinds.includes(k);
+          return <button key={k} className={`btn btn-sm ${on ? 'btn-primary' : 'btn-secondary'}`} style={{ borderColor: KIND_COLOR[k] }}
+                         onClick={() => setFilter((f) => ({ ...f, kinds: on ? f.kinds.filter((x) => x !== k) : [...f.kinds, k] }))}>
+            <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: KIND_COLOR[k], marginRight: 5 }} />{KIND_LABEL[k] || k} ({all.filter((s) => kindOf(s, stats[s]) === k).length})
+          </button>;
+        })}
+        {filter.kinds.length > 0 && <button className="btn btn-sm btn-secondary" onClick={() => setFilter((f) => ({ ...f, kinds: [] }))}>All types</button>}
+        <span style={{ ...muted, fontSize: 12 }}>Shown: </span>
+        <button className="btn btn-sm btn-secondary" onClick={() => setMany(rows.map((x) => x.s), true)}>Count all</button>
+        <button className="btn btn-sm btn-secondary" onClick={() => setMany(rows.map((x) => x.s), false)}>Count none</button>
+      </div>
+      <T head={['', head('name', 'Source'), head('kind', 'Type'), head('n', 'Trades'), head('wr', 'Win %'), head('net', 'Net'), head('pf', 'PF'), head('avg_w', 'Avg win'),
+        head('avg_l', 'Avg loss'), 'Streaks W/L', head('risk', 'Risk % to use'), 'Real risk']}
+         rows={rows.map(({ s, kind, p }) => [
+           <input type="checkbox" checked={!excl.has(s)} onChange={() => setMany([s], excl.has(s))} />,
+           { v: <span title={s} style={{ opacity: excl.has(s) ? 0.45 : 1 }}>{short(s)}</span> }, { v: <KindTag kind={kind} /> },
+           p.n ?? '—', p.wr != null ? `${p.wr}%` : '—', { v: sm(p.net), c: tone(p.net) }, p.pf ?? '—', money(p.avg_w), money(-p.avg_l),
+           p.ws != null ? `${p.ws} / ${p.ls}` : '—',
+           <input type="number" step="0.1" placeholder={String(base[s] ?? '')} value={over[s] ?? ''} onChange={(e) => setOver((o) => ({ ...o, [s]: e.target.value }))} style={inp} />,
+           p.risk_median != null ? `${p.risk_median}% (max ${p.risk_max}%)` : '—'])} />
+      <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 10 }}>
         <label style={{ fontSize: 12, ...muted }}>Scaled view: risk ×<br /><input type="number" step="0.05" value={scale} onChange={(e) => setScale(e.target.value)} style={inp} /></label>
         <label style={{ fontSize: 12, ...muted }}>Minimum lot when the size rounds below it<br />
           <select value={floor} onChange={(e) => setFloor(e.target.value)} style={{ ...inp, width: 170 }}>
@@ -237,17 +291,17 @@ function Reprice({ rep, money: m, onDone }) {
         <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => go(true)}><Save size={13} /> Re-price and save</button>
         {err && <span style={{ color: R, fontSize: 12 }}>{err}</span>}
       </div>
-      <T small maxHeight={300} head={['Source', 'Include', 'Risk % (set)', 'Risk % to use']}
-         rows={srcs.map((s) => [short(s), <input type="checkbox" checked={!excl.has(s)} onChange={() => setExcl((x) => { const n = new Set(x); if (n.has(s)) n.delete(s); else n.add(s); return n; })} />,
-           base[s] ?? '—', <input type="number" step="0.1" placeholder={String(base[s] ?? '')} value={over[s] ?? ''} onChange={(e) => setOver((o) => ({ ...o, [s]: e.target.value }))} style={inp} />])} />
     </Section>
   );
 }
+
+const BOOK = { strategies: 'Strategies only', copy: 'Copy trading only', news: 'News trading only', scalper: 'Scalping bot only', news_scalper: 'News + scalper (news account)' };
 
 export default function PortfolioMoney({ rep }) {
   // the parent keys this component by report id, so a new report starts from its own saved money section
   const [m, setM] = useState(rep.money);
   const [log, setLog] = useState(true);
+  const [filter, setFilter] = useState({ q: '', kinds: [] });
   const views = m?.views || {};
   const paths = m?.paths || {};
   const viewsChart = useMemo(() => {
@@ -263,7 +317,8 @@ export default function PortfolioMoney({ rep }) {
   const fx = paths.fixed || {};
   const months = Object.entries(fx.months || {});
   const weeks = Object.entries(fx.weeks || {});
-  const srcs = Object.entries(m.sources || {}).sort((a, b) => b[1].net - a[1].net);
+  const srcs = Object.entries(m.sources || {}).sort((a, b) => b[1].net - a[1].net)
+    .filter(([s, p]) => (!filter.kinds.length || filter.kinds.includes(kindOf(s, p))) && (!filter.q || short(s).toLowerCase().includes(filter.q.toLowerCase())));
   const third = Math.ceil(weeks.length / 3);
   const chans = rep.meta?.channels || [];
   return (
@@ -273,7 +328,7 @@ export default function PortfolioMoney({ rep }) {
           ['Typical drawdown, reshuffled', mc.live ? `−${mc.live.dd_p50}%` : '—', R, mc.live ? `${mc.live.p_dd50}% chance of 50%+` : ''],
           ['Net at fixed risk', sm(al.net), tone(al.net), `${pct(views.fixed?.return_pct, 0)} on the start`], ['Trades', al.n], ['Win rate', `${al.wr ?? '—'}%`], ['Profit factor', al.pf ?? '—']]} />
       </Section>
-      <Reprice rep={rep} money={m} onDone={setM} />
+      <SourceExplorer rep={rep} money={m} onDone={setM} filter={filter} setFilter={setFilter} />
       <Section title="Three ways of sizing the same trades" right={<label style={{ fontSize: 12 }}><input type="checkbox" checked={log} onChange={(e) => setLog(e.target.checked)} /> log scale</label>}>
         <T head={['View', 'End balance', 'Return', 'Max drawdown', 'Deepest $ drop', 'When', 'Most risk open']}
            rows={['live', 'fixed', 'scaled'].map((k) => [k === 'scaled' ? `${VIEW[k]} (×${m.scale})` : VIEW[k], money(views[k]?.end), { v: pct(views[k]?.return_pct, 0), c: tone(views[k]?.return_pct) },
@@ -307,7 +362,7 @@ export default function PortfolioMoney({ rep }) {
         <T small head={['Week', 'P/L', 'Return', 'Week', 'P/L', 'Return', 'Week', 'P/L', 'Return']}
            rows={Array.from({ length: third }, (_, i) => [0, 1, 2].flatMap((j) => { const w = weeks[i + j * third]; return w ? [w[0].slice(5), { v: sm(w[1][0]), c: tone(w[1][0]) }, { v: pct(w[1][1]), c: tone(w[1][1]) }] : ['', '', '']; }))} />
       </Section>
-      <Section title="Where the profit and the risk came from (fixed risk)" note="Real risk = the median share of the balance a trade actually put at risk once lots were rounded to the broker's step and, where needed, raised to the minimum lot.">
+      <Section title={`Where the profit came from (fixed risk)${filter.kinds.length || filter.q ? ' · filtered' : ''}`} note="Follows the type filter and search above. Real risk (in the Sources table) = the median share of the balance a trade actually put at risk once lots were rounded to the broker's step and, where needed, raised to the minimum lot.">
         <div style={{ height: Math.max(160, 34 * srcs.length) }}>
           <ResponsiveContainer>
             <BarChart data={srcs.map(([s, p]) => ({ k: short(s), v: p.net }))} layout="vertical" margin={{ left: 40 }}>
@@ -315,17 +370,15 @@ export default function PortfolioMoney({ rep }) {
               <YAxis type="category" dataKey="k" tick={{ fontSize: 11 }} width={170} />
               <Tooltip contentStyle={tip} formatter={(v) => money(v)} />
               <ReferenceLine x={0} stroke="#8b949e" />
-              <Bar dataKey="v">{srcs.map(([, p], i) => <Cell key={i} fill={p.net >= 0 ? G : R} />)}</Bar>
+              <Bar dataKey="v">{srcs.map(([s2, p], i) => <Cell key={i} fill={KIND_COLOR[kindOf(s2, p)] || (p.net >= 0 ? G : R)} fillOpacity={p.net >= 0 ? 1 : 0.55} />)}</Bar>
             </BarChart>
           </ResponsiveContainer>
         </div>
-        <T head={['Source', 'Trades', 'Win %', 'Net', 'PF', 'Avg win', 'Avg loss', 'Streaks W/L', 'Risk set', 'Real risk']}
-           rows={srcs.map(([s, p]) => [short(s), p.n, `${p.wr}%`, { v: sm(p.net), c: tone(p.net) }, p.pf ?? '—', money(p.avg_w), money(-p.avg_l), `${p.ws} / ${p.ls}`, `${p.risk_set}%`, `${p.risk_median}% (max ${p.risk_max}%)`])} />
         {Object.keys(m.books || {}).length > 1 && (
           <>
-            <h4 style={{ margin: '14px 0 6px' }}>Strategies alone, copy trading alone</h4>
+            <h4 style={{ margin: '14px 0 6px' }}>Each kind of bot alone</h4>
             <T head={['Book', 'Trades', 'Fixed: end', 'Fixed: max DD', 'Live: max DD', 'Live: when', `Scaled ×${m.scale}: end`, 'Scaled: max DD']}
-               rows={Object.entries(m.books).map(([k, b]) => [k === 'copy' ? 'Copy trading only' : 'Strategies only', b.trades, money(b.fixed?.end), `−${b.fixed?.max_dd_pct}%`, `−${b.live?.max_dd_pct}%`,
+               rows={Object.entries(m.books).map(([k, b]) => [BOOK[k] || k, b.trades, money(b.fixed?.end), `−${b.fixed?.max_dd_pct}%`, `−${b.live?.max_dd_pct}%`,
                  `${b.live?.dd_from || ''} → ${b.live?.dd_to || ''}`, money(b.scaled?.end), `−${b.scaled?.max_dd_pct}%`])} />
           </>
         )}
@@ -352,8 +405,16 @@ export default function PortfolioMoney({ rep }) {
           const x = al.dow[d]; return [d, x[0], x[1], `${(100 * x[0] / Math.max(1, x[0] + x[1])).toFixed(1)}%`, { v: sm(x[2]), c: tone(x[2]) }];
         })} />
       </Section>
-      <Section title="Each strategy and channel on its own (fixed risk)">
-        {srcs.map(([s, p]) => <SourceBlock key={s} s={s} p={p} />)}
+      <Section title={`Each source on its own (fixed risk) · ${srcs.length}`} note="Follows the type filter and search above; click a source to open it.">
+        {srcs.map(([s, p]) => (
+          <details key={s} style={{ marginBottom: 6 }}>
+            <summary style={{ cursor: 'pointer', display: 'flex', gap: 10, alignItems: 'center', padding: '4px 0' }}>
+              <KindTag kind={kindOf(s, p)} /> <b>{short(s)}</b>
+              <span style={{ ...muted, fontSize: 12 }}>{p.n} trades · {p.wr}% won · </span><span style={{ color: tone(p.net), fontSize: 12 }}>{sm(p.net)}</span>
+            </summary>
+            <SourceBlock s={s} p={p} />
+          </details>
+        ))}
       </Section>
       {chans.length > 0 && (
         <Section title="Copy trading: what actually got filled" note="A signal counts only when the price really reached its entry after the message arrived; targets and stops are checked against the bars in the order the price moved.">

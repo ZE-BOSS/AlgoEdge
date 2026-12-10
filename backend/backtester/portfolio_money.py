@@ -285,7 +285,10 @@ def build(trades: list[dict], risk_of: dict, specs: dict, balance: float, start:
     mc = {"live": monte_carlo(seq, balance, mc_runs), "scaled": monte_carlo([(r, p * scale) for r, p in seq], balance, mc_runs)}
     books = {}
     for name, test in (("strategies", lambda t: t.get("kind") == "Strategy"),
-                       ("copy", lambda t: t.get("kind") != "Strategy")):
+                       ("copy", lambda t: t.get("kind") not in ("Strategy", "News", "Scalper")),
+                       ("news", lambda t: t.get("kind") == "News"),
+                       ("scalper", lambda t: t.get("kind") == "Scalper"),
+                       ("news_scalper", lambda t: t.get("kind") in ("News", "Scalper"))):
         sub = [t for t in trades if test(t)]
         if not sub:
             continue

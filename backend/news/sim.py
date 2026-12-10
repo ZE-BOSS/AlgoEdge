@@ -163,13 +163,14 @@ def simulate(ticks: Iterable[tuple[float, float, float]], release_ts: float, r: 
         worst_float = min(worst_float, realised + flo)
         max_lots = max(max_lots, sum(p[2] for p in pos))
     t, bid, ask = last
+    t_end = t if ended else min(t_flat, t)               # when the release was over (the scalper may trade again)
     for s, e, v, *_ in pos:
         realised += ((bid - e) if s == "B" else (e - ask)) * v * contract
         closes["time"] += 1
     rel_spreads.sort()
     return {"pnl": round(realised, 2), "worst_float": round(worst_float, 2), "max_lots": round(max_lots, 2),
             "fills_buy": fills["B"], "fills_sell": fills["S"], "first_side": first_side, "rearmed": rearmed,
-            "closed_by_stop": closes["stop"], "closed_at_time": closes["time"], "ended": ended,
+            "closed_by_stop": closes["stop"], "closed_at_time": closes["time"], "ended": ended, "t_end": t_end,
             "closed_at_trail_end": closes["trail_end"], "closed_at_loss_limit": closes["loss_limit"],
             "move_up": round(hi - (b0 + a0) / 2, 2), "move_down": round((b0 + a0) / 2 - lo, 2),
             "spread_at_place": round(spread_at_place, 3),

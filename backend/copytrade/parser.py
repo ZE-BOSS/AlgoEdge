@@ -289,6 +289,16 @@ _PROMO_LINE = re.compile(
     r"\bDELETE\b[^.!?\n]{0,20}\b(SOON|LINK|MINUTES?|AFTER)\b|\bVIP\s+(LINK|ACCESS|SLOTS?|GROUP|SIGNALS?\s*\?)")
 
 
+# Telegram (or any web) links. A trade signal has no reason to carry one; adverts dressed as signals do
+# ("XAUUSD BUY NOW 2650 SL 2640 TP 2670 ... join t.me/+abc") - XAUUSD Profit Trader posts them and deletes them
+# soon after (10 Dec 2026). With the copy rule skip_signals_with_links an OPEN carrying one is not taken.
+_LINK = re.compile(r"(?:\bt\.me/|\btelegram\.(?:me|dog)/|\btg://|https?://|\bwww\.)", re.IGNORECASE)
+
+
+def has_link(text: str | None) -> bool:
+    return bool(_LINK.search(_plain(text or "")))
+
+
 def _strip_promo(text: str) -> str:
     """The message without its sales lines and sentences (see _PROMO_LINE)."""
     out = []

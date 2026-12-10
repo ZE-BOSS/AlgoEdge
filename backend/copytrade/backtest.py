@@ -114,10 +114,12 @@ async def store_rows_for(channel_id: int, since: datetime) -> list:
 
 
 # ── messages -> signals (pure) ──────────────────────────────────────────────
-def messages_to_signals(msgs: list[dict], only_admins: bool = True, follow: dict | None = None) -> list[Sig]:
+def messages_to_signals(msgs: list[dict], only_admins: bool = True, follow: dict | None = None,
+                        skip_links: bool = True) -> list[Sig]:
     """msgs oldest first: {id, date (ISO), text, reply_to, from_admin}.
-    follow: which follow-up kinds to keep, e.g. {"BREAKEVEN": True, "MOVE_SL": False}."""
-    from backend.copytrade.parser import parse_message
+    follow: which follow-up kinds to keep, e.g. {"BREAKEVEN": True, "MOVE_SL": False}.
+    skip_links: a new signal carrying a link is an advert (the copy rule skip_signals_with_links), as live."""
+    from backend.copytrade.parser import has_link, parse_message
 
     follow = follow or {}
     sigs: dict[int, Sig] = {}
@@ -131,6 +133,8 @@ def messages_to_signals(msgs: list[dict], only_admins: bool = True, follow: dict
         p = parse_message(text)
         t = int(datetime.fromisoformat(m["date"]).timestamp())
         rt = m.get("reply_to")
+        if p.kind == "OPEN" and skip_links and has_link(text):
+            continue
         if p.kind == "OPEN" and p.side and p.sl is not None and not getattr(p, "add_on", False):
             s = Sig(int(m["id"]), t, p.side, p.order_type, p.entry, float(p.sl), [float(x) for x in p.tps],
                     text[:200])
@@ -170,6 +174,7 @@ def settings_from_rules(rules: dict, override: dict | None = None) -> dict:
         "tol_pct": float(rules.get("market_tolerance_pct") if rules.get("market_tolerance_pct") is not None else 0.15),
         "skip_if_tp1_passed": bool(rules.get("skip_if_tp1_passed", True)),
         "only_admins": bool(rules.get("only_admins", True)),
+        "skip_links": bool(rules.get("skip_signals_with_links", True)),
         # how a zone is entered - as the live copier does it (replay.replay_layered)
         "zone_entry": str(rules.get("zone_entry") or "layer"),
         "on_first_fill": str(rules.get("on_first_fill") or "keep"),
@@ -493,7 +498,7 @@ async def run(user_id: str, channel_ids: list[int], days: int = 60, balance: flo
         h = await channel_history(user_id, ch.chat_id, days, refresh=refresh)
         seen, seen_counts = as_seen_live(h["messages"], await store_rows_for(ch.id, start),
                                          float(rules.get("edit_window_minutes") or 60))
-        sigs = messages_to_signals(seen, cfg["only_admins"], cfg["follow"])
+        sigs = messages_to_signals(seen, cfg["only_admins"], cfg["follow"], cfg.get("skip_links", True))
         title = ch.title or str(ch.chat_id)
         caps[title] = cfg["max_open"]
         pairs, rows = [], []
