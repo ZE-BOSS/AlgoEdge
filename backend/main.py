@@ -255,12 +255,23 @@ async def lifespan(app: FastAPI):
             news_engine.start()
         except Exception as e:
             logger.warning(f"News trading not started: {e}")
+        # Scalping Bot: on the same news MT5 account, standing aside around the news engine's releases
+        try:
+            from backend.scalper.engine import scalper_engine
+            scalper_engine.start()
+        except Exception as e:
+            logger.warning(f"Scalping bot not started: {e}")
 
     yield
 
     try:
         from backend.news.engine import news_engine as _ne
         await _ne.stop()
+    except Exception:
+        pass
+    try:
+        from backend.scalper.engine import scalper_engine as _se
+        await _se.stop()
     except Exception:
         pass
 
@@ -403,6 +414,8 @@ app.include_router(_orderflow_routes.router)  # order-flow levels (Databento)
 app.include_router(_portfolio_report_routes.router)  # Portfolio Report: strategies + copy channels on one balance
 from backend.api.routes import news as _news_routes   # noqa: E402
 app.include_router(_news_routes.router)       # News trading: its own MT5 account, grid around high-impact releases
+from backend.api.routes import scalper as _scalper_routes   # noqa: E402
+app.include_router(_scalper_routes.router)    # Scalping Bot: always-on grid on the news account, aside around news
 
 
 # ── Request Logging Middleware ───────────────────────────────────────────────
