@@ -347,7 +347,8 @@ function SettingsTab({ data, rules, setRules, onSaved }) {
               <option value="fixed">Fixed base lot</option><option value="risk">From the account balance</option>
             </select>
           </Field>
-          {rules.sizing === 'risk' && <Field label="Account share at risk (%)"><Num value={rules.risk_pct} onChange={(x) => set('risk_pct', x)} /></Field>}
+          {rules.sizing === 'risk' && <Field label="Account share at risk (%)" hint="what the worst case of all instruments together may cost. 10-25% is the range that survived the backtests; 100% blew both news accounts on CPI, 10 Dec"><Num value={rules.risk_pct} onChange={(x) => set('risk_pct', x)} /></Field>}
+          {rules.sizing === 'risk' && <Field label="Gap allowance (× initial stop)" hint="sizing assumes a stop can fill this many initial stops beyond itself. CPI 10 Dec: $2.40 stops filled $10-13 away (≈ 4-5×). With 'keep both sides' the worst case is counted for both sides"><Num value={rules.gap_slippage_x} onChange={(x) => set('gap_slippage_x', x)} step={0.5} /></Field>}
           <Field label="The other side" hint="keep: both sides stay until the unfilled ones are removed; cancel_first: the first fill removes the other side">
             <select value={rules.opposite} style={input} onChange={(e) => set('opposite', e.target.value)}>
               <option value="keep">Keep both sides</option><option value="cancel_first">First fill removes the other side</option>

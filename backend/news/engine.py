@@ -456,6 +456,21 @@ class NewsEngine:
                     grid_ = grid
             else:
                 grid_ = grid
+            # the account's pending-order limit (Deriv demo: "10033 Orders limit reached" with 3 instruments): keep the
+            # nearest levels of each side that fit instead of sending orders the broker will refuse
+            acc = mt5.account_info() if hasattr(mt5, "account_info") else None
+            lim = int(getattr(acc, "limit_orders", 0) or 0) if acc is not None else 0
+            if lim:
+                free = lim - int(mt5.orders_total() or 0)
+                if free < len(grid_):
+                    per = max(0, free // 2)
+                    keep = []
+                    for side in ("B", "S"):
+                        lv = sorted((x for x in grid_ if x[0] == side), key=lambda x: abs(x[1] - float(q.ask if side == "B" else q.bid)) if q is not None else 0)
+                        keep += lv[:per]
+                    out.append({"note": f"the account allows {lim} pending orders and {lim - free} are in: laying "
+                                        f"{len(keep)} of {len(grid_)} (the nearest {per} per side)"})
+                    grid_ = keep
             for s, p, v in grid_:
                 buy = s == "B"
                 req = {"action": int(mt5.TRADE_ACTION_PENDING),

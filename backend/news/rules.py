@@ -7,7 +7,8 @@ from typing import Any
 # Per-instrument keys: each instrument in `instruments` may set any of these; what it leaves out comes from the
 # top level. Distances are in the instrument's own price units ($ on gold, index points on Nasdaq, price on FX).
 INSTRUMENT_KEYS = ("symbol", "enabled", "levels", "step", "first_offset", "ladder", "custom_lots", "base_lot",
-                   "initial_sl", "trail_distance", "trail_start", "trail_step", "max_spread", "slippage")
+                   "initial_sl", "trail_distance", "trail_start", "trail_step", "max_spread", "slippage",
+                   "gap_slippage_x")
 
 DEFAULT_RULES: dict[str, Any] = {
     "symbol": "XAUUSD",
@@ -21,6 +22,9 @@ DEFAULT_RULES: dict[str, Any] = {
     "sizing": "fixed",              # fixed: base_lot as set | risk: the largest base lot whose worst case fits risk_pct
     "base_lot": 0.01,
     "risk_pct": 100.0,              # share of the news account the worst cases of all instruments together may take
+    "gap_slippage_x": 4.0,          # risk sizing assumes a stop can fill this many initial stops beyond itself: on CPI,
+                                    # 10 Dec 2026, gold jumped $13 in 2 s and $2.40 stops filled $10-13 away. With
+                                    # opposite = keep both sides can lose, so the worst case is counted twice
     # timing
     "lead_seconds": 60,             # orders go in this long before the release
     "cancel_unfilled_after_min": 10,  # unfilled stops are removed this long after the release
@@ -113,6 +117,8 @@ def validate(r: dict) -> list[str]:
         e.append("sizing must be fixed or risk")
     if not 1 <= float(r["risk_pct"]) <= 100:
         e.append("risk_pct must be 1-100")
+    if not 0 <= float(r.get("gap_slippage_x") or 0) <= 20:
+        e.append("gap_slippage_x must be 0-20")
     if not 0 <= float(r.get("max_loss_pct") or 0) <= 100:
         e.append("max_loss_pct must be 0-100 (0 = off)")
     if not 0 <= float(r.get("cluster_minutes") or 0) <= 720:
@@ -166,12 +172,14 @@ def lots(r: dict, base_lot: float, vol_min: float = 0.01, vol_step: float = 0.01
     return out
 
 
-def worst_case_per_side(r: dict, lot_list: list[float], contract: float, slip: float = 0.5) -> float:
-    """Money lost if every level on one side fills and the price then turns straight back through all their stops.
-
-    Conservative on purpose: each position loses its full initial stop plus slippage (in reality the trailing
-    stop has locked profit on the early levels by the time the late ones fill)."""
-    return sum(v * contract * (float(r["initial_sl"]) + slip) for v in lot_list)
+def worst_case_per_side(r: dict, lot_list: list[float], contract: float, slip: float | None = None) -> float:
+    """Money lost if every level fills and the price then gaps straight back through all their stops: each position
+    loses its initial stop plus the gap (`gap_slippage_x` initial stops unless `slip` is given). With opposite = keep
+    both sides can fill and lose in a whipsaw (CPI, 10 Dec 2026), so the worst case is counted for both."""
+    sl = float(r["initial_sl"])
+    gap = sl * float(r.get("gap_slippage_x", 4.0) or 0.0) if slip is None else float(slip)
+    sides = 2 if r.get("opposite") == "keep" else 1
+    return sides * sum(v * contract * (sl + gap) for v in lot_list)
 
 
 def auto_base_lot(r: dict, balance: float, contract: float, vol_min: float, vol_step: float, vol_max: float) -> float:

@@ -51,7 +51,9 @@ def test_lot_ladders_and_sizing():
     assert R.lots(dict(r, ladder="custom", custom_lots=[1, 3]), 0.01) == [0.01, 0.03, 0.03, 0.03, 0.03, 0.03]
     assert R.lots(r, 0.001, vol_min=0.01) == [0.01] * 6          # never below the broker minimum
     wc = R.worst_case_per_side(r, R.lots(r, 0.01), 100)
-    assert wc == pytest.approx(0.14 * 100 * (2.4 + 0.5))
+    assert wc == pytest.approx(0.14 * 100 * (2.4 + 4 * 2.4))                   # the stop plus a 4-stop gap
+    assert R.worst_case_per_side(dict(r, opposite="keep"), R.lots(r, 0.01), 100) == pytest.approx(2 * wc)
+    assert R.worst_case_per_side(r, R.lots(r, 0.01), 100, slip=0.5) == pytest.approx(0.14 * 100 * 2.9)
     base = R.auto_base_lot(dict(r, sizing="risk", risk_pct=50), 1000, 100, 0.01, 0.01, 100)
     assert R.worst_case_per_side(r, R.lots(r, base), 100) <= 500 + 1e-6
     assert R.worst_case_per_side(r, R.lots(r, base + 0.01), 100) > 500
@@ -452,6 +454,12 @@ class _FakeMT5:
     def last_error(self):
         return (1, "ok")
 
+    def account_info(self):
+        return self.NS(limit_orders=getattr(self, "limit", 0), balance=1000.0, equity=1000.0)
+
+    def orders_total(self):
+        return len(self.orders)
+
     def order_send(self, req):
         self.sent.append(req)
         if req["action"] == self.TRADE_ACTION_REMOVE:
@@ -553,6 +561,29 @@ def test_live_pending_prices_clear_the_spread():
     assert buys[0] >= 101.1 and round(buys[1] - buys[0], 2) == 0.3       # moved out, spacing kept
     assert sells == [99.34, 99.64]                                       # already clear: untouched
     assert any("moved buys up" in x["what"] for x in eng.active[1]["log"])
+
+
+def test_live_grid_fits_the_account_order_limit():
+    from backend.news import engine as E
+
+    eng = E.NewsEngine()
+    fake = _FakeMT5(1, lambda f, n: None)
+    fake.limit = 5
+    fake.bid, fake.ask = 99.9, 100.1
+    fake.order(70, 4, 200.0)                                # one order already in from another instrument
+    eng.active[1] = {"log": [], "symbol": "XAUUSD"}
+
+    async def run(fn):
+        return fn(fake)
+    E.T.run, old = run, E.T.run
+    try:
+        spec = {"tick_size": 0.01, "digits": 2, "stops_level": 0, "point": 0.01}
+        grid = [(s, 100.3 + k if s == "B" else 99.7 - k, 0.01) for k in range(4) for s in ("B", "S")]
+        out = asyncio.run(eng._place(1, "XAUUSD", grid, R.merge({}), spec, 1, "CPI"))
+    finally:
+        E.T.run = old
+    assert len(out) == 4 and sorted(x["price"] for x in out if x["side"] == "B") == [100.3, 101.3]
+    assert any("allows 5 pending orders" in x["what"] for x in eng.active[1]["log"])
 
 
 def test_skip_titles_and_blocking():

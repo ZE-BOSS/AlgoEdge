@@ -24,8 +24,8 @@ DEFAULT_RULES: dict[str, Any] = {
     "trail_start": 0.0,             # start trailing once this far in profit
     "trail_step": 0.17,             # move the stop only when it improves by at least this much
     "cooldown_s": 0,                # wait this long after a side is flat before re-laying it
-    "session_start_utc": 12,        # new orders only between these hours (UTC); outside them unfilled orders are
-    "session_end_utc": 21,          #   removed and open positions trail out (start == end: all day)
+    "session_start_utc": 12,        # new grids only between these hours (UTC); outside them the orders already
+    "session_end_utc": 21,          #   working stay, nothing new is laid (start == end: all day)
     "max_spread": 0.5,              # no new orders while the spread is wider than this
     "daily_loss_pct": 20.0,         # stop for the day (close everything) once today's result (open positions
                                     #   included) is this % of the

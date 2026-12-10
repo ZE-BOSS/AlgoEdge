@@ -9,8 +9,9 @@ Mirrors backend/scalper/engine.py so a backtest measures what the live bot does:
     profit, moving only by at least `trail_step`; a stop fills at the tick that crosses it, minus `slip`
   * reopen: a side that has had fills and holds no position is laid again around the new price (the other side
     stays); both: the other side's unfilled orders move with it when it holds nothing
-  * new orders only in session hours and with the spread at most `max_spread`; outside the session unfilled orders
-    are removed and open positions trail out
+  * new grids only in session hours and with the spread at most `max_spread`; outside the session the orders already
+    working stay and fill as usual, only nothing new is laid (the research's session mask - removing the orders at
+    the session end instead turned the +$1,900 NY-hours result into a loss)
   * `pauses` [(from, to) epoch]: news. At `from` everything is closed and removed; nothing is laid until `to`
   * `daily_loss_pct`: the day's result, open positions included, reaches that share of the day's start balance ->
     everything closed, nothing more that UTC day
@@ -58,7 +59,6 @@ def simulate(t, bid, ask, r: dict, balance: float, contract: float = 100.0, slip
     halted_day = None
     blown_at = None
     paused = False
-    out_of_session = True
     grids = 0
     max_open = 0
 
@@ -143,36 +143,29 @@ def simulate(t, bid, ask, r: dict, balance: float, contract: float = 100.0, slip
             continue
         # ── lay / re-lay ──
         h = int(tt // 3600) % 24
-        if not in_session(h):
-            if not out_of_session:
-                orders = {0: [], 1: []}
-                laid, used = [0, 0], [False, False]
-                out_of_session = True
-        else:
-            out_of_session = False
-            if a - b <= max_spread:
-                for s in (0, 1):
-                    if laid[s] and len(orders[s]) < laid[s]:
-                        used[s] = True
-                mid = (a + b) / 2
-                done = [False, False]
-                for s in (0, 1):
-                    if done[s]:
-                        continue
-                    nopen = 0
-                    for p in pos:
-                        if p[0] == s:
-                            nopen += 1
-                    if nopen or (orders[s] and not used[s]) or tt - side_free[s] < cool:
-                        continue
-                    sides = [s]
-                    o = 1 - s
-                    if both and not any(p[0] == o for p in pos):
-                        sides.append(o)
-                    for x in sides:
-                        orders[x] = [mid + off + k * step if x == 0 else mid - off - k * step for k in range(n_lv)]
-                        laid[x], used[x], done[x] = n_lv, False, True
-                    grids += 1
+        if in_session(h) and a - b <= max_spread:
+            for s in (0, 1):
+                if laid[s] and len(orders[s]) < laid[s]:
+                    used[s] = True
+            mid = (a + b) / 2
+            done = [False, False]
+            for s in (0, 1):
+                if done[s]:
+                    continue
+                nopen = 0
+                for p in pos:
+                    if p[0] == s:
+                        nopen += 1
+                if nopen or (orders[s] and not used[s]) or tt - side_free[s] < cool:
+                    continue
+                sides = [s]
+                o = 1 - s
+                if both and not any(p[0] == o for p in pos):
+                    sides.append(o)
+                for x in sides:
+                    orders[x] = [mid + off + k * step if x == 0 else mid - off - k * step for k in range(n_lv)]
+                    laid[x], used[x], done[x] = n_lv, False, True
+                grids += 1
         # ── trail ──
         for p in pos:
             if p[0] == 0:

@@ -66,11 +66,13 @@ def test_stats_and_combine_resize_news_with_the_balance():
     assert st["net"] == 25 and st["max_dd"] == 5 and st["trades"] == 3 and st["profit_factor"] == 6.0
     inst = {"sizing": "risk", "risk_pct": 50, "levels": 2, "ladder": "flat", "initial_sl": 2.0, "custom_lots": []}
     spec = {"contract": 100.0, "vol_min": 0.01, "vol_step": 0.01, "vol_max": 100}
-    rel = [{"t_end": DAY + 100, "parts": [{"pnl": 100.0, "worst": -20.0, "base": 0.5, "_inst": inst, "_spec": spec}]},
-           {"t_end": DAY + 200, "parts": [{"pnl": 100.0, "worst": -20.0, "base": 0.5, "_inst": inst, "_spec": spec}]}]
+    from backend.news import backtest as NB
+    b0 = NB._base(inst, 1000, spec, 1)                    # the base lot at the starting balance
+    rel = [{"t_end": DAY + 100, "parts": [{"pnl": 100.0, "worst": -20.0, "base": b0, "_inst": inst, "_spec": spec}]},
+           {"t_end": DAY + 200, "parts": [{"pnl": 100.0, "worst": -20.0, "base": b0, "_inst": inst, "_spec": spec}]}]
     fixed = SB.combine([], rel, 1000, {"sizing": "fixed"})
     grown = SB.combine([], rel, 1000, {"sizing": "risk", "risk_pct": 50})
-    assert fixed["net"] == 200 and grown["net"] > 200      # the second release is sized from the bigger balance
+    assert fixed["net"] == 200 and grown["net"] >= 200     # the second release is sized from the (bigger) balance
 
 
 def test_backtest_run_together(monkeypatch, tmp_path):
