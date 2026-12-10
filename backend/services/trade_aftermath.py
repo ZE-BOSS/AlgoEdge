@@ -327,7 +327,9 @@ async def sweep(session, *, user_id: str | None = None, lookback_days: int = 30,
     from backend.data.models import Trade, TradeAftermath
 
     since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=lookback_days)
-    q = select(Trade).where(Trade.exit_time.isnot(None), Trade.exit_time >= since)
+    from backend.services.journal_sync import not_external
+    # the strategies' exits only: the other bots' rows have no plan to measure against
+    q = select(Trade).where(Trade.exit_time.isnot(None), Trade.exit_time >= since, not_external(Trade.strategy_id))
     if user_id:
         q = q.where(Trade.user_id == user_id)
     trades = (await session.execute(q.order_by(Trade.exit_time.desc()))).scalars().all()

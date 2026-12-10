@@ -157,8 +157,11 @@ async def get_user_stats(
         logger.warning(f"Could not compute stats from MT5: {e}. Falling back to DB.")
 
     # 2. Compute live from DB trades (Fallback)
+    # this account's trades: the news account's rows (news trading, scalper) are another account's money
     trades_result = await db.execute(
-        select(Trade).where(Trade.user_id == current_user.id, Trade.status == "CLOSED").order_by(Trade.entry_time.asc())
+        select(Trade).where(Trade.user_id == current_user.id, Trade.status == "CLOSED",
+                            ~Trade.strategy_id.like("NEWS%"), ~Trade.strategy_id.like("SCALPER%"))
+        .order_by(Trade.entry_time.asc())
     )
     trades = trades_result.scalars().all()
     

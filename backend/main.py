@@ -255,6 +255,18 @@ async def lifespan(app: FastAPI):
             news_engine.start()
         except Exception as e:
             logger.warning(f"News trading not started: {e}")
+        # Scalping Bot: on the same news MT5 account, standing aside around the news engine's releases
+        try:
+            from backend.scalper.engine import scalper_engine
+            scalper_engine.start()
+        except Exception as e:
+            logger.warning(f"Scalping bot not started: {e}")
+        # Journal: copy trading, news trading and the scalper write no Journal rows of their own - this does
+        try:
+            from backend.services import journal_sync
+            app.state.journal_sync_task = asyncio.create_task(journal_sync.loop(), name="journal-sync")
+        except Exception as e:
+            logger.warning(f"Journal sync not started: {e}")
 
     yield
 
@@ -263,6 +275,14 @@ async def lifespan(app: FastAPI):
         await _ne.stop()
     except Exception:
         pass
+    try:
+        from backend.scalper.engine import scalper_engine as _se
+        await _se.stop()
+    except Exception:
+        pass
+    _js = getattr(app.state, "journal_sync_task", None)
+    if _js is not None:
+        _js.cancel()
 
     if daily_report_task is not None:
         daily_report_task.cancel()
@@ -403,6 +423,8 @@ app.include_router(_orderflow_routes.router)  # order-flow levels (Databento)
 app.include_router(_portfolio_report_routes.router)  # Portfolio Report: strategies + copy channels on one balance
 from backend.api.routes import news as _news_routes   # noqa: E402
 app.include_router(_news_routes.router)       # News trading: its own MT5 account, grid around high-impact releases
+from backend.api.routes import scalper as _scalper_routes   # noqa: E402
+app.include_router(_scalper_routes.router)    # Scalping Bot: always-on grid on the news account, aside around news
 
 
 # ── Request Logging Middleware ───────────────────────────────────────────────

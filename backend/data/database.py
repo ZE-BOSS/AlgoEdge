@@ -62,6 +62,7 @@ async def init_db():
     import backend.copytrade.models  # noqa: F401 — Telegram copy trading
     import backend.groups.models  # noqa: F401 — signal groups (General / VIP / VVIP)
     import backend.news.models  # noqa: F401 — news trading settings, events, journal
+    import backend.scalper.models  # noqa: F401 — scalping bot settings and trades
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

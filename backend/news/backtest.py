@@ -122,7 +122,7 @@ async def run(user_id: str, rules: dict, kinds: list[str], balance: float, sweep
         rows = []
         for ev, ticks in data[sym]:
             res = sim.simulate(ticks, datetime.fromisoformat(ev["time"]).timestamp(), inst_rules, base, spec["contract"],
-                               spec["vol_min"], spec["vol_step"], spec["vol_max"]) if ticks else None
+                               spec["vol_min"], spec["vol_step"], spec["vol_max"], balance=balance) if ticks else None
             rows.append({"key": ev["key"], "kind": ev["kind"], "time": ev["time"], **(res or {"pnl": None})})
         return {"symbol": sym, "base_lot": base, "rows": rows,
                 "summary": sim.summarise([r if r.get("pnl") is not None else None for r in rows], balance),

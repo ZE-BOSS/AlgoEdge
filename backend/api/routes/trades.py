@@ -25,12 +25,17 @@ router = APIRouter(prefix="/api", tags=["trades"])
 async def get_trades(
     symbol: str | None = None,
     status: str | None = None,
+    source: str | None = None,
     limit: int = Query(50, le=500),
     offset: int = 0,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get trade history with optional filters."""
+    """Get trade history with optional filters. `source`: strategy | copy | news | scalper | manual (see
+    backend/services/journal_sync.py - every bot's trades are in the Journal, each under its own source)."""
+    from sqlalchemy import func
+
+    from backend.services.journal_sync import SOURCES, source_filter, source_of
     logger.info(f"Fetching trades for {current_user.email} | symbol={symbol} status={status} limit={limit}")
     query = select(Trade).options(selectinload(Trade.positions)).where(Trade.user_id == current_user.id)
 
@@ -38,8 +43,12 @@ async def get_trades(
         query = query.where(Trade.symbol == symbol)
     if status:
         query = query.where(Trade.status == status)
+    if source in SOURCES:
+        query = query.where(source_filter(Trade.strategy_id, source))
 
-    query = query.order_by(desc(Trade.created_at)).limit(limit).offset(offset)
+    # newest trade first by when it was opened: rows written later (the other bots' Journal sync back-fills a month)
+    # still sit at their own time
+    query = query.order_by(desc(func.coalesce(Trade.entry_time, Trade.created_at)), desc(Trade.id)).limit(limit).offset(offset)
     result = await db.execute(query)
     trades = result.scalars().all()
     logger.info(f"Returning {len(trades)} trades for {current_user.email}")
@@ -71,6 +80,8 @@ async def get_trades(
         "created_at": t.created_at,
         # Journal detail the UI asked for and the API never sent.
         "strategy_id": t.strategy_id,
+        "source": source_of(t.strategy_id),
+        "mt5_account": t.mt5_account,
         "session": t.session,
         "session_close_time": t.session_close_time,
         "duration_seconds": (
@@ -103,6 +114,7 @@ async def get_trades(
 async def get_trades_summary(
     symbol: str | None = None,
     days: int | None = None,
+    source: str | None = None,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -114,7 +126,11 @@ async def get_trades_summary(
     """
     from datetime import timedelta
 
+    from backend.services.journal_sync import SOURCES, source_filter, source_of
+
     q = select(Trade).where(Trade.user_id == current_user.id, Trade.status == "CLOSED")
+    if source in SOURCES:
+        q = q.where(source_filter(Trade.strategy_id, source))
     if symbol:
         q = q.where(Trade.symbol == symbol)
     if days:
@@ -129,7 +145,7 @@ async def get_trades_summary(
             "largest_win": 0.0, "largest_loss": 0.0, "total_pips": 0.0,
             "avg_rr": None, "max_drawdown": 0.0, "max_drawdown_pct": None,
             "balance_start": None, "balance_end": None,
-            "by_symbol": [], "by_strategy": [], "by_session": [],
+            "by_symbol": [], "by_strategy": [], "by_session": [], "by_source": [],
         }
 
     pnls = [t.pnl or 0.0 for t in trades]
@@ -191,6 +207,7 @@ async def get_trades_summary(
         "balance_end": balance_end,
         "by_symbol": _group(lambda t: t.symbol),
         "by_strategy": _group(lambda t: t.strategy_id),
+        "by_source": _group(lambda t: source_of(t.strategy_id)),
         "by_session": _group(lambda t: t.session),
     }
 

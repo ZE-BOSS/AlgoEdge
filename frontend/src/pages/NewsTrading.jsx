@@ -97,6 +97,17 @@ function Num({ value, onChange, step = 'any', min, width = 110 }) {
                 onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} />;
 }
 
+// a comma-separated list, kept as typed while editing and saved as a list when the field loses focus
+function WordList({ value, onChange }) {
+  return <WordListInput key={(value || []).join(', ')} value={value} onChange={onChange} />;
+}
+
+function WordListInput({ value, onChange }) {
+  const [text, setText] = React.useState((value || []).join(', '));
+  return <input style={{ ...input, width: 200 }} value={text} onChange={(e) => setText(e.target.value)}
+                onBlur={() => onChange(text.split(',').map((x) => x.trim()).filter(Boolean))} />;
+}
+
 // the lot ladder, as the server computes it (backend/news/rules.py)
 function multiples(levels, ladder, custom) {
   const n = Number(levels) || 0;
@@ -317,12 +328,26 @@ function SettingsTab({ data, rules, setRules, onSaved }) {
             </select>
           </Field>
           {rules.opposite === 'cancel_first' && (
-            <Field label="After a reversal" hint="once the first side is fully stopped out, lay ONE fresh grid the other way">
+            <Field label="After a reversal" hint="once the first side is stopped out AT A LOSS, lay ONE fresh grid the other way (never after a profitable exit or a hand close)">
               <select value={rules.rearm_after_reversal ? '1' : '0'} style={input} onChange={(e) => set('rearm_after_reversal', e.target.value === '1')}>
                 <option value="0">Nothing more</option><option value="1">One fresh grid the other way</option>
               </select>
             </Field>
           )}
+          <Field label="End of the release" hint="follow the spike only: the first position closed in profit by its trailing stop ends the release - the rest is closed, every order removed, no retracement followed">
+            <select value={rules.end_on_trail_exit === false ? '0' : '1'} style={input} onChange={(e) => set('end_on_trail_exit', e.target.value === '1')}>
+              <option value="1">On the spike's trailing exit</option><option value="0">At flat time (old)</option>
+            </select>
+          </Field>
+          <Field label="Loss limit per release (%)" hint="close everything once the news account's equity is this far below its balance at the start of the release (0 = off)">
+            <Num value={rules.max_loss_pct} onChange={(x) => set('max_loss_pct', x)} />
+          </Field>
+          <Field label="Skip a release within (min)" hint="a release this soon after one already traded is not traded, e.g. the Fed press conference 30 min after the statement (0 = off)">
+            <Num value={rules.cluster_minutes} onChange={(x) => set('cluster_minutes', x)} step={15} />
+          </Field>
+          <Field label="Skip titles containing" hint="comma separated; releases whose title contains any of these are not traded">
+            <WordList value={rules.skip_titles} onChange={(x) => set('skip_titles', x)} />
+          </Field>
           <Field label="Dry run" hint="log what would be done on the live prices, send nothing">
             <select value={rules.dry_run ? '1' : '0'} style={input} onChange={(e) => set('dry_run', e.target.value === '1')}>
               <option value="1">Yes: send nothing</option><option value="0">No: trade the news account</option>
