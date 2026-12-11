@@ -58,6 +58,10 @@ class ScalperEngine:
         self._uid = ""
         self._aside_check = 0.0
         self._sums: dict[tuple, tuple[float, float]] = {}
+        from backend.news.alerts import ScalperAlerts
+        self.alerts = ScalperAlerts()
+        self._notify = True
+        self._summary_at = time.monotonic()
 
     # ── lifecycle ────────────────────────────────────────────────────────────
     def start(self) -> None:
@@ -82,6 +86,21 @@ class ScalperEngine:
         if (state, reason) != (self.state, self.reason):
             self.note(f"{state}: {reason}")
         self.state, self.reason = state, reason
+        if self._notify:
+            try:
+                b = self.broker
+                self.alerts.state(state, reason, None if b is None else ("live" if b.live else "paper"))
+            except Exception as e:  # noqa: BLE001 - an alert never stops the bot
+                logger.warning(f"[SCALP] alert: {e}")
+
+    async def _maybe_summary(self, user_id: str, r: dict, ps: list[dict]) -> None:
+        every = float(r.get("notify_summary_min") or 0)
+        if not self._notify or not self.alerts.summary_due(every):
+            return
+        b = self.broker
+        today = await self.today_pnl(user_id, bool(b and b.live)) if b else None
+        self.alerts.summary(every, today, len(ps), sum(float(p.get("profit") or 0) for p in ps),
+                            None if b is None else ("live" if b.live else "paper"))
 
     async def _settings(self) -> tuple[Any, dict] | None:
         from sqlalchemy import select
@@ -123,6 +142,7 @@ class ScalperEngine:
             return
         row, r = got
         self._uid = row.user_id
+        self._notify = bool(r.get("notify", True))
         want_live = bool(r.get("live"))
         sym = str(r["symbol"])
         if self.broker is not None and (self.broker.live != want_live or self.last.get("symbol") not in (None, sym)):
@@ -239,6 +259,7 @@ class ScalperEngine:
                     self.note(f"laid {n} {'buy' if side == 'B' else 'sell'} stops from {mid:.2f}")
         await self._trail(r, sym, ps, q)
         self._set("trading" if can else "waiting", why)
+        await self._maybe_summary(row.user_id, r, ps)
 
     async def _trail(self, r: dict, sym: str, ps: list[dict], q) -> None:
         trd, trs, tst = float(r["trail_distance"]), float(r["trail_start"]), float(r["trail_step"])
@@ -407,6 +428,7 @@ class ScalperEngine:
                                    pnl=c["pnl"], reason=c["reason"]))
             await s.commit()
         self._sums.clear()
+        self.alerts.closed(closed)
         for c in closed:
             self.side_free[c["side"]] = time.time()
             if c["reason"] == "hand" and r.get("pause_on_hand_close", False) and not self.hand_paused:

@@ -37,6 +37,8 @@ DEFAULT_RULES: dict[str, Any] = {
     "news_after_min": 30,           #   USD release to this long after it (when it is on, its own schedule decides)
     "paper_balance": 500.0,         # the paper book's starting balance
     "contract": 100.0,              # paper: money per 1.0 price move per lot (100 on gold); live uses the broker's
+    "notify": True,                 # Telegram: state changes (news, session, limits, errors) and a summary
+    "notify_summary_min": 60,       # summary of the closes every this many minutes (0 = no summaries)
 }
 
 MODES = ("reopen", "both")
@@ -60,7 +62,7 @@ def validate(r: dict) -> list[str]:
         if float(r[k]) <= 0:
             e.append(f"{k} must be above 0")
     for k in ("trail_start", "trail_step", "cooldown_s", "max_spread", "min_balance", "news_before_min",
-              "news_after_min"):
+              "news_after_min", "notify_summary_min"):
         if float(r[k]) < 0:
             e.append(f"{k} cannot be negative")
     for k in ("session_start_utc", "session_end_utc"):

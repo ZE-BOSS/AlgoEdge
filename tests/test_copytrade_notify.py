@@ -25,12 +25,12 @@ def test_placed_message_names_channel_legs_and_risk():
     assert "Copy trade placed" in m and "Willy Gold Usd" in m
     assert "MARKET 0.05 lots" in m and "runner (no target)" in m
     assert "Risk if stopped: $98.40" in m
-    assert "worst case" in m
+    assert "worst case" not in m              # 11 Dec 2026: concise - sizing notes are not sent
 
 
 def test_skipped_message_gives_reason_and_quote():
     m = notify.signal_message("VIP", _sig(status="SKIPPED", detail="3 signals already open on this channel (max 3)"), [])
-    assert "Signal skipped" in m and "max 3" in m and "SELL GOLD" in m
+    assert "Signal skipped" in m and "max 3" in m and "SELL GOLD" not in m   # no message quote (concise)
 
 
 def test_chatter_and_duplicates_are_silent():
@@ -38,9 +38,19 @@ def test_chatter_and_duplicates_are_silent():
     assert notify.signal_message("X", _sig(kind="INFO", status="IGNORED", detail="already handled"), []) is None
 
 
-def test_follow_up_not_applied_is_reported():
+def test_follow_up_not_applied_is_quiet():
+    # 11 Dec 2026: follow-ups that changed nothing are not sent
     m = notify.signal_message("X", _sig(kind="MOVE_SL", status="IGNORED", detail="move is 5% from the entry - ignored"), [])
-    assert "Stop moved not applied" in m and "5%" in m
+    assert m is None
+
+
+def test_not_real_signals_are_quiet_real_skips_are_sent():
+    for d in ("the message carries a link - an advert, not a signal", "low confidence 0.3",
+              "no symbol in the message", "duplicate of #12 (same XAUUSD BUY)"):
+        assert notify.signal_message("X", _sig(status="SKIPPED", detail=d), []) is None
+    for d in ("XAUUSD: open risk 9% + this trade 9% = 18% would pass the 12% per-instrument cap",
+              "cannot read XAUUSD from MT5 (no price) - the terminal or its bridge is not answering"):
+        assert "Signal skipped" in notify.signal_message("X", _sig(status="SKIPPED", detail=d), [])
 
 
 def test_markdown_in_channel_names_is_escaped():
@@ -56,14 +66,14 @@ def test_order_events_fill_close_and_breakeven():
     text = "\n".join(lines)
     assert "Leg 1 filled" in text
     assert "Leg 2 closed - take profit @ 4095.00, P&L +$31.50" in text
-    assert "Leg 3 stop to breakeven: 4120.00 -> 4108.00" in text
+    assert "Leg 3 stop to breakeven: 4108.00" in text
 
 
 def test_order_events_cancel_and_added_leg():
     snap = notify.snapshot([_o(1, 1, "PENDING")])
     after = [_o(1, 1, "CANCELLED", detail="placed | expired"), _o(9, 1, "OPEN", "MARKET")]
     text = "\n".join(notify.order_events(snap, after, {}))
-    assert "Leg 1 order removed (expired)" in text and "Leg 1 added: MARKET" in text
+    assert "order removed" not in text and "Leg 1 added: MARKET" in text   # expiries are quiet
 
 
 def test_round_message_total_and_silence():
@@ -148,8 +158,7 @@ def test_edit_with_a_failed_change_is_flagged():
 def test_edit_not_applied_says_why():
     sig = _sig(edited=True, status="IGNORED", actions=[],
                detail="edit of a skipped signal, too late to take it")
-    m = notify.signal_message("X", sig, [])
-    assert "not applied" in m and "too late" in m
+    assert notify.signal_message("X", sig, []) is None          # quiet since 11 Dec 2026
 
 
 def test_cosmetic_edits_stay_silent():

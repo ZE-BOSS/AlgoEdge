@@ -48,6 +48,16 @@ KIND_LABEL = {
 DEAL_REASON = {0: "closed manually", 1: "closed from the phone app", 2: "closed from the web terminal",
                3: "closed by the bot", 4: "stop loss", 5: "take profit", 6: "stop out (margin)"}
 QUIET_IGNORED = ("not a signal", "already handled", "information only", "unknown channel")
+# Skips that mean "this was not a real signal" - no phone buzz (11 Dec 2026: adverts with links, chatter and
+# duplicates were reported one by one). A real signal skipped for a real reason (risk cap, MT5 not answering,
+# market closed, stale stop, too many open) is still reported.
+QUIET_SKIPS = ("carries a link", "low confidence", "no symbol in the message", "duplicate of",
+               "is not in the allowed symbols", "not a signal")
+
+
+def quiet_skip(detail: str) -> bool:
+    d = (detail or "").lower()
+    return any(q in d for q in QUIET_SKIPS)
 
 
 def esc(v: Any) -> str:
@@ -89,7 +99,6 @@ def signal_message(channel: str, sig: Any, orders: list[Any], digits: int = 2) -
     detail = getattr(sig, "detail", "") or ""
     acts = [a for a in (getattr(sig, "actions", None) or []) if a]
     what = " ".join(x for x in (pd.get("side"), pd.get("symbol")) if x) or "signal"
-    quote = esc((getattr(sig, "text", "") or "").strip().replace("\n", " ")[:160])
 
     if getattr(sig, "edited", False):
         return edit_message(channel, sig, what)
@@ -113,7 +122,7 @@ def signal_message(channel: str, sig: Any, orders: list[Any], digits: int = 2) -
             risk = next((a.split("risk ")[-1] for a in acts if "risk $" in a), None)
             if risk:
                 lines.append(f"Risk if stopped: {esc(risk)}")
-            notes = [a[6:] for a in acts if a.startswith("note:")][:3]
+            notes = [a[6:] for a in acts if a.startswith("note:") and "sized down" in a][:1]
             lines += [f"_{esc(n)}_" for n in notes]
             if detail.startswith("replaced"):
                 lines.insert(2, f"Edit: {esc(detail.split(':')[0][len('replaced '):].strip('()'))}")
@@ -122,8 +131,9 @@ def signal_message(channel: str, sig: Any, orders: list[Any], digits: int = 2) -
                     lines.insert(3, "Old trade: " + "; ".join(esc(a) for a in closed))
             return "\n".join(lines)
         if status == "SKIPPED":
-            return "\n".join([_header("⏭️", "Signal skipped", channel), esc(what),
-                              f"Why: {esc(detail)}", f"\"{quote}\""])
+            if quiet_skip(detail):
+                return None
+            return "\n".join([_header("⏭️", "Signal skipped", channel), esc(what), f"Why: {esc(detail)}"])
         if status == "ERROR":
             refusals = [a for a in acts if "FAILED" in a][:4]
             return "\n".join([_header("❌", "Copy trade failed", channel), esc(what), f"Why: {esc(detail)}"]
@@ -136,9 +146,8 @@ def signal_message(channel: str, sig: Any, orders: list[Any], digits: int = 2) -
     if status in ("EXECUTED", "DRY_RUN"):
         return "\n".join([_header("🔧", f"{label} applied", channel)] + [f"  {esc(a)}" for a in acts[:6]])
     if status == "IGNORED":
-        if any(q in detail for q in QUIET_IGNORED) or kind in ("NONE", "", None):
-            return None
-        return "\n".join([_header("ℹ️", f"{label} not applied", channel), f"Why: {esc(detail)}", f"\"{quote}\""])
+        # 11 Dec 2026: a follow-up that changed nothing ("TP1 hit", account-management posts) is not worth a buzz
+        return None
     if status == "ERROR":
         return "\n".join([_header("❌", f"{label} failed", channel), f"Why: {esc(detail)}"])
     return None
@@ -168,10 +177,7 @@ def edit_message(channel: str, sig: Any, what: str) -> str | None:
     if status == "ERROR":
         return "\n".join([_header("❌", "Signal edited - update failed", channel), esc(what),
                            f"Why: {esc(detail)}", f"Now reads: \"{quote}\""])
-    if status in ("IGNORED", "SKIPPED") and detail and not any(q in detail for q in QUIET_EDITS):
-        return "\n".join([_header("ℹ️", "Signal edited - not applied", channel), esc(what),
-                           f"Why: {esc(detail)}", f"Now reads: \"{quote}\""])
-    return None
+    return None                       # an edit that changed nothing traded: quiet (11 Dec 2026)
 
 
 # ── order changes in one monitor round ──────────────────────────────────────
@@ -193,9 +199,6 @@ def order_events(before: dict[int, tuple], rows: list[Any], closed: dict[int, di
         was, old_sl, _ = prev
         if was == "PENDING" and r.status == "OPEN":
             out.append(f"✅ Leg {r.leg} filled: {r.volume:g} lots @ {fmt_price(r.entry, digits)}")
-        elif was in ("PENDING", "PAPER_PENDING") and r.status == "CANCELLED":
-            why = (r.detail or "").split("|")[-1].strip() or "cancelled"
-            out.append(f"🚫 Leg {r.leg} order removed ({esc(why)})")
         elif was in ("OPEN", "PENDING") and r.status == "CLOSED":
             c = closed.get(r.id) or {}
             how = c.get("reason") or "closed"
@@ -204,8 +207,9 @@ def order_events(before: dict[int, tuple], rows: list[Any], closed: dict[int, di
             out.append(f"{icon} Leg {r.leg} closed - {esc(how)}{at}, P&L {money(c.get('net'))}")
         if r.status == "OPEN" and old_sl is not None and r.sl is not None and abs((r.sl or 0) - old_sl) > 1e-9:
             be = r.entry is not None and abs(r.sl - r.entry) <= abs(r.entry) * 0.0002
-            out.append(f"🔒 Leg {r.leg} stop {'to breakeven' if be else 'moved'}: "
-                       f"{fmt_price(old_sl, digits)} -> {fmt_price(r.sl, digits)}")
+            if be or (r.entry is not None and (r.sl - r.entry) * (1 if (r.side or "BUY") == "BUY" else -1) > 0):
+                # breakeven / profit locked: worth knowing; an ordinary trail step is not
+                out.append(f"🔒 Leg {r.leg} stop {'to breakeven' if be else 'locks profit'}: {fmt_price(r.sl, digits)}")
     return out
 
 

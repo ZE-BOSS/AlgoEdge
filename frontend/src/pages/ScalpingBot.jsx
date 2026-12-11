@@ -211,6 +211,12 @@ export default function ScalpingBot() {
             <Field label="News Trading off: aside from (min before)"><Num value={rules.news_before_min} onChange={(x) => set('news_before_min', x)} width={70} /></Field>
             <Field label="… to (min after)"><Num value={rules.news_after_min} onChange={(x) => set('news_after_min', x)} width={70} /></Field>
             <Field label="Paper balance"><Num value={rules.paper_balance} onChange={(x) => set('paper_balance', x)} width={90} /></Field>
+            <Field label="Telegram alerts" hint="state changes only: news, session, limits, errors - and a summary of the closes">
+              <select value={rules.notify === false ? '0' : '1'} style={input} onChange={(x) => set('notify', x.target.value === '1')}>
+                <option value="1">On</option><option value="0">Off</option>
+              </select>
+            </Field>
+            <Field label="Summary every (min)" hint="only sent when something closed (0 = no summaries)"><Num value={rules.notify_summary_min} onChange={(x) => set('notify_summary_min', x)} step={15} width={70} /></Field>
           </div>
         </Section>
       )}

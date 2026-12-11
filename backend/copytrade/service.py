@@ -249,13 +249,31 @@ class CopyTradeService:
         spec = await mt5ops.symbol_spec(sym)
         q = await mt5ops.quote(sym)
         if not spec or not q:
-            return None, f"no price/spec for {sym}"
+            return None, (f"cannot read {sym} from MT5 (no {'price' if not q else 'symbol info'}) - "
+                          f"the terminal or its bridge is not answering")
         if spec.get("trade_mode") in (0, 3):
             return None, f"{sym} is closed to new trades at the broker"
         bal = await mt5ops.balance()
         plan = build_open_plan(pd, q, spec, bal, rules, sym)
         plan._spec = spec  # type: ignore[attr-defined]
         return plan, None if plan.ok else plan.reason
+
+    async def _fit_to_room(self, pd: dict, rules: dict, plan, balance: float, cap: float):
+        """(a smaller plan that fits the per-instrument cap, note) or (None, why not)."""
+        from backend.risk.exposure import room_left, symbol_open_risk
+        try:
+            open_risk, _ = await symbol_open_risk(plan.symbol)
+        except Exception as e:  # noqa: BLE001
+            return None, f"could not read the open risk ({e})"
+        room = room_left(open_risk, balance, cap)
+        if balance <= 0 or room <= 0:
+            return None, "no room left under the cap"
+        pct = room / balance * 100.0 * 0.995
+        small, why = await self.plan_for(pd, {**rules, "risk_pct": pct, "min_lot_floor": False})
+        if small is None or not small.ok or float(small.risk_dollars or 0) > room + 1e-6:
+            return None, f"even the smallest size does not fit the ${room:.2f} left ({why or 'below the min lot'})"
+        return small, (f"sized down to ${small.risk_dollars:.2f} ({small.risk_dollars / balance * 100:.1f}%) to fit "
+                       f"the {cap:g}% per-instrument cap (${open_risk:.2f} already at risk on {plan.symbol})")
 
     async def _open(self, s, sig, ch, pd, rules, dry) -> None:
         from backend.copytrade.parser import has_link
@@ -321,12 +339,18 @@ class CopyTradeService:
             from backend.risk.exposure import room_for, user_symbol_cap
             cap = await user_symbol_cap(sig.user_id)
             if cap > 0:
-                ok_room, why_room = await room_for(plan.symbol, float(plan.risk_dollars or 0),
-                                                   float(await mt5ops.balance() or 0), cap)
+                bal_now = float(await mt5ops.balance() or 0)
+                ok_room, why_room = await room_for(plan.symbol, float(plan.risk_dollars or 0), bal_now, cap)
                 if not ok_room:
-                    sig.status, sig.detail = "SKIPPED", why_room
-                    sig.actions = [f"plan: {plan.to_dict()}"]
-                    return
+                    # 11 Dec 2026: skipping every signal while another trade was open on the instrument
+                    # meant nothing was copied. Take it smaller instead, in the room the cap leaves.
+                    smaller, note = await self._fit_to_room(pd, rules, plan, bal_now, cap)
+                    if smaller is None:
+                        sig.status, sig.detail = "SKIPPED", why_room + (f" - {note}" if note else "")
+                        sig.actions = [f"plan: {plan.to_dict()}"]
+                        return
+                    plan = smaller
+                    plan.notes.insert(0, note)
         sig.symbol = plan.symbol
         spec = plan._spec  # type: ignore[attr-defined]
         acts = [f"{plan.side} {plan.order_type} {plan.symbol} @ {plan.entry:g} SL {plan.sl:g} "

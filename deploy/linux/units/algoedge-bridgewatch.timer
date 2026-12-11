@@ -1,0 +1,11 @@
+# Every minute: restart a bridge that is running but not listening.
+[Unit]
+Description=AlgoEdge MT5 bridge watchdog (every minute)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=60s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
