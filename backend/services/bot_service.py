@@ -1797,7 +1797,9 @@ class BotService:
                                     # Shared per-instrument cap (4 Dec 2026): the bot's own caps only see the
                                     # bot's trades; this one reads MT5 - copy trades, pending orders and manual
                                     # trades included - so gold sources cannot stack past the cap together.
-                                    _sym_cap = float(getattr(config.risk, "max_symbol_open_risk_pct", 0) or 0)
+                                    from backend.risk.exposure import effective_cap as _eff_cap
+                                    _sym_cap = _eff_cap(getattr(config.risk, "max_symbol_open_risk_pct", None),
+                                                        getattr(config.risk, "max_risk_hard_cap_pct", None), 10.0)
                                     if approved and _sym_cap > 0 and tp_levels:
                                         from backend.risk.exposure import room_for
                                         from backend.risk.position_sizer import open_risk_dollars as _ord

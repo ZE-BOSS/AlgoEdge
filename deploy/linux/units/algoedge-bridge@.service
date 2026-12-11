@@ -3,7 +3,10 @@
 [Unit]
 Description=AlgoEdge MT5 bridge (%i)
 After=algoedge-mt5@%i.service
-Wants=algoedge-mt5@%i.service
+# 11 Dec 2026: MT5 restarted itself (an update) at 06:30; its Wine server went with it and the bridge was left
+# running but deaf - every copied signal said "no price/spec for XAUUSD" for 3 hours. BindsTo stops the bridge
+# with the terminal, and the terminal's Upholds= starts it again once the terminal is back.
+BindsTo=algoedge-mt5@%i.service
 
 [Service]
 User=algoedge

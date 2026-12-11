@@ -34,6 +34,13 @@ echo "   at $(git -C "$GIT" log -1 --format='%h %s')"
 # (a retired strategy) do not linger; local-only state never lives in src.
 rsync -a --delete --exclude .git --exclude node_modules --exclude '.env' "$GIT/" "$SRC/"
 
+# The systemd units (setup_server.sh installed them once; changes to them now ship with every update).
+# daemon-reload only: running terminals are not restarted by this.
+echo "== systemd units"
+install -m644 "$SRC"/deploy/linux/units/*.service "$SRC"/deploy/linux/units/*.timer /etc/systemd/system/ 2>/dev/null || true
+systemctl daemon-reload
+systemctl enable --now algoedge-bridgewatch.timer 2>/dev/null || true
+
 echo "== demo"
 bash "$SRC/deploy/linux/add_instance.sh" demo 8001 18811 1
 echo "== live"

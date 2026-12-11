@@ -1,0 +1,7 @@
+# One pass of deploy/linux/bridge_watch.sh (see algoedge-bridgewatch.timer).
+[Unit]
+Description=AlgoEdge MT5 bridge watchdog
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/algoedge/src/deploy/linux/bridge_watch.sh

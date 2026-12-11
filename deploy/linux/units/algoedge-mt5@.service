@@ -3,6 +3,8 @@
 Description=AlgoEdge MT5 terminal (%i)
 After=algoedge-xvfb@%i.service
 Requires=algoedge-xvfb@%i.service
+# keep this terminal's bridge running whenever the terminal is (see algoedge-bridge@.service)
+Upholds=algoedge-bridge@%i.service
 
 [Service]
 User=algoedge

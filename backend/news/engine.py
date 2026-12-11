@@ -72,6 +72,8 @@ class NewsEngine:
         self.halt: str | None = None             # set once the release must end everywhere (loss limit)
         self.next_release: dict | None = None    # what the scheduler will trade next: {key, title, time, t_place}
         self._skipped: set[str] = set()          # releases already recorded as skipped
+        self._reminded: dict[str, set[int]] = {}  # release key -> reminder marks sent (alerts.py)
+        self._rep: dict[str, dict] = {}          # release key -> {"placed": {symbol: text}} for the placed alert
 
     # ── lifecycle ────────────────────────────────────────────────────────────
     def start(self) -> None:
@@ -185,6 +187,10 @@ class NewsEngine:
             logger.exception(f"[NEWS] resume failed: {e}")
         while True:
             try:
+                await self._remind()
+            except Exception as e:  # noqa: BLE001 - a reminder must never stop the scheduler
+                logger.warning(f"[NEWS] reminder: {e}")
+            try:
                 got = await self._settings()
                 if not got:
                     self.next_release = None
@@ -221,6 +227,68 @@ class NewsEngine:
                 logger.warning(f"[NEWS] keep-alive: {e}")
             await asyncio.sleep(15)
 
+    # ── alerts (alerts.py) ───────────────────────────────────────────────────
+    async def _remind(self) -> None:
+        """30 / 15 / 10 / 5 minute reminders of the releases the settings select, News Trading on or off."""
+        from sqlalchemy import select
+
+        from backend.data.database import async_session
+        from backend.news import alerts as A
+        from backend.news.models import NewsSettings
+
+        async with async_session() as s:
+            row = (await s.execute(select(NewsSettings).order_by(NewsSettings.enabled.desc()))).scalars().first()
+        if row is None:
+            return
+        rules = R.merge(row.rules)
+        for ev in await calendar.upcoming(await self._custom(row.user_id), days=1):
+            left = A.minutes_to(ev)
+            if left > max(A.REMIND_MIN) or left <= 0:
+                continue
+            if not (calendar.selected(ev["kind"], rules.get("events")) or ev.get("source") == "manual"):
+                continue
+            mark = A.due_reminder(left, self._reminded.setdefault(ev["key"], set()))
+            if mark is None:
+                continue
+            skip = await self.skip_reason(row.user_id, rules, ev) if row.enabled else None
+            A.alerts.post(A.reminder_message(ev, mark, bool(row.enabled), rules, skip))
+        A.prune(self._reminded)
+
+    async def _placed_alert(self, ev: dict, at: datetime) -> None:
+        from backend.news import alerts as A
+
+        await asyncio.sleep(max(0.0, (at - datetime.now(UTC)).total_seconds()))
+        rep = self._rep.get(ev["key"]) or {}
+        if not rep.get("sent"):
+            rep["sent"] = True
+            A.alerts.post(A.placed_message(ev, dict(rep.get("placed") or {})))
+
+    async def _result_alert(self, ev: dict, ids: list[int]) -> None:
+        from backend.data.database import async_session
+        from backend.news import alerts as A
+        from backend.news.models import NewsRun
+
+        results: dict[str, float | None] = {}
+        notes: dict[str, str] = {}
+        async with async_session() as s:
+            for rid in ids:
+                row = await s.get(NewsRun, rid)
+                if row is None:
+                    continue
+                results[row.symbol] = row.pnl if row.status in ("done", "stopped", "error") else None
+                n = (row.note or "").replace("ended: ", "")
+                if row.status in ("skipped", "error") or (n and n != "flat time"):
+                    notes[row.symbol] = n[:80]
+        if not any(v is not None for v in results.values()) and not results:
+            return
+        bal = None
+        try:
+            st = await T.status(10)
+            bal = st.get("balance") if st.get("connected") else None
+        except Exception:  # noqa: BLE001
+            pass
+        A.alerts.post(A.result_message(ev, results, bal, notes))
+
     # ── one release ──────────────────────────────────────────────────────────
     async def _save(self, run_id: int, **fields) -> None:
         from backend.data.database import async_session
@@ -238,6 +306,11 @@ class NewsEngine:
         a = self.active.get(run_id)
         if a is not None:
             a["log"].append({"t": datetime.now(UTC).isoformat(timespec="seconds"), "what": what})
+            key = (a.get("event") or {}).get("key")
+            if key and what.startswith(("skipped", "grid laid", "dry run: would place", "the account allows")):
+                placed = self._rep.setdefault(key, {}).setdefault("placed", {})
+                placed[a["symbol"]] = (placed.get(a["symbol"], "") + "; " if what.startswith("grid") and
+                                       placed.get(a["symbol"]) else "") + what
         logger.info(f"[NEWS] #{run_id} {a['symbol'] if a else ''}: {what}")
 
     async def _spec(self, symbol: str) -> dict | None:
@@ -266,18 +339,37 @@ class NewsEngine:
             if left:
                 await self._record_skip(user_id, rules, ev, f"{left} news position(s) from an earlier release are still "
                                                             f"open on the news account")
+                from backend.news import alerts as A
+                A.alerts.post(f"⏭️ *{A.esc(ev.get('title') or ev['kind'])}: not traded*\n"
+                              f"{left} news position(s) from an earlier release are still open")
                 return []
         guard = None
         st = await T.status()
         pct = float(rules.get("max_loss_pct") or 0)
         if not dry and pct > 0 and st.get("connected") and st.get("balance"):
             guard = asyncio.create_task(self._loss_guard(float(st["balance"]), pct), name="news-loss-guard")
+        self._rep[ev["key"]] = {"placed": {}}
+        t_place = datetime.fromisoformat(ev["time"]) - timedelta(seconds=int(rules["lead_seconds"]))
+        placed_alert = asyncio.create_task(self._placed_alert(ev, t_place + timedelta(seconds=60)),
+                                           name="news-placed-alert")
         try:
             ids = await asyncio.gather(*(self.trade_instrument(user_id, i, ev) for i in insts), return_exceptions=True)
         finally:
             if guard:
                 guard.cancel()
-        return [x for x in ids if isinstance(x, int)]
+        out = [x for x in ids if isinstance(x, int)]
+        try:
+            if not placed_alert.done():           # the release ended inside the first minute: send it now
+                placed_alert.cancel()
+                rep = self._rep.get(ev["key"]) or {}
+                if rep.get("placed") and not rep.get("sent"):
+                    from backend.news import alerts as A
+                    A.alerts.post(A.placed_message(ev, dict(rep["placed"])))
+            await self._result_alert(ev, out)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[NEWS] result alert: {e}")
+        self._rep.pop(ev["key"], None)
+        return out
 
     async def _open_news_positions(self) -> int:
         got = await T.call("positions_get")

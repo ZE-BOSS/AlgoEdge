@@ -84,8 +84,19 @@ async def room_for(symbol: str, new_risk: float, balance: float, cap_pct: float)
     return ok, why
 
 
+def effective_cap(symbol_cap: float | None, hard_cap: float | None, default: float) -> float:
+    """The per-instrument cap actually applied: Settings -> Risk max_symbol_open_risk_pct (its default if never
+    saved), but never below the max_risk_hard_cap_pct the user set (11 Dec 2026: hard cap 12%, the instrument cap
+    was left at its 10% default, and a 10.4% single signal on a flat XAUUSD was refused). 0 in the symbol cap = off."""
+    sc = float(default if symbol_cap is None else symbol_cap)
+    if sc <= 0:
+        return 0.0
+    hc = float(hard_cap or 0)
+    return max(sc, hc)
+
+
 async def user_symbol_cap(user_id: str) -> float:
-    """The user's Settings -> Risk max_symbol_open_risk_pct (the default if never saved)."""
+    """The per-instrument cap for this user (see effective_cap)."""
     from sqlalchemy import select
 
     from backend.core.config_schema import RiskParams
@@ -97,9 +108,15 @@ async def user_symbol_cap(user_id: str) -> float:
         async with async_session() as s:
             row = (await s.execute(select(UserConfigModel).where(UserConfigModel.user_id == user_id))).scalars().first()
         if row and row.config_json:
-            v = (json.loads(row.config_json).get("risk") or {}).get("max_symbol_open_risk_pct")
-            if v is not None:
-                return float(v)
+            risk = json.loads(row.config_json).get("risk") or {}
+            return effective_cap(risk.get("max_symbol_open_risk_pct"), risk.get("max_risk_hard_cap_pct"), default)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[EXPOSURE] could not read the per-instrument cap ({e}) - using {default}%")
     return default
+
+
+def room_left(open_risk: float, balance: float, cap_pct: float) -> float:
+    """Money that can still be risked on the instrument under the cap."""
+    if cap_pct <= 0 or balance <= 0:
+        return float("inf")
+    return max(0.0, balance * cap_pct / 100.0 - max(0.0, open_risk))
