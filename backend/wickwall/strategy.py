@@ -82,6 +82,18 @@ PROFILE_RULES = {
 }
 
 
+# Where WICKWALL v2 (the tested rules) differs from the plan Chris described for his own zone wick-rejection trading.
+# Shown on the page so the difference is a choice, not a surprise. Nothing here changes how the strategy trades.
+PLAN_DIFFERENCES = [
+    "Zones: your plan marks 4H/daily and 15m zones. WICKWALL maps yesterday/last week high-low and 4H multi-touch "
+    "zones for gold, and 1H/4H first-reaction zones for US Tech; it maps no 15m zones. Add your own on the chart.",
+    "A+: here A+ means a 5m pattern confirming the 15m one. In your plan A+ is a reversal at a daily zone (swing).",
+    "Gold: no entries 08:00-14:00 Lagos; that window lost money in the test.",
+    "US Tech: only with the daily trend unless A+, and no entries before 08:00 Lagos.",
+    "Targets: TP1 is a fixed 0.5R (gold) or 0.75R (US Tech); only the runner goes to the next zone.",
+]
+
+
 def canonical(symbol: str) -> str | None:
     if symbol in PROFILES:
         return symbol

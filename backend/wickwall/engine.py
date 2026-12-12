@@ -4,17 +4,21 @@ backend/wickwall/engine.py - the Manual Trading loop (every 60 s).
 1. Scan gold and US Tech: zones (the algorithm's, minus the ones the trader rejected, plus the trader's own) and any
    setup confirmed on the newest closed bar. Valid setups are stored and alerted once on Telegram.
 2. Zone alerts: the first 15m candle that reaches one of the trader's agreed zones (at most once per zone per 2 h).
-3. Trades placed on the page: when price reaches TP1, close half and move the stop to breakeven + spread.
+3. Trades placed on the page come as two positions (a TP1 trade and a runner). When the TP1 trade closes at its
+   target (the broker takes it), the runner's stop moves to breakeven + spread.
 4. Journal: every gold / US Tech position on the account, from the page or opened by hand in MT5 (magic 0), gets a
    journal row with the entry rule check; when it closes, the result, the exit check, and a request for the reason
    if it was closed by hand.
 5. Morning brief at the configured UTC time on weekdays: price, trend, the nearest zones and today's news.
 
-Alerts follow the platform rule: concise, only when something happened.
+Alerts follow the platform rule: concise, only when something happened. Market alerts (setups, zone reached, the
+morning brief) are the same on every server, so only one server sends them: WICKWALL_ALERT_SERVER (default "live").
+Journal alerts are about this server's own account and are sent by each server.
 """
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from datetime import datetime, timezone
 
@@ -30,6 +34,26 @@ from backend.wickwall.core import Zone
 logger = get_logger(__name__)
 UTC = timezone.utc
 EVERY_S = 60
+
+
+def server_name() -> str:
+    """This server's name (demo, live, ...), as the deploy sets it."""
+    n = os.getenv("ALGOEDGE_SERVER_ROLE") or os.getenv("ALGOEDGE_INSTANCE") or ""
+    if not n:
+        try:
+            from backend.services.signal_sync import _instance_name
+            n = _instance_name()
+        except Exception:
+            n = ""
+    return n.strip().lower()
+
+
+def sends_market_alerts() -> bool:
+    """Setups, zone alerts and the morning brief come from one server only. A server with no name (a dev machine)
+    sends them, so local testing still sees alerts."""
+    want = (os.getenv("WICKWALL_ALERT_SERVER") or "live").strip().lower()
+    me = server_name()
+    return not me or me == want
 
 
 def _server_offset_s() -> int:
@@ -80,6 +104,7 @@ class WickwallEngine:
         self.last: dict[str, dict] = {}          # symbol -> last scan summary (for the page)
         self.last_error: str | None = None
         self._zone_alerted: dict[str, float] = {}
+        self._be_failed: set[int] = set()
 
     def start(self):
         if self._task is None or self._task.done():
@@ -125,9 +150,10 @@ class WickwallEngine:
                     await self._symbol(st, sym)
                 except Exception as e:
                     logger.warning(f"[WICKWALL] {sym}: {e}")
+            await self._journal(st)          # first, so a TP1 trade that just closed is known to _manage
             await self._manage(st)
-            await self._journal(st)
-            await self._brief_if_due(st)
+            if sends_market_alerts():
+                await self._brief_if_due(st)
 
     async def zones_for(self, user_id: str, sym: str):
         from backend.data.database import async_session
@@ -155,12 +181,12 @@ class WickwallEngine:
                                      grade=sig["grade"], valid=sig["valid"], payload=sig, alerted=False)
                 s.add(row)
                 await s.commit()
-                if st.alerts and sig["valid"]:
+                if st.alerts and sig["valid"] and sends_market_alerts():
                     await _send(signal_message(sym, sig))
                     row.alerted = True
                     await s.commit()
         # price reached one of the trader's zones (the "agreed" list)
-        if st.alerts:
+        if st.alerts and sends_market_alerts():
             m15 = sc["frames"][900]
             hi, lo = float(m15.h.values[-1]), float(m15.l.values[-1])
             for z in zone_dicts(rows):
@@ -171,30 +197,41 @@ class WickwallEngine:
                                 f"Watching for the 15m confirmation.")
 
     async def _manage(self, st):
-        """TP1 on page trades: half off, stop to breakeven + spread."""
+        """Runner trades: once their TP1 trade has closed at TP1 (or price is past TP1), stop to breakeven + spread.
+        A TP1 trade you closed by hand does not move the runner's stop."""
         from backend.data.database import async_session
         from backend.wickwall.models import WickwallTrade
         async with async_session() as s:
             rows = list((await s.execute(select(WickwallTrade).where(
                 WickwallTrade.user_id == st.user_id, WickwallTrade.status == "OPEN", WickwallTrade.source == "platform",
-                WickwallTrade.tp1_done.is_(False)))).scalars().all())
+                WickwallTrade.leg == "runner", WickwallTrade.tp1_done.is_(False)))).scalars().all())
             for t in rows:
                 if not t.tp1 or not t.ticket:
                     continue
-                tk = await L.tick(t.symbol)
-                if not tk:
+                sib = None
+                if t.group_id:
+                    sib = (await s.execute(select(WickwallTrade).where(
+                        WickwallTrade.group_id == t.group_id, WickwallTrade.leg == "tp1"))).scalars().first()
+                hit = bool(sib and sib.status == "CLOSED" and sib.outcome == "TP1")
+                if not hit and (sib is None or sib.status == "OPEN"):
+                    tk = await L.tick(t.symbol)       # backup: price is past TP1 but the TP1 trade is still open
+                    if tk:
+                        px = tk["bid"] if t.side == "BUY" else tk["ask"]
+                        hit = (t.side == "BUY" and px >= t.tp1) or (t.side == "SELL" and px <= t.tp1)
+                if not hit:
                     continue
-                px = tk["bid"] if t.side == "BUY" else tk["ask"]
-                if (t.side == "BUY" and px >= t.tp1) or (t.side == "SELL" and px <= t.tp1):
-                    prof = S.PROFILES.get(S.canonical(t.symbol) or "", {})
-                    half = await O.close(int(t.ticket), volume=float(t.lots) * S.COMMON["part"], comment="WICKWALL TP1")
-                    be = t.entry + (prof.get("spread", 0.0) if t.side == "BUY" else -prof.get("spread", 0.0))
-                    mv = await O.set_sltp(int(t.ticket), be, None)
+                prof = S.PROFILES.get(S.canonical(t.symbol) or "", {})
+                be = t.entry + (prof.get("spread", 0.0) if t.side == "BUY" else -prof.get("spread", 0.0))
+                mv = await O.set_sltp(int(t.ticket), be, None)
+                if mv.get("success"):
                     t.tp1_done = True
-                    await s.commit()
-                    await _send(f"*{t.symbol}* {t.side} hit TP1 {t.tp1:.2f}: "
-                                f"{'half closed' if half.get('success') else 'half NOT closed (' + str(half.get('error')) + ')'}, "
-                                f"stop {'to breakeven' if mv.get('success') else 'NOT moved (' + str(mv.get('error')) + ')'}.")
+                await s.commit()
+                failed_before = t.ticket in self._be_failed
+                if not mv.get("success"):
+                    self._be_failed.add(t.ticket)
+                if st.alerts and not failed_before:     # one message per runner, not one a minute while retrying
+                    await _send(f"*{t.symbol}* {t.side} TP1 {t.tp1:.2f} taken: runner stop "
+                                f"{'to breakeven' if mv.get('success') else 'NOT moved (' + str(mv.get('error')) + '); retrying each minute'}.")
 
     async def _journal(self, st):
         from backend.data.database import async_session
@@ -214,9 +251,12 @@ class WickwallEngine:
                 if p["ticket"] in known:
                     continue
                 ts = p["time"] - off
+                if p["source"] == "platform" and time.time() - ts < 120:
+                    continue                     # the order route writes this one, with its group and levels
                 row = WickwallTrade(user_id=st.user_id, ticket=p["ticket"], source=p["source"], symbol=p["symbol"],
                                     side=p["side"], lots=p["lots"], entry=p["entry"], sl=p["sl"] or None,
-                                    tp2=p["tp"] or None, open_time=datetime.fromtimestamp(ts, UTC), status="OPEN")
+                                    tp2=p["tp"] or None, open_time=datetime.fromtimestamp(ts, UTC), status="OPEN",
+                                    leg={"WICKWALL TP1": "tp1", "WICKWALL RUN": "runner"}.get(p.get("comment") or ""))
                 await self._review_entry(s, st.user_id, row, ts)
                 s.add(row)
                 await s.commit()
@@ -285,7 +325,7 @@ class WickwallEngine:
             fr = await L.frames(S.canonical(row.symbol))
             checks, outcome = RV.exit_checks(fr, row.side, row.entry, row.sl or 0.0, row.tp1, row.tp2,
                                              int(row.open_time.timestamp()), int(row.close_time.timestamp()),
-                                             float(row.exit_price or avg_exit), bool(row.tp1_done))
+                                             float(row.exit_price or avg_exit), bool(row.tp1_done), leg=row.leg)
             row.exit_review, row.outcome = checks, outcome
         except Exception as e:
             row.outcome = row.outcome or "CLOSED"

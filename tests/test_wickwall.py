@@ -141,3 +141,67 @@ def test_routes_are_registered():
     for p in ("/api/wickwall/order", "/api/wickwall/preview", "/api/wickwall/zones", "/api/wickwall/zones/thread",
               "/api/wickwall/journal", "/api/wickwall/modify", "/api/wickwall/close", "/api/wickwall/brief"):
         assert p in paths, p
+
+
+# ── Fixes from the 12 Dec review: two trades per order, journal after a fill, one server for market alerts ──
+
+def test_split_lots_two_trades_and_minimum_lot():
+    from backend.wickwall.orders import split_lots
+    assert split_lots(0.10, 0.01, 0.01) == (0.05, 0.05, None)
+    assert split_lots(0.03, 0.01, 0.01) == (0.01, 0.02, None)        # the runner takes the odd step
+    a, b, note = split_lots(0.01, 0.01, 0.01)                         # cannot halve the minimum lot
+    assert (a, b) == (0.01, 0.01) and "minimum" in note
+    assert split_lots(1.0, 0.1, 0.1) == (0.5, 0.5, None)
+
+
+def test_exit_checks_tp1_trade(gold):
+    m5 = gold[300]
+    t0, t1 = int(m5.t.values[-50]), int(m5.t.values[-10])
+    e = float(m5.c.values[-50])
+    chk, out = RV.exit_checks(gold, "BUY", e, e - 2.0, e + 1.0, e + 6.0, t0, t1, e + 1.0, False, leg="tp1")
+    assert out == "TP1" and chk[0]["ok"] is True
+    _, out = RV.exit_checks(gold, "BUY", e, e - 2.0, e + 1.0, e + 6.0, t0, t1, e - 2.0, False, leg="tp1")
+    assert out == "SL"
+    _, out = RV.exit_checks(gold, "BUY", e, e - 2.0, e + 1.0, e + 6.0, t0, t1, e + 0.3, False, leg="tp1")
+    assert out == "HAND"
+
+
+def test_journal_counts_a_pair_once():
+    from backend.api.routes.wickwall import _group_results
+    row = lambda i, g, lots, r: SimpleNamespace(id=i, group_id=g, lots=lots, r_result=r, status="CLOSED", rules_followed=True)
+    res = _group_results([row(1, 7, 0.05, 0.5), row(2, 7, 0.05, 0.0), row(3, None, 0.1, -1.0)])
+    assert sorted(x["r"] for x in res) == [-1.0, 0.25]
+
+
+def test_market_alerts_from_one_server(monkeypatch):
+    from backend.wickwall import engine as E
+    monkeypatch.delenv("WICKWALL_ALERT_SERVER", raising=False)
+    monkeypatch.setenv("ALGOEDGE_SERVER_ROLE", "live")
+    assert E.sends_market_alerts()
+    monkeypatch.setenv("ALGOEDGE_SERVER_ROLE", "demo")
+    assert not E.sends_market_alerts()
+    monkeypatch.setenv("WICKWALL_ALERT_SERVER", "demo")
+    assert E.sends_market_alerts()
+
+
+def test_order_answers_ok_once_filled_even_if_the_journal_fails(monkeypatch):
+    import asyncio
+    from backend.api.routes import wickwall as R
+
+    async def levels(*a, **k):
+        return {"ok": True, "entry": 100.0, "sl": 98.0, "tp1": 101.0, "tp2": 106.0, "risk_price": 2.0}
+
+    async def pair(*a, **k):
+        return {"success": True, "notes": [], "legs": [
+            {"leg": "tp1", "lots": 0.01, "tp": 101.0, "success": True, "ticket": 11},
+            {"leg": "runner", "lots": 0.01, "tp": 106.0, "success": True, "ticket": 12}]}
+
+    async def broken(*a, **k):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(R, "_levels", levels)
+    monkeypatch.setattr(R.O, "place_pair", pair)
+    monkeypatch.setattr(R, "_settings", broken)
+    out = asyncio.run(R.order(R.OrderIn(symbol="XAUUSD", side="BUY", lots=0.02), user=SimpleNamespace(id="u")))
+    assert out["ok"] is True and out["tickets"] == [11, 12]
+    assert any("journal" in w for w in out["warnings"])

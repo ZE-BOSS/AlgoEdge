@@ -64,6 +64,8 @@ class WickwallTrade(Base):
     account = Column(BigInteger, nullable=True)
     ticket = Column(BigInteger, nullable=True, unique=True)   # MT5 position id
     source = Column(String(12))                    # platform | mt5 (opened by hand outside the page)
+    group_id = Column(BigInteger, nullable=True, index=True)  # one page order = a TP1 trade + a runner, sharing this id
+    leg = Column(String(8), nullable=True)         # tp1 (closes at TP1) | runner (to the next zone) | None
     symbol = Column(String(32))
     side = Column(String(4))
     lots = Column(Float)

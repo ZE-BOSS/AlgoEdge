@@ -30,6 +30,7 @@ from sqlalchemy import desc, select
 from backend.api.deps import get_current_user
 from backend.data.database import async_session
 from backend.data.models import User
+from backend.utils.logger import get_logger
 from backend.wickwall import live as L
 from backend.wickwall import orders as O
 from backend.wickwall import review as RV
@@ -38,6 +39,7 @@ from backend.wickwall.engine import user_zone_objects, wickwall_engine, zone_dic
 from backend.wickwall.models import WickwallSettings, WickwallSignal, WickwallTrade, WickwallZone, WickwallZoneComment
 
 router = APIRouter(prefix="/api/wickwall", tags=["wickwall"])
+logger = get_logger(__name__)
 UTC = timezone.utc
 
 
@@ -86,7 +88,7 @@ async def _zone_map(user_id: str, sym: str, fr: dict | None = None) -> dict:
 @router.get("/strategies")
 async def strategies(user: User = Depends(get_current_user)):
     return [{"id": "wickwall", "name": "WICKWALL v2", "summary": "Rejection at a zone that already turned price; "
-             "half off early, runner to the next zone.", "confirmations": S.CONFIRMATIONS,
+             "half off early, runner to the next zone.", "confirmations": S.CONFIRMATIONS, "plan_differences": S.PLAN_DIFFERENCES,
              "instruments": [{"symbol": k, "label": v["label"], "rules": S.PROFILE_RULES[k], "tested": v["tested"],
                               "zones": [S.ZONE_METHOD_LABEL[m] for m in v["zones"]]} for k, v in S.PROFILES.items()]}]
 
@@ -95,7 +97,9 @@ async def strategies(user: User = Depends(get_current_user)):
 async def status(user: User = Depends(get_current_user)):
     st = await _settings(user.id)
     wickwall_engine.start()
-    return {"engine": wickwall_engine.status(), "settings": {"alerts": st.alerts, "symbols": st.symbols or [],
+    from backend.wickwall.engine import sends_market_alerts, server_name
+    return {"engine": wickwall_engine.status(), "server": server_name() or None,
+            "market_alerts_here": sends_market_alerts(), "settings": {"alerts": st.alerts, "symbols": st.symbols or [],
             "brief_utc": st.brief_utc, "last_brief": st.last_brief}}
 
 
@@ -377,11 +381,28 @@ async def preview(body: PreviewIn, user: User = Depends(get_current_user)):
     sym = _sym(body.symbol)
     lv = await _levels(user.id, sym, body.side, body.sl)
     mpp = await _money_per_price(sym)
+    if body.lots:
+        vmin, step = await _volume_limits(sym)
+        a, b, note = O.split_lots(body.lots, vmin, step)
+        lv["split"] = {"tp1_lots": a, "runner_lots": b, "total": round(a + b, 8), "note": note}
     if lv.get("ok") and mpp:
         lv["risk_money_per_lot"] = round(lv["risk_price"] * mpp, 2)
         if body.lots:
-            lv["risk_money"] = round(lv["risk_price"] * mpp * body.lots, 2)
+            lv["risk_money"] = round(lv["risk_price"] * mpp * lv["split"]["total"], 2)
     return lv
+
+
+async def _volume_limits(sym: str) -> tuple[float, float]:
+    try:
+        import MetaTrader5 as mt5
+
+        from backend.mt5.executor import run_mt5
+        info = await run_mt5(mt5.symbol_info, sym)
+        if info:
+            return float(info.volume_min or 0.01), float(info.volume_step or 0.01)
+    except Exception:
+        pass
+    return 0.01, 0.01
 
 
 class OrderIn(BaseModel):
@@ -394,28 +415,58 @@ class OrderIn(BaseModel):
 
 @router.post("/order")
 async def order(body: OrderIn, user: User = Depends(get_current_user)):
+    """One click = two positions with the same stop: one closes at TP1, the runner goes to the next zone (or your TP).
+
+    Once MT5 has filled anything, this answers ok: the journal is written afterwards and a failure there is
+    reported as a warning, never as an error that would invite a second click."""
     sym = _sym(body.symbol)
     if body.lots <= 0:
         raise HTTPException(400, "lots must be above zero")
-    lv = await _levels(user.id, sym, body.side, body.sl)
+    side = body.side.upper()
+    lv = await _levels(user.id, sym, side, body.sl)
     if not lv.get("ok"):
         raise HTTPException(400, lv.get("error", "cannot price this trade"))
-    tp = body.tp or lv["tp2"]
-    res = await O.place(sym, body.side.upper(), body.lots, lv["sl"], tp)
+    tp2 = body.tp or lv["tp2"]
+    res = await O.place_pair(sym, side, body.lots, lv["sl"], lv["tp1"], tp2)
     if not res.get("success"):
         raise HTTPException(400, res.get("error") or "order rejected")
-    await _settings(user.id)
-    ticket = res.get("ticket")
+    legs = [x for x in res["legs"] if x.get("success")]
+    warnings = list(res.get("notes") or [])
+    checks = None
+    try:
+        await _settings(user.id)
+        group = int(legs[0]["ticket"]) if legs[0].get("ticket") else None
+        async with async_session() as s:
+            proto = WickwallTrade(user_id=user.id, source="platform", symbol=sym, side=side, entry=lv["entry"],
+                                  sl=lv["sl"])
+            await wickwall_engine._review_entry(s, user.id, proto, int(time.time()))
+            checks = proto.checks
+        for x in legs:
+            await _journal_leg(user.id, sym, side, x, lv, tp2, group, proto)
+    except Exception as e:  # the trades are open; only the journal is missing
+        logger.exception(f"[WICKWALL] journal write after a filled order failed: {e}")
+        warnings.append("the trades are open, but the journal entry was not saved: it will be added within a minute")
+    return {"ok": True, "tickets": [x.get("ticket") for x in legs], "legs": res["legs"], "levels": lv,
+            "warnings": warnings, "checks": checks}
+
+
+async def _journal_leg(user_id: str, sym: str, side: str, leg: dict, lv: dict, tp2: float, group, proto) -> None:
+    """Write (or complete, if the engine logged the position first) the journal row for one leg."""
+    ticket = leg.get("ticket")
     async with async_session() as s:
-        row = WickwallTrade(user_id=user.id, ticket=ticket, source="platform", symbol=sym, side=body.side.upper(),
-                            lots=body.lots, entry=float(res.get("price") or lv["entry"]), sl=lv["sl"], tp1=lv["tp1"],
-                            tp2=tp, risk_price=lv["risk_price"], open_time=datetime.now(UTC), status="OPEN")
-        await wickwall_engine._review_entry(s, user.id, row, int(time.time()))
-        row.tp1, row.tp2 = lv["tp1"], tp
-        s.add(row)
+        row = None
+        if ticket:
+            row = (await s.execute(select(WickwallTrade).where(WickwallTrade.ticket == ticket))).scalars().first()
+        if row is None:
+            row = WickwallTrade(user_id=user_id, ticket=ticket, open_time=datetime.now(UTC), status="OPEN")
+            s.add(row)
+        row.source, row.symbol, row.side, row.lots = "platform", sym, side, float(leg["lots"])
+        row.entry = float(leg.get("price") or lv["entry"])
+        row.sl, row.tp1, row.tp2, row.risk_price = lv["sl"], lv["tp1"], tp2, lv["risk_price"]
+        row.group_id, row.leg = group, leg["leg"]
+        row.checks, row.grade, row.zone = proto.checks, proto.grade, proto.zone
+        row.confirmations, row.rules_followed = proto.confirmations, proto.rules_followed
         await s.commit()
-        await s.refresh(row)
-    return {"ok": True, "ticket": ticket, "levels": lv, "journal_id": row.id, "checks": row.checks}
 
 
 class CloseIn(BaseModel):
@@ -471,6 +522,7 @@ async def positions(user: User = Depends(get_current_user)):
     for p in pos:
         r = rows.get(p["ticket"])
         p["journal"] = None if r is None else {"id": r.id, "tp1": r.tp1, "tp1_done": r.tp1_done, "grade": r.grade,
+                                               "leg": r.leg, "group_id": r.group_id,
                                                "rules_followed": r.rules_followed}
     return pos
 
@@ -483,7 +535,25 @@ def _trade(r: WickwallTrade) -> dict:
             "pnl": r.pnl, "r": r.r_result, "grade": r.grade, "zone": r.zone, "confirmations": r.confirmations or [],
             "checks": r.checks or [], "exit_review": r.exit_review or [], "rules_followed": r.rules_followed,
             "exit_reason": r.exit_reason, "notes": r.notes, "tp1_done": r.tp1_done,
+            "leg": r.leg, "group_id": r.group_id,
             "needs_reason": r.status == "CLOSED" and r.outcome == "HAND" and not r.exit_reason}
+
+
+def _group_results(rows) -> list[dict]:
+    """One result per trade idea: the TP1 trade and its runner count once, their R weighted by lots
+    (both share the stop, so this is R on the whole order's risk)."""
+    groups: dict = {}
+    for r in rows:
+        groups.setdefault(r.group_id or f"row:{r.id}", []).append(r)
+    out = []
+    for legs in groups.values():
+        done = all(x.status == "CLOSED" for x in legs)
+        rs = [(x.lots or 0.0, x.r_result) for x in legs]
+        r = None
+        if done and all(v is not None for _, v in rs) and sum(w for w, _ in rs) > 0:
+            r = round(sum(w * v for w, v in rs) / sum(w for w, _ in rs), 2)
+        out.append({"closed": done, "r": r, "rules_followed": legs[0].rules_followed})
+    return out
 
 
 @router.get("/journal")
@@ -493,13 +563,15 @@ async def journal(symbol: str | None = None, limit: int = 200, user: User = Depe
         if symbol:
             q = q.where(WickwallTrade.symbol == _sym(symbol))
         rows = list((await s.execute(q.order_by(desc(WickwallTrade.open_time)).limit(min(limit, 1000)))).scalars().all())
-    closed = [r for r in rows if r.status == "CLOSED" and r.r_result is not None]
-    followed = [r for r in closed if r.rules_followed]
-    broke = [r for r in closed if r.rules_followed is False]
+    trades = _group_results(rows)
+    closed = [t for t in trades if t["closed"] and t["r"] is not None]
+    followed = [t for t in closed if t["rules_followed"]]
+    broke = [t for t in closed if t["rules_followed"] is False]
+
     def avg(xs):
-        return round(sum(x.r_result for x in xs) / len(xs), 2) if xs else None
-    summary = {"closed": len(closed), "win_rate": round(sum(r.r_result > 0 for r in closed) / len(closed), 3) if closed else None,
-               "avg_r": avg(closed), "total_r": round(sum(r.r_result for r in closed), 2) if closed else 0,
+        return round(sum(x["r"] for x in xs) / len(xs), 2) if xs else None
+    summary = {"closed": len(closed), "win_rate": round(sum(t["r"] > 0 for t in closed) / len(closed), 3) if closed else None,
+               "avg_r": avg(closed), "total_r": round(sum(t["r"] for t in closed), 2) if closed else 0,
                "rules_followed_pct": round(len(followed) / len(closed), 3) if closed else None,
                "avg_r_followed": avg(followed), "avg_r_broken": avg(broke),
                "needs_reason": sum(1 for r in rows if r.status == "CLOSED" and r.outcome == "HAND" and not r.exit_reason)}

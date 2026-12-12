@@ -65,8 +65,23 @@ def entry_checks(fr: dict, profile: dict, side: str, entry_ts: int, entry: float
 
 
 def exit_checks(fr: dict, side: str, entry: float, sl: float, tp1: float | None, tp2: float | None,
-                open_ts: int, close_ts: int, exit_price: float, tp1_done: bool) -> tuple[list[dict], str]:
+                open_ts: int, close_ts: int, exit_price: float, tp1_done: bool,
+                leg: str | None = None) -> tuple[list[dict], str]:
+    """leg="tp1": the trade that closes itself at TP1 (outcome TP1, SL or HAND). Otherwise a runner or a single
+    position (TP2, SL, TP1+BE or HAND)."""
     s = 1 if side == "BUY" else -1
+    if leg == "tp1":
+        r = s * (entry - sl) if sl else None
+        tol = (abs(r) * 0.1) if r else 0.0
+        if tp1 is not None and s * (exit_price - tp1) >= -tol:
+            outcome = "TP1"
+        elif sl and abs(exit_price - sl) <= tol:
+            outcome = "SL"
+        else:
+            outcome = "HAND"
+        return [{"rule": "Closed by the plan (stop or TP1)", "ok": outcome != "HAND",
+                 "detail": {"TP1": "took TP1", "SL": "stopped out",
+                            "HAND": "closed by hand: write why in the journal"}[outcome]}], outcome
     m5 = fr[300]
     seg = (m5.t.values + 300 > open_ts) & (m5.t.values <= close_ts)
     best = (m5.h.values[seg].max() if s == 1 else m5.l.values[seg].min()) if seg.any() else exit_price

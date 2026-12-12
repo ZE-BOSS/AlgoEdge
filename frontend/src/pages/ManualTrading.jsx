@@ -83,6 +83,14 @@ function Confirmations({ strategy, symbol }) {
                 {' '}+{inst.tested.avg_r}R avg, PF {inst.tested.pf}, max DD {inst.tested.max_dd_r}R</div>
             </div>
           )}
+          {strategy.plan_differences?.length > 0 && (
+            <div style={{ marginTop: 10, fontSize: 13 }}>
+              <span style={{ color: AMBER, fontWeight: 700 }}>Where this differs from your plan</span>
+              <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                {strategy.plan_differences.map((d, i) => <li key={i} style={{ lineHeight: 1.5 }}>{d}</li>)}
+              </ul>
+            </div>
+          )}
         </>
       )}
     </div>
@@ -207,12 +215,14 @@ function OrderPanel({ symbol, onLevels, onDone }) {
   const place = async () => {
     if (!lv?.ok) return;
     const target = tp === '' ? lv.tp2 : +tp;
-    if (!confirmOnLive(`Place ${side} ${lots} ${symbol} at market, SL ${fmt(lv.sl, dp(symbol))}, TP ${fmt(target, dp(symbol))}`)) return;
+    const sp = lv.split || { tp1_lots: lots, runner_lots: lots };
+    if (!confirmOnLive(`Place 2 ${side} trades on ${symbol} at market, SL ${fmt(lv.sl, dp(symbol))}: ${sp.tp1_lots} lots to TP1 ${fmt(lv.tp1, dp(symbol))} and ${sp.runner_lots} lots to ${fmt(target, dp(symbol))}`)) return;
     setBusy(true); setMsg(null);
     try {
       const { data } = await wickwall.order({ symbol, side, lots: +lots, sl: sl === '' ? null : +sl, tp: tp === '' ? null : +tp });
       const bad = (data.checks || []).filter((c) => c.ok === false).map((c) => c.rule);
-      setMsg({ ok: true, text: `Placed #${data.ticket}. ${bad.length ? `Rules missed: ${bad.join(', ')}.` : 'All checked rules met.'}` });
+      const warn = (data.warnings || []).length ? ` Note: ${data.warnings.join('; ')}.` : '';
+      setMsg({ ok: true, text: `Placed #${(data.tickets || []).filter(Boolean).join(' and #')}. ${bad.length ? `Rules missed: ${bad.join(', ')}.` : 'All checked rules met.'}${warn}` });
       onDone();
     } catch (e) { setMsg({ ok: false, text: errText(e) }); }
     setBusy(false);
@@ -241,16 +251,17 @@ function OrderPanel({ symbol, onLevels, onDone }) {
           <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', columnGap: 12 }}>
             <span style={muted}>Entry {lv.live_price ? '(live)' : '(last close)'}</span><b>{fmt(lv.entry, d)}</b>
             <span style={muted}>Stop loss</span><b style={{ color: RED }}>{fmt(lv.sl, d)} <span style={muted}>({fmt(lv.risk_price, d)} · {fmt(lv.risk_price / lv.atr15, 2)} ATR)</span></b>
-            <span style={muted}>TP1 · half off, then BE</span><b style={{ color: AMBER }}>{fmt(lv.tp1, d)}</b>
-            <span style={muted}>TP2 · next zone</span><b style={{ color: GREEN }}>{fmt(tp === '' ? lv.tp2 : +tp, d)} <span style={muted}>({lv.tp2_r}R)</span></b>
+            <span style={muted}>Trades</span><b>{lv.split ? `${lv.split.tp1_lots} to TP1 + ${lv.split.runner_lots} runner` : '—'}</b>
+            <span style={muted}>TP1 · first trade closes, runner to BE</span><b style={{ color: AMBER }}>{fmt(lv.tp1, d)}</b>
+            <span style={muted}>TP2 · runner, next zone</span><b style={{ color: GREEN }}>{fmt(tp === '' ? lv.tp2 : +tp, d)} <span style={muted}>({lv.tp2_r}R)</span></b>
             <span style={muted}>Risk</span><b>{lv.risk_money != null ? money(lv.risk_money) : lv.risk_money_per_lot != null ? `${money(lv.risk_money_per_lot)} per lot` : '—'}</b>
             <span style={muted}>Zone</span><span>{lv.zone ? `${lv.zone.method_label} ${fmt(lv.zone.bottom, d)}–${fmt(lv.zone.top, d)}` : <span style={{ color: AMBER }}>not at a {side} zone</span>}</span>
           </div>
-          {(lv.notes || []).map((n, i) => <div key={i} style={{ color: AMBER, fontSize: 12.5 }}>• {n}</div>)}
+          {[...(lv.notes || []), ...(lv.split?.note ? [lv.split.note] : [])].map((n, i) => <div key={i} style={{ color: AMBER, fontSize: 12.5 }}>• {n}</div>)}
         </div>
       )}
       <button className="btn btn-primary" style={{ width: '100%', marginTop: 12, fontWeight: 700 }} disabled={busy || !lv?.ok || !(+lots > 0)} onClick={place}>
-        {busy ? <Loader2 className="spin" size={14} /> : `${side} ${lots} ${symbol}`}
+        {busy ? <Loader2 className="spin" size={14} /> : `${side} ${lv?.split?.total ?? lots} ${symbol} (2 trades)`}
       </button>
       {msg && <p style={{ fontSize: 13, color: msg.ok ? GREEN : RED, marginTop: 8 }}>{msg.text}</p>}
     </Card>
@@ -282,7 +293,7 @@ function Positions({ rows, onDone }) {
                 <td><input style={{ ...input, width: 90 }} placeholder={fmt(p.tp, d)} value={e.tp ?? ''} onChange={(ev) => setEdit({ ...edit, [p.ticket]: { ...e, tp: ev.target.value } })} /></td>
                 <td style={{ color: p.profit >= 0 ? GREEN : RED, fontWeight: 600 }}>{money(p.profit)}</td>
                 <td>{p.source === 'platform' ? 'page' : p.magic === 0 ? 'MT5 (hand)' : `bot ${p.magic}`}</td>
-                <td>{p.journal?.grade || '—'}{p.journal?.tp1_done ? ' · TP1 ✓' : ''}</td>
+                <td>{p.journal?.grade || '—'}{p.journal?.leg === 'tp1' ? ' · TP1 trade' : p.journal?.leg === 'runner' ? ' · runner' : ''}{p.journal?.tp1_done ? ' · BE ✓' : ''}</td>
                 <td style={{ whiteSpace: 'nowrap', display: 'flex', gap: 4, padding: 4 }}>
                   <button className="btn btn-sm btn-secondary" disabled={!e.sl && !e.tp}
                           onClick={() => act(() => wickwall.modify({ ticket: p.ticket, sl: e.sl ? +e.sl : null, tp: e.tp ? +e.tp : null }), `Move SL/TP on #${p.ticket}`)}>Set</button>
@@ -582,6 +593,8 @@ export default function ManualTrading() {
                    .then(() => qc.invalidateQueries({ queryKey: qk('ww-status') }))
                    .catch((er) => window.alert(errText(er)))} />
           <span style={{ fontSize: 12, color: status?.engine?.running ? GREEN : RED }}>● engine {status?.engine?.running ? 'running' : 'stopped'}</span>
+          {status && status.market_alerts_here === false && (
+            <span style={{ ...muted, fontSize: 12 }} title="Setups, zone alerts and the morning brief come from one server only">market alerts come from the other server</span>)}
         </div>
       </div>
 
