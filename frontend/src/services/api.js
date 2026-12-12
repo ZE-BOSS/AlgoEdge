@@ -578,3 +578,29 @@ export const scalper = {
   backtestRemove: (id) => api.delete(`${SCALP}/backtests/${id}`),
   trades: (mode, limit = 200) => api.get(`${SCALP}/trades`, { params: { mode, limit } }),
 };
+
+// Manual Trading (WICKWALL v2): zones, order panel, zone review and discussion, journal (backend/api/routes/wickwall.py)
+const WW = '/wickwall';
+export const wickwall = {
+  strategies: () => api.get(`${WW}/strategies`),
+  status: () => api.get(`${WW}/status`),
+  saveSettings: (data) => api.put(`${WW}/settings`, data),
+  chart: (symbol, tf = 'M15', count = 400) => api.get(`${WW}/chart`, { params: { symbol, tf, count } }),
+  zones: (symbol) => api.get(`${WW}/zones`, { params: { symbol } }),
+  addZone: (data) => api.post(`${WW}/zones`, data),
+  editZone: (id, data) => api.put(`${WW}/zones/${id}`, data),
+  deleteZone: (id) => api.delete(`${WW}/zones/${id}`),
+  reviewZone: (data) => api.post(`${WW}/zones/review`, data),
+  checkZone: (symbol, top, bottom) => api.get(`${WW}/zones/check`, { params: { symbol, top, bottom } }),
+  thread: (key) => api.get(`${WW}/zones/thread`, { params: { key } }),
+  comment: (data) => api.post(`${WW}/zones/thread`, data, { timeout: 120000 }),
+  signals: (symbol, limit = 30) => api.get(`${WW}/signals`, { params: { symbol, limit } }),
+  preview: (data) => api.post(`${WW}/preview`, data),
+  order: (data) => api.post(`${WW}/order`, data, { timeout: 60000 }),
+  close: (data) => api.post(`${WW}/close`, data, { timeout: 60000 }),
+  modify: (data) => api.post(`${WW}/modify`, data),
+  positions: () => api.get(`${WW}/positions`),
+  journal: (symbol, limit = 200) => api.get(`${WW}/journal`, { params: { symbol, limit } }),
+  editJournal: (id, data) => api.put(`${WW}/journal/${id}`, data),
+  brief: (fresh = false) => api.get(`${WW}/brief`, { params: { fresh } }),
+};

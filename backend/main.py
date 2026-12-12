@@ -261,6 +261,12 @@ async def lifespan(app: FastAPI):
             scalper_engine.start()
         except Exception as e:
             logger.warning(f"Scalping bot not started: {e}")
+        # Manual Trading (WICKWALL): zone alerts, TP1 -> breakeven on page trades, the journal, the morning brief
+        try:
+            from backend.wickwall.engine import wickwall_engine
+            wickwall_engine.start()
+        except Exception as e:
+            logger.warning(f"WICKWALL engine not started: {e}")
         # Journal: copy trading, news trading and the scalper write no Journal rows of their own - this does
         try:
             from backend.services import journal_sync
@@ -278,6 +284,11 @@ async def lifespan(app: FastAPI):
     try:
         from backend.scalper.engine import scalper_engine as _se
         await _se.stop()
+    except Exception:
+        pass
+    try:
+        from backend.wickwall.engine import wickwall_engine as _we
+        _we.stop()
     except Exception:
         pass
     _js = getattr(app.state, "journal_sync_task", None)
@@ -425,6 +436,8 @@ from backend.api.routes import news as _news_routes   # noqa: E402
 app.include_router(_news_routes.router)       # News trading: its own MT5 account, grid around high-impact releases
 from backend.api.routes import scalper as _scalper_routes   # noqa: E402
 app.include_router(_scalper_routes.router)    # Scalping Bot: always-on grid on the news account, aside around news
+from backend.api.routes import wickwall as _wickwall_routes   # noqa: E402
+app.include_router(_wickwall_routes.router)   # Manual Trading: WICKWALL zones, order panel, zone review, journal
 
 
 # ── Request Logging Middleware ───────────────────────────────────────────────

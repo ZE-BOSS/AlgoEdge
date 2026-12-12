@@ -1,0 +1,107 @@
+"""
+backend/wickwall/models.py - Manual Trading (WICKWALL) tables.
+
+    wickwall_settings        one row per user: alerts on/off, morning brief time, the last brief sent
+    wickwall_zones           zones the trader marked, or corrected / accepted / rejected from the algorithm's map
+    wickwall_zone_comments   the discussion on each zone (the trader and Claude)
+    wickwall_trades          the journal: every gold / US Tech trade, placed on the page or by hand in MT5,
+                             with the rule check, the result and the trader's exit reason
+    wickwall_signals         setups the engine saw (alerted once each)
+
+Registered with Base.metadata on import; backend/data/database.init_db imports this module.
+"""
+from __future__ import annotations
+
+from sqlalchemy import JSON, BigInteger, Boolean, Column, DateTime, Float, String, Text, func
+
+from backend.data.models import Base, generate_id
+
+
+class WickwallSettings(Base):
+    __tablename__ = "wickwall_settings"
+    user_id = Column(String(36), primary_key=True)
+    alerts = Column(Boolean, default=True)
+    symbols = Column(JSON, default=list)          # empty = every WICKWALL instrument
+    brief_utc = Column(String(5), default="06:30")
+    last_brief = Column(String(10), nullable=True)
+    brief = Column(JSON, nullable=True)            # the last morning brief, for the page
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class WickwallZone(Base):
+    __tablename__ = "wickwall_zones"
+    id = Column(BigInteger, primary_key=True, default=generate_id)
+    user_id = Column(String(36), index=True)
+    symbol = Column(String(32), index=True)
+    origin = Column(String(16))                    # user | auto
+    auto_id = Column(String(64), nullable=True)    # "method:origin" of the algorithm's zone this row reviews
+    status = Column(String(12), default="active")  # active (mine / accepted / edited) | rejected
+    side = Column(String(4))                       # BUY | SELL | BOTH
+    top = Column(Float)
+    bottom = Column(Float)
+    timeframe = Column(String(8), default="H4")
+    valid_until = Column(DateTime(timezone=True), nullable=True)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class WickwallZoneComment(Base):
+    __tablename__ = "wickwall_zone_comments"
+    id = Column(BigInteger, primary_key=True, default=generate_id)
+    user_id = Column(String(36), index=True)
+    zone_key = Column(String(80), index=True)      # "db:<id>" for a stored zone, "auto:<method:origin>" otherwise
+    symbol = Column(String(32))
+    author = Column(String(12))                    # trader | claude
+    body = Column(Text)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class WickwallTrade(Base):
+    __tablename__ = "wickwall_trades"
+    id = Column(BigInteger, primary_key=True, default=generate_id)
+    user_id = Column(String(36), index=True)
+    account = Column(BigInteger, nullable=True)
+    ticket = Column(BigInteger, nullable=True, unique=True)   # MT5 position id
+    source = Column(String(12))                    # platform | mt5 (opened by hand outside the page)
+    group_id = Column(BigInteger, nullable=True, index=True)  # one page order = a TP1 trade + a runner, sharing this id
+    leg = Column(String(8), nullable=True)         # tp1 (closes at TP1) | runner (to the next zone) | None
+    symbol = Column(String(32))
+    side = Column(String(4))
+    lots = Column(Float)
+    entry = Column(Float)
+    sl = Column(Float)
+    tp1 = Column(Float, nullable=True)
+    tp2 = Column(Float, nullable=True)
+    risk_price = Column(Float, nullable=True)
+    open_time = Column(DateTime(timezone=True))
+    close_time = Column(DateTime(timezone=True), nullable=True, index=True)
+    exit_price = Column(Float, nullable=True)
+    pnl = Column(Float, nullable=True)
+    r_result = Column(Float, nullable=True)
+    status = Column(String(8), default="OPEN")     # OPEN | CLOSED
+    outcome = Column(String(16), nullable=True)    # TP2 | TP1+BE | SL | HAND | ...
+    tp1_done = Column(Boolean, default=False)
+    grade = Column(String(4), nullable=True)       # A+ | A | - (no setup)
+    zone = Column(JSON, nullable=True)
+    confirmations = Column(JSON, nullable=True)
+    checks = Column(JSON, nullable=True)           # [{rule, ok, detail}]
+    rules_followed = Column(Boolean, nullable=True)
+    exit_reason = Column(Text, nullable=True)      # the trader's own words
+    exit_review = Column(JSON, nullable=True)      # [{rule, ok, detail}] on the exit
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class WickwallSignal(Base):
+    __tablename__ = "wickwall_signals"
+    id = Column(BigInteger, primary_key=True, default=generate_id)
+    user_id = Column(String(36), index=True)
+    symbol = Column(String(32), index=True)
+    bar_time = Column(BigInteger, index=True)
+    side = Column(String(4))
+    grade = Column(String(4))
+    valid = Column(Boolean)
+    payload = Column(JSON)
+    alerted = Column(Boolean, default=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
