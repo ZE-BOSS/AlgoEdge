@@ -5,6 +5,7 @@ import {
   Activity,
   BookOpen,
   Copy,
+  Crosshair,
   ChevronLeft,
   ChevronRight,
   FlaskConical,
@@ -52,6 +53,7 @@ const CopyTrading = lazy(() => import('./pages/CopyTrading'));
 const Groups = lazy(() => import('./pages/Groups'));
 const NewsTrading = lazy(() => import('./pages/NewsTrading'));
 const ScalpingBot = lazy(() => import('./pages/ScalpingBot'));
+const ManualTrading = lazy(() => import('./pages/ManualTrading'));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 30000, retry: 1 } },
@@ -90,6 +92,7 @@ function Sidebar({ isCollapsed, setIsCollapsed, isNavOpen, closeNav }) {
 
   const links = [
     { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
+    { to: '/manual-trading', icon: Crosshair, label: 'Manual Trading' },
     { to: '/journal', icon: BookOpen, label: 'Journal' },
     { to: '/backtester', icon: FlaskConical, label: 'Backtester' },
     { to: '/portfolio-report', icon: PieChart, label: 'Portfolio Report' },
@@ -205,6 +208,7 @@ function AppContent() {
               <Route path="/copy-trading" element={<CopyTrading />} />
               <Route path="/news-trading" element={<NewsTrading />} />
               <Route path="/scalping-bot" element={<ScalpingBot />} />
+              <Route path="/manual-trading" element={<ManualTrading />} />
               <Route path="/groups" element={<Groups />} />
               <Route path="/analysis" element={<Analysis />} />
               <Route path="/investors/*" element={<Investors />} />
