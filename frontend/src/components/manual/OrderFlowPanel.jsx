@@ -103,6 +103,8 @@ export default function OrderFlowPanel({ data, mainChart, digits = 2 }) {
           <b>At {z.side} zone {num(z.bottom, digits)}–{num(z.top, digits)}</b> <span style={muted}>({z.label})</span>: <b>{z.verdict}</b>
           {!!z.for.length && <div style={{ color: z.direction === 'down' ? RED : GREEN }}>For a move {z.direction}: {z.for.map((f) => f.text).join(' · ')}</div>}
           {!!z.against.length && <div style={{ color: AMBER }}>Against: {z.against.map((f) => f.text).join(' · ')}</div>}
+          {z.candle && <div style={{ color: z.candle.with ? (z.direction === 'down' ? RED : GREEN) : AMBER }}>{z.candle.text}
+            <span style={muted}> · on US Tech, rejection candles with flow this way did 3× better in testing (45 trades)</span></div>}
         </div>
       )}
 

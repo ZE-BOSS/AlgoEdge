@@ -193,3 +193,11 @@ def test_15m_retest_layer_adds_zones_on_top_of_the_profile():
     assert extra and all(z["method_label"] == "15m retested & rejected" for z in extra)
     assert len(more) >= len(base)
     assert "clu15" in S.LAYERS
+
+
+def test_zone_verdict_reports_the_rejection_candle_flow():
+    rows = [{"flags": [], "delta": 5.0}] * 3 + [{"flags": [], "delta": -40.0}]
+    z = F.at_zone(rows, None, [{"side": "SELL", "top": 101, "bottom": 99}], 100.0, 1.0)
+    assert z["candle"]["with"] is True and "sellers" in z["candle"]["text"]
+    z = F.at_zone(rows, None, [{"side": "BUY", "top": 101, "bottom": 99}], 100.0, 1.0)
+    assert z["candle"]["with"] is False

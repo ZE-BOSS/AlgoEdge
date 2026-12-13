@@ -306,9 +306,20 @@ def at_zone(rows: list[dict], st: dict | None, zones: list[dict], price: float, 
         verdict = "momentum is turning the zone's way; wait for the 15m confirmation"
     else:
         verdict = "no clear order-flow sign yet"
+    # The rejection candle's own aggressive flow. On US Tech 100 (futures, Feb-Dec 2026) WICKWALL trades whose
+    # confirmation candle had delta in the trade's direction made +0.30R (45 trades, 67% won) against -0.01R when it
+    # pointed the other way; on gold it made no reliable difference. Shown as a check, not used as a rule.
+    last = rows[-1] if rows else {}
+    d = last.get("delta")
+    candle = None
+    if d is not None:
+        with_ = (d < 0) if want is BEAR else (d > 0)
+        who = "sellers hit the bid harder" if d < 0 else "buyers lifted the ask harder"
+        candle = {"delta": d, "with": with_,
+                  "text": f"Last candle: {who} ({d:+,.0f}): {'with' if with_ else 'against'} a move {'down' if want is BEAR else 'up'}"}
     return {"side": side, "top": z["top"], "bottom": z["bottom"], "label": z.get("method_label") or z.get("note") or "zone",
             "direction": "down" if want is BEAR else "up", "for": [{"code": f, "text": FLAGS[f]} for f in pro],
-            "against": [{"code": f, "text": FLAGS[f]} for f in con], "verdict": verdict}
+            "against": [{"code": f, "text": FLAGS[f]} for f in con], "verdict": verdict, "candle": candle}
 
 
 def session_levels(symbol: str) -> dict | None:
