@@ -1,0 +1,106 @@
+"""
+Does order flow at the zone make WICKWALL v2 better? (13 Dec 2026)
+
+Runs WICKWALL v2 unchanged on the CME futures bars (GC for gold, NQ for US Tech 100) from the shared store, Feb-Dec 2026
+(the months with aggressor flow), and tags every trade with what the order flow said at the 15m confirmation:
+
+    for      a flow flag in the trade's direction on the confirmation bar or the two before it
+             (absorption, delta divergence, momentum fade, large traders turning: backend/wickwall/flow.py)
+    against  a flag pointing the other way and none for it
+    none     no flag
+    state    the 8-bar state at confirmation agrees with the trade (sellers fading for a buy, ...)
+
+and compares win rate, average R, profit factor and drawdown for each group, overall and Aug-Dec only.
+
+    cd /opt/algoedge/live/app && ../venv/bin/python research/wickwall/orderflow_at_zones.py
+"""
+from __future__ import annotations
+
+import sys
+from datetime import datetime, timezone
+
+import numpy as np
+import pandas as pd
+
+from backend.marketdata import source, store
+from backend.wickwall import flow as F
+from backend.wickwall import strategy as S
+
+UTC = timezone.utc
+START, END = datetime(2026, 2, 1, tzinfo=UTC), datetime(2026, 12, 12, tzinfo=UTC)
+OOS = datetime(2026, 8, 1, tzinfo=UTC).timestamp()
+TF = {300: "M5", 900: "M15", 3600: "H1", 14400: "H4", 86400: "D1"}
+
+
+def frames_and_flow(future: str):
+    m = store.read_range(future, START, END, live=False)
+    fr = {}
+    for g, tf in TF.items():
+        b = source.resample(m, tf)
+        fr[g] = pd.DataFrame({"t": b["time"].to_numpy("int64"), "o": b["open"].to_numpy(float), "h": b["high"].to_numpy(float),
+                              "l": b["low"].to_numpy(float), "c": b["close"].to_numpy(float)})
+    b15 = source.resample(m, "M15")
+    start = m.index.floor("15min")
+    sums = m[["buy", "sell"]].groupby(start).sum(min_count=1)
+    b15["buy"], b15["sell"] = sums["buy"].reindex(b15.index), sums["sell"].reindex(b15.index)
+    return fr, b15.reset_index(drop=True)
+
+
+def stats(R: np.ndarray) -> dict:
+    if not len(R):
+        return {"n": 0}
+    eq = R.cumsum()
+    w, lo = R[R > 0].sum(), -R[R < 0].sum()
+    return {"n": int(len(R)), "win": round(float((R > 0).mean()), 3), "avg_r": round(float(R.mean()), 3),
+            "total_r": round(float(R.sum()), 1), "pf": round(float(w / lo), 2) if lo else None,
+            "max_dd": round(float((np.maximum.accumulate(eq) - eq).max()), 1)}
+
+
+def main() -> None:
+    out = []
+    for name, future, key in (("Gold", "GC.v.0", "XAUUSD"), ("US Tech 100", "NQ.v.0", "US Tech 100")):
+        fr, b15 = frames_and_flow(future)
+        prof = dict(S.PROFILES[key])
+        trades = S.backtest(fr, prof)
+        an = F.analyse(b15)
+        rows = an["bars"]
+        times = np.array([r["time"] for r in rows])
+        tagged = []
+        for t in trades:
+            bar = int((t["t"] - 1) // 900 * 900) - 900          # the 15m confirmation bar (entry at its close)
+            i = int(np.searchsorted(times, bar))
+            if i >= len(times) or times[i] != bar:
+                continue
+            want = F.BULL if t["s"] == 1 else F.BEAR
+            flags = {f for r in rows[max(0, i - 2):i + 1] for f in r["flags"]}
+            pro, con = flags & want, flags - want
+            st = F.state(b15.iloc[:i + 1], rows[:i + 1])
+            st_ok = bool(st and st["bias"] == ("bull" if t["s"] == 1 else "bear"))
+            tagged.append({"t": t["t"], "R": t["R"], "s": t["s"], "group": "for" if pro else "against" if con else "none",
+                           "state_ok": st_ok, "absorb": bool({"absorb_bull", "absorb_bear"} & pro),
+                           "div": bool({"div_bull", "div_bear"} & pro), "fade": bool({"fade_bull", "fade_bear"} & pro),
+                           "big": bool({"big_buy_in", "big_sell_in"} & pro)})
+        T = pd.DataFrame(tagged)
+        if T.empty:
+            print(name, "no trades with flow")
+            continue
+        R = T["R"].to_numpy()
+        groups = {"all trades": T, "flow FOR the trade": T[T.group == "for"], "no flow sign": T[T.group == "none"],
+                  "flow AGAINST": T[T.group == "against"], "skip the AGAINST ones": T[T.group != "against"],
+                  "state agrees": T[T.state_ok], "state disagrees": T[~T.state_ok],
+                  "for: absorption": T[T.absorb], "for: divergence": T[T.div], "for: fade": T[T.fade], "for: large traders": T[T.big]}
+        for label, g in groups.items():
+            r = {"market": name, "group": label, **stats(g["R"].to_numpy())}
+            oos = g[g.t >= OOS]["R"].to_numpy()
+            r["aug_dec_avg_r"] = round(float(oos.mean()), 3) if len(oos) else None
+            r["aug_dec_n"] = int(len(oos))
+            out.append(r)
+        print(f"{name}: {len(R)} trades with flow data ({len(trades)} in total)", file=sys.stderr)
+    df = pd.DataFrame(out)
+    pd.set_option("display.width", 200)
+    print(df.to_string(index=False))
+    df.to_csv("/tmp/wickwall_orderflow_research.csv", index=False)
+
+
+if __name__ == "__main__":
+    main()

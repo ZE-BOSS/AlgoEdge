@@ -267,6 +267,12 @@ async def lifespan(app: FastAPI):
             wickwall_engine.start()
         except Exception as e:
             logger.warning(f"WICKWALL engine not started: {e}")
+        # Strategy bot: back on after a restart if it was running before (a Stop keeps it off)
+        try:
+            from backend.services import bot_resume
+            app.state.bot_resume_task = asyncio.create_task(bot_resume.resume_later(), name="bot-resume")
+        except Exception as e:
+            logger.warning(f"Bot resume not scheduled: {e}")
         # Journal: copy trading, news trading and the scalper write no Journal rows of their own - this does
         try:
             from backend.services import journal_sync

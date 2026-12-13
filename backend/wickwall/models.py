@@ -40,6 +40,7 @@ class WickwallZone(Base):
     top = Column(Float)
     bottom = Column(Float)
     timeframe = Column(String(8), default="H4")
+    start_time = Column(BigInteger, nullable=True)  # where a drawn zone starts on the chart (epoch s)
     valid_until = Column(DateTime(timezone=True), nullable=True)
     note = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())

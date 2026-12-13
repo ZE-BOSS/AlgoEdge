@@ -56,6 +56,10 @@ PROFILES: dict[str, dict] = {
         "tested": {"trades": 100, "win": 0.73, "avg_r": 0.55, "pf": 3.00, "max_dd_r": 4.7},
     },
 }
+# Any other market on the chart (USDX, EURUSD, ...): zones to map and discuss, no trading rules. WICKWALL has not been
+# tested there, so the page says so and the order panel stays on the tested markets.
+GENERIC: dict = {"label": "", "zones": ("pdw", "clu4", "piv1"), "no_entry_hours_utc": None, "min_hour_utc": None,
+                 "trend_filter": False, "p1": 0.5, "spread": 0.0, "tested": None}
 ALIASES = {"GOLD": "XAUUSD", "XAU": "XAUUSD", "NAS100": "US Tech 100", "USTEC": "US Tech 100", "US100": "US Tech 100",
            "OTC_NDX": "US Tech 100", "FRXXAUUSD": "XAUUSD"}
 COMMON = {"part": 0.5, "minz": 1.5, "maxz": 10.0, "buf": 0.1, "slmin": 0.25, "slmax": 2.0, "daystop": 2, "hold_s": 48 * 3600}
