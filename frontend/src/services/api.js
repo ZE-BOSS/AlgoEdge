@@ -585,7 +585,7 @@ export const wickwall = {
   strategies: () => api.get(`${WW}/strategies`),
   status: () => api.get(`${WW}/status`),
   saveSettings: (data) => api.put(`${WW}/settings`, data),
-  chart: (symbol, tf = 'M15', count = 400) => api.get(`${WW}/chart`, { params: { symbol, tf, count } }),
+  chart: (symbol, tf = 'M15', count = 400, layers = '') => api.get(`${WW}/chart`, { params: { symbol, tf, count, layers } }),
   symbols: (q = '') => api.get(`${WW}/symbols`, { params: { q } }),
   orderflow: (symbol, tf = 'M15', count = 300) => api.get(`${WW}/orderflow`, { params: { symbol, tf, count } }),
   zones: (symbol) => api.get(`${WW}/zones`, { params: { symbol } }),

@@ -119,12 +119,19 @@ def _zone_row(r: WickwallZone) -> dict:
             "updated_at": r.updated_at.isoformat() if r.updated_at else None, "key": f"db:{r.id}"}
 
 
-async def _zone_map(user_id: str, sym: str, fr: dict | None = None) -> dict:
+def _layers(layers: str | None) -> list[str]:
+    return [x for x in (layers or "").split(",") if x in S.LAYERS]
+
+
+async def _zone_map(user_id: str, sym: str, fr: dict | None = None, layers: list[str] | None = None) -> dict:
     fr = fr or await _frames(sym)
+    prof = _profile(sym)
+    if layers:
+        prof = {**prof, "zones": tuple(prof["zones"]) + tuple(m for m in layers if m not in prof["zones"])}
     rows = await wickwall_engine.zones_for(user_id, sym)
     by_auto = {r.auto_id: r for r in rows if r.auto_id}
     auto = []
-    for z in (S.active_zones(fr, _profile(sym)) if len(fr[900]) > 50 else []):
+    for z in (S.active_zones(fr, prof) if len(fr[900]) > 50 else []):
         aid = f"{z['method']}:{z['origin']}"
         r = by_auto.get(aid)
         z["auto_id"] = aid
@@ -195,7 +202,7 @@ async def symbols(q: str = "", user: User = Depends(get_current_user)):
 
 
 @router.get("/chart")
-async def chart(symbol: str, tf: str = "M15", count: int = 400, user: User = Depends(get_current_user)):
+async def chart(symbol: str, tf: str = "M15", count: int = 400, layers: str = "", user: User = Depends(get_current_user)):
     """Candles, zones, setups and positions for any market. `count` goes up to about a year of M15 (CHART_CAP):
     the page asks for more as you scroll back."""
     sym = await _chart_sym(symbol)
@@ -210,7 +217,7 @@ async def chart(symbol: str, tf: str = "M15", count: int = 400, user: User = Dep
         df = await DataFetcher.get_historical_data(sym, tf, count=n)
         bars = [{"time": int(r.time), "open": float(r.open), "high": float(r.high), "low": float(r.low),
                  "close": float(r.close)} for r in df.itertuples()]
-    zm = await _zone_map(user.id, sym)
+    zm = await _zone_map(user.id, sym, layers=_layers(layers))
     sigs = []
     if sym in S.PROFILES:
         since = int(time.time()) - 3 * 86400
@@ -220,7 +227,7 @@ async def chart(symbol: str, tf: str = "M15", count: int = 400, user: User = Dep
                 .order_by(desc(WickwallSignal.bar_time)).limit(50))).scalars().all())
     return {"symbol": sym, "tf": tf, "bars": bars, "count": n, "cap": CHART_CAP[tf], "wickwall": sym in S.PROFILES,
             "flow": F.source_of(sym) is not None, "zones": zm["auto"], "my_zones": zm["mine"],
-            "zone_methods": [S.ZONE_METHOD_LABEL[m] for m in _profile(sym)["zones"]],
+            "zone_methods": [S.ZONE_METHOD_LABEL[m] for m in _profile(sym)["zones"]], "layers": _layers(layers),
             "signals": [{"id": x.id, **(x.payload or {})} for x in sigs],
             "positions": [] if sym == F.USDX else [p for p in await O.positions([sym])],
             "tick": None if sym == F.USDX else await L.tick(sym)}
@@ -349,12 +356,13 @@ class ReviewIn(BaseModel):
     symbol: str
     auto_id: str
     action: str                     # accept | reject | reset
+    layers: str | None = None       # zone layers switched on when the zone was shown (clu15)
 
 
 @router.post("/zones/review")
 async def review_zone(body: ReviewIn, user: User = Depends(get_current_user)):
     sym = await _chart_sym(body.symbol)
-    zm = await _zone_map(user.id, sym)
+    zm = await _zone_map(user.id, sym, layers=_layers(body.layers or body.auto_id.split(":")[0]))
     z = next((a for a in zm["auto"] if a["auto_id"] == body.auto_id), None)
     async with async_session() as s:
         old = (await s.execute(select(WickwallZone).where(WickwallZone.user_id == user.id, WickwallZone.symbol == sym,

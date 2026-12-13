@@ -65,7 +65,11 @@ ALIASES = {"GOLD": "XAUUSD", "XAU": "XAUUSD", "NAS100": "US Tech 100", "USTEC": 
 COMMON = {"part": 0.5, "minz": 1.5, "maxz": 10.0, "buf": 0.1, "slmin": 0.25, "slmax": 2.0, "daystop": 2, "hold_s": 48 * 3600}
 
 ZONE_METHOD_LABEL = {"pdw": "previous day / week high-low", "clu4": "4H multi-touch", "piv1": "1H first reaction",
-                     "piv4": "4H first reaction"}
+                     "piv4": "4H first reaction", "clu15": "15m retested & rejected"}
+# Extra zone layers the page can switch on. 15m multi-touch zones (a level price came back to and was rejected from at
+# least twice), tested 13 Dec 2026 on the Deriv year: US Tech 100 337 trades, 62% won, +0.28R, +93.8R, max DD 8.0R
+# (v2: 100 trades, 73%, +0.55R, +55.4R, 4.7R); gold 548 trades, +0.10R, max DD 12.9R (worse than v2).
+LAYERS = {"clu15"}
 
 CONFIRMATIONS = [
     "Price reaches the zone from the correct side: from BELOW for a sell, from ABOVE for a buy.",
@@ -118,6 +122,8 @@ def zone_set(frames: dict, method: str) -> list:
         return C.piv_zones(d[3600], 3600, "piv1", 3, 3, 3.0, 24, 10 * 86400)
     if method == "piv4":
         return C.piv_zones(d[14400], 14400, "piv4", 2, 2, 2.5, 12, 45 * 86400)
+    if method == "clu15":
+        return C.cluster_zones(d[900], 900, "clu15", age=10 * 86400)
     raise ValueError(method)
 
 

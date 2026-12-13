@@ -596,8 +596,8 @@ function Zones({ symbol, tf, digits, data, flow, showRejected, setShowRejected, 
                 <td style={{ display: 'flex', gap: 4, padding: 4 }}>
                   <CopyBtn z={z} source={`algorithm: ${z.method_label}`} />
                   <button className="btn btn-sm btn-secondary" title="Discuss" onClick={() => setDiscuss(z)}><MessageSquare size={13} /></button>
-                  <button className="btn btn-sm btn-secondary" title="Accept" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'accept' }))}><Check size={13} /></button>
-                  <button className="btn btn-sm btn-secondary" title="Reject" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'reject' }))}><X size={13} /></button>
+                  <button className="btn btn-sm btn-secondary" title="Accept" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'accept', layers: data?.layers?.join(',') }))}><Check size={13} /></button>
+                  <button className="btn btn-sm btn-secondary" title="Reject" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'reject', layers: data?.layers?.join(',') }))}><X size={13} /></button>
                   <button className="btn btn-sm btn-secondary" title="Correct (move / resize)" onClick={() => setEdit({ auto_id: z.auto_id, side: z.side, top: z.top.toFixed(d), bottom: z.bottom.toFixed(d) })}><Pencil size={13} /></button>
                   {z.review && <button className="btn btn-sm btn-secondary" title="Undo review" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'reset' }))}>↺</button>}
                 </td>
@@ -736,15 +736,17 @@ export default function ManualTrading() {
   const [showFlow, setShowFlow] = useState(true);
   const [mainChart, setMainChart] = useState(null);
   const [counts, setCounts] = useState({});
+  const [layer15, setLayer15] = useState(false);
+  const layers = layer15 ? 'clu15' : '';
   const viewKey = `${symbol}|${tf}`;
   const count = counts[viewKey] || FIRST_COUNT[tf] || 2000;
 
   const { data: strategies } = useQuery({ queryKey: qk('ww-strategies'), queryFn: () => wickwall.strategies().then((r) => r.data), staleTime: 3600000 });
   const { data: status } = useQuery({ queryKey: qk('ww-status'), queryFn: () => wickwall.status().then((r) => r.data), refetchInterval: 60000 });
   // history (big, fetched once per depth) + the live tail (small, every 15 s): one merged chart
-  const { data: hist, isFetching: histBusy } = useQuery({ queryKey: qk('ww-chart-hist', symbol, tf, count), queryFn: () => wickwall.chart(symbol, tf, count).then((r) => r.data),
+  const { data: hist, isFetching: histBusy } = useQuery({ queryKey: qk('ww-chart-hist', symbol, tf, count, layers), queryFn: () => wickwall.chart(symbol, tf, count, layers).then((r) => r.data),
     staleTime: 300000, placeholderData: (prev) => (prev && prev.symbol && prev.tf === tf ? prev : undefined) });
-  const { data: tail, isFetching } = useQuery({ queryKey: qk('ww-chart', symbol, tf), queryFn: () => wickwall.chart(symbol, tf, 300).then((r) => r.data), refetchInterval: 15000,
+  const { data: tail, isFetching } = useQuery({ queryKey: qk('ww-chart', symbol, tf, layers), queryFn: () => wickwall.chart(symbol, tf, 300, layers).then((r) => r.data), refetchInterval: 15000,
     placeholderData: keepPreviousData });
   const { data: flow } = useQuery({ queryKey: qk('ww-flow', symbol, tf), queryFn: () => wickwall.orderflow(symbol, tf, 300).then((r) => r.data), refetchInterval: 10000 });
   const { data: positions } = useQuery({ queryKey: qk('ww-positions'), queryFn: () => wickwall.positions().then((r) => r.data), refetchInterval: 5000 });
@@ -817,6 +819,8 @@ export default function ManualTrading() {
             <button className={`btn btn-sm ${drawMode ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setDrawMode(!drawMode)} title="Drag a box on the chart to mark a zone">
               <Square size={13} /> {drawMode ? 'Drawing…' : 'Draw zone'}</button>
             <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" style={{ width: 'auto' }} checked={showFlow} onChange={(e) => setShowFlow(e.target.checked)} /> order-flow marks</label>
+            <label style={{ display: 'flex', gap: 4, alignItems: 'center' }} title="15m zones price came back to and was rejected from at least twice. Tested: adds profit on US Tech 100 (lower win rate), not on gold.">
+              <input type="checkbox" style={{ width: 'auto' }} checked={layer15} onChange={(e) => setLayer15(e.target.checked)} /> 15m retest zones</label>
             <span><span style={{ color: RED }}>■</span> sell <span style={{ color: GREEN }}>■</span> buy <span style={{ color: BLUE }}>■</span> yours <span style={{ color: AMBER }}>■</span> draft</span>
             {chart?.bars?.length ? <span title="Scroll left for older bars">{chart.bars.length.toLocaleString()} bars{chart.count >= chart.cap ? ' (max)' : ''}</span> : null}
             {draft.picking && <b style={{ color: AMBER }}> · click the chart: {draft.a === '' ? 'first edge' : 'second edge'}</b>}</span>}>

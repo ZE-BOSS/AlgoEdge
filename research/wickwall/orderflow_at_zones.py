@@ -85,13 +85,15 @@ def main() -> None:
             print(name, "no trades with flow")
             continue
         R = T["R"].to_numpy()
-        groups = {"all trades": T, "flow FOR the trade": T[T.group == "for"], "no flow sign": T[T.group == "none"],
-                  "flow AGAINST": T[T.group == "against"], "skip the AGAINST ones": T[T.group != "against"],
-                  "state agrees": T[T.state_ok], "state disagrees": T[~T.state_ok],
-                  "for: absorption": T[T.absorb], "for: divergence": T[T.div], "for: fade": T[T.fade], "for: large traders": T[T.big]}
+        g_ = T["group"]
+        groups = {"all trades": T, "flow FOR the trade": T[g_ == "for"], "no flow sign": T[g_ == "none"],
+                  "flow AGAINST": T[g_ == "against"], "skip the AGAINST ones": T[g_ != "against"],
+                  "state agrees": T[T["state_ok"]], "state disagrees": T[~T["state_ok"]],
+                  "for: absorption": T[T["absorb"]], "for: divergence": T[T["div"]], "for: fade": T[T["fade"]],
+                  "for: large traders": T[T["big"]]}
         for label, g in groups.items():
             r = {"market": name, "group": label, **stats(g["R"].to_numpy())}
-            oos = g[g.t >= OOS]["R"].to_numpy()
+            oos = g[g["t"] >= OOS]["R"].to_numpy()
             r["aug_dec_avg_r"] = round(float(oos.mean()), 3) if len(oos) else None
             r["aug_dec_n"] = int(len(oos))
             out.append(r)

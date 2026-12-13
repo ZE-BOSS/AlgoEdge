@@ -180,3 +180,16 @@ def test_bot_resumes_after_restart_unless_stopped(monkeypatch):
         await R.resume_later()
         assert len(started) == 1
     asyncio.run(run())
+
+
+def test_15m_retest_layer_adds_zones_on_top_of_the_profile():
+    from pathlib import Path
+    from backend.wickwall import strategy as S
+    fx = Path(__file__).parent / "fixtures" / "wickwall"
+    fr = {g: pd.read_csv(fx / f"USTECH_{g}.csv.gz") for g in (300, 900, 3600, 14400, 86400)}
+    base = S.active_zones(fr, S.PROFILES["US Tech 100"])
+    more = S.active_zones(fr, {**S.PROFILES["US Tech 100"], "zones": ("piv1", "piv4", "clu15")})
+    extra = [z for z in more if z["method"] == "clu15"]
+    assert extra and all(z["method_label"] == "15m retested & rejected" for z in extra)
+    assert len(more) >= len(base)
+    assert "clu15" in S.LAYERS
