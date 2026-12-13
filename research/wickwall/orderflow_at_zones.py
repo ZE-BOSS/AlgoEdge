@@ -76,7 +76,17 @@ def main() -> None:
             pro, con = flags & want, flags - want
             st = F.state(b15.iloc[:i + 1], rows[:i + 1])
             st_ok = bool(st and st["bias"] == ("bull" if t["s"] == 1 else "bear"))
-            tagged.append({"t": t["t"], "R": t["R"], "s": t["s"], "group": "for" if pro else "against" if con else "none",
+            s_ = t["s"]
+            dl = b15["delta"].to_numpy(float)
+            h2 = b15["delta_h2"].to_numpy(float)
+            bb, bs = b15["big_buy"].fillna(0).to_numpy(float), b15["big_sell"].fillna(0).to_numpy(float)
+            vol = b15["of_vol"].to_numpy(float)
+            vavg = float(np.nanmean(vol[max(0, i - 20):i])) if i > 5 else np.nan
+            approach = float(np.nansum(dl[max(0, i - 4):i])) * s_
+            extra = {"conf_with": dl[i] * s_ > 0, "conf_against": dl[i] * s_ < 0, "h2_with": h2[i] * s_ > 0,
+                     "approach_against": approach < 0, "approach_with": approach > 0,
+                     "big_with": (bb[i] - bs[i]) * s_ > 0, "heavy": bool(np.isfinite(vavg) and vol[i] >= 1.5 * vavg)}
+            tagged.append({**extra, "t": t["t"], "R": t["R"], "s": t["s"], "group": "for" if pro else "against" if con else "none",
                            "state_ok": st_ok, "absorb": bool({"absorb_bull", "absorb_bear"} & pro),
                            "div": bool({"div_bull", "div_bear"} & pro), "fade": bool({"fade_bull", "fade_bear"} & pro),
                            "big": bool({"big_buy_in", "big_sell_in"} & pro)})
@@ -90,7 +100,16 @@ def main() -> None:
                   "flow AGAINST": T[g_ == "against"], "skip the AGAINST ones": T[g_ != "against"],
                   "state agrees": T[T["state_ok"]], "state disagrees": T[~T["state_ok"]],
                   "for: absorption": T[T["absorb"]], "for: divergence": T[T["div"]], "for: fade": T[T["fade"]],
-                  "for: large traders": T[T["big"]]}
+                  "for: large traders": T[T["big"]],
+                  "rejection bar delta WITH the trade": T[T["conf_with"]],
+                  "rejection bar delta AGAINST the trade": T[T["conf_against"]],
+                  "2nd half of rejection bar WITH": T[T["h2_with"]],
+                  "approach flow pushed INTO the zone": T[T["approach_against"]],
+                  "approach flow already WITH the trade": T[T["approach_with"]],
+                  "big trades on the bar WITH": T[T["big_with"]],
+                  "heavy volume on the rejection bar": T[T["heavy"]],
+                  "heavy + delta AGAINST (absorbed)": T[T["heavy"] & T["conf_against"]],
+                  "heavy + delta WITH": T[T["heavy"] & T["conf_with"]]}
         for label, g in groups.items():
             r = {"market": name, "group": label, **stats(g["R"].to_numpy())}
             oos = g[g["t"] >= OOS]["R"].to_numpy()
