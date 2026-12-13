@@ -56,8 +56,21 @@ def stats(R: np.ndarray) -> dict:
             "max_dd": round(float((np.maximum.accumulate(eq) - eq).max()), 1)}
 
 
+def dollar_15m() -> pd.DataFrame:
+    """The USDX composite (CME FX futures, DXY weights) on 15m: close and dollar delta ($M bought - sold)."""
+    m = F.usdx_minutes(START, END)
+    b = source.resample(m, "M15")
+    start = m.index.floor("15min")
+    sums = m[["buy", "sell"]].groupby(start).sum(min_count=1)
+    b["usd_delta"] = (sums["buy"] - sums["sell"]).reindex(b.index)
+    return pd.DataFrame({"time": b["time"].to_numpy("int64"), "close": b["close"].to_numpy(float),
+                         "usd_delta": b["usd_delta"].fillna(0).to_numpy(float)})
+
+
 def main() -> None:
     out = []
+    usd = dollar_15m()
+    ut, uc, ud = usd["time"].to_numpy(), usd["close"].to_numpy(), usd["usd_delta"].to_numpy()
     for name, future, key in (("Gold", "GC.v.0", "XAUUSD"), ("US Tech 100", "NQ.v.0", "US Tech 100")):
         fr, b15 = frames_and_flow(future)
         prof = dict(S.PROFILES[key])
@@ -86,6 +99,18 @@ def main() -> None:
             extra = {"conf_with": dl[i] * s_ > 0, "conf_against": dl[i] * s_ < 0, "h2_with": h2[i] * s_ > 0,
                      "approach_against": approach < 0, "approach_with": approach > 0,
                      "big_with": (bb[i] - bs[i]) * s_ > 0, "heavy": bool(np.isfinite(vavg) and vol[i] >= 1.5 * vavg)}
+            j = int(np.searchsorted(ut, bar, side="right")) - 1     # last dollar bar closed by the confirmation
+            if j >= 96:
+                # a falling dollar is "with" a buy (gold up, risk-on Nasdaq), a rising dollar with a sell
+                d4 = uc[j] - uc[j - 16]
+                d24 = uc[j] - uc[j - 96]
+                f4 = float(np.sum(ud[j - 15:j + 1]))
+                extra.update({"usd4_with": d4 * s_ < 0, "usd4_against": d4 * s_ > 0,
+                              "usd24_with": d24 * s_ < 0, "usd24_against": d24 * s_ > 0,
+                              "usdflow_with": f4 * s_ < 0, "usdflow_against": f4 * s_ > 0})
+            else:
+                extra.update({k: False for k in ("usd4_with", "usd4_against", "usd24_with", "usd24_against",
+                                                 "usdflow_with", "usdflow_against")})
             tagged.append({**extra, "t": t["t"], "R": t["R"], "s": t["s"], "group": "for" if pro else "against" if con else "none",
                            "state_ok": st_ok, "absorb": bool({"absorb_bull", "absorb_bear"} & pro),
                            "div": bool({"div_bull", "div_bear"} & pro), "fade": bool({"fade_bull", "fade_bear"} & pro),
@@ -109,7 +134,14 @@ def main() -> None:
                   "big trades on the bar WITH": T[T["big_with"]],
                   "heavy volume on the rejection bar": T[T["heavy"]],
                   "heavy + delta AGAINST (absorbed)": T[T["heavy"] & T["conf_against"]],
-                  "heavy + delta WITH": T[T["heavy"] & T["conf_with"]]}
+                  "heavy + delta WITH": T[T["heavy"] & T["conf_with"]],
+                  "dollar 4h move WITH the trade": T[T["usd4_with"]],
+                  "dollar 4h move AGAINST": T[T["usd4_against"]],
+                  "dollar 24h trend WITH": T[T["usd24_with"]],
+                  "dollar 24h trend AGAINST": T[T["usd24_against"]],
+                  "dollar order flow (4h) WITH": T[T["usdflow_with"]],
+                  "dollar order flow (4h) AGAINST": T[T["usdflow_against"]],
+                  "rejection delta WITH + dollar 4h WITH": T[T["conf_with"] & T["usd4_with"]]}
         for label, g in groups.items():
             r = {"market": name, "group": label, **stats(g["R"].to_numpy())}
             oos = g[g["t"] >= OOS]["R"].to_numpy()
