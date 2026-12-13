@@ -78,6 +78,10 @@ async def init_db():
         # style message rather than by clause syntax.
         add_column_migrations = [
             "ALTER TABLE users ADD COLUMN is_admin BOOLEAN DEFAULT FALSE;",
+            # Manual Trading (WICKWALL): a page order is a TP1 trade + a runner. The table first shipped without these
+            # two columns, so servers that already created it need them added.
+            "ALTER TABLE wickwall_trades ADD COLUMN group_id BIGINT;",
+            "ALTER TABLE wickwall_trades ADD COLUMN leg VARCHAR(8);",
             # investor platform, Phase 4 — fee lifecycle
             "ALTER TABLE fee_accruals ADD COLUMN paid_at TIMESTAMP;",
             # per-investor fee terms and minimum
