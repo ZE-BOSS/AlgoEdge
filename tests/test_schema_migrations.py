@@ -40,6 +40,7 @@ import backend.mt5.cash_models  # noqa: E402,F401
 import backend.rl.models  # noqa: E402,F401
 import backend.groups.models  # noqa: E402,F401
 import backend.wickwall.models  # noqa: E402,F401
+import backend.services.bot_resume  # noqa: E402,F401
 
 # Columns added to tables that already exist in production. Each one must have
 # an `ALTER TABLE ... ADD COLUMN` line in `database.init_db`, or an upgrade
@@ -58,9 +59,10 @@ NEW_COLUMNS_ON_EXISTING_TABLES = [
     ("fund_settings", "referral_l2_pct"),
     ("investor_applications", "referral_code"),
     ("investor_applications", "referred_by"),
-    # Manual Trading: a page order is a TP1 trade + a runner (12 Dec 2026)
+    # Manual Trading: a page order is a TP1 trade + a runner (12 Dec 2026); zones drawn on the chart (13 Dec 2026)
     ("wickwall_trades", "group_id"),
     ("wickwall_trades", "leg"),
+    ("wickwall_zones", "start_time"),
 ]
 
 

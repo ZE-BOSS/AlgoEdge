@@ -20,6 +20,8 @@ backend/api/routes/wickwall.py - the Manual Trading page (WICKWALL v2) API.
 """
 from __future__ import annotations
 
+import asyncio
+
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -31,6 +33,7 @@ from backend.api.deps import get_current_user
 from backend.data.database import async_session
 from backend.data.models import User
 from backend.utils.logger import get_logger
+from backend.wickwall import flow as F
 from backend.wickwall import live as L
 from backend.wickwall import orders as O
 from backend.wickwall import review as RV
@@ -44,10 +47,59 @@ UTC = timezone.utc
 
 
 def _sym(symbol: str) -> str:
+    """A market WICKWALL trades (orders, signals, journal)."""
     s = S.canonical(symbol)
     if not s:
         raise HTTPException(400, f"WICKWALL trades {', '.join(S.PROFILES)} only")
     return s
+
+
+CHART_CAP = {"M5": 15000, "M15": 25000, "H1": 9000, "H4": 2500, "D1": 1500}   # about a year on M15
+_symbols_cache: tuple[float, list[str]] = (0.0, [])
+
+
+async def _mt5_symbols() -> list[str]:
+    global _symbols_cache
+    if time.time() - _symbols_cache[0] < 600 and _symbols_cache[1]:
+        return _symbols_cache[1]
+    try:
+        import MetaTrader5 as mt5
+
+        from backend.mt5.executor import run_mt5
+        names = sorted({x.name for x in (await run_mt5(mt5.symbols_get) or [])})
+    except Exception as e:  # noqa: BLE001  no terminal here
+        logger.debug(f"[WICKWALL] symbols: {e}")
+        names = []
+    if names:
+        _symbols_cache = (time.time(), names)
+    return names
+
+
+async def _chart_sym(symbol: str) -> str:
+    """Any market to chart and map zones on: a WICKWALL market, the USDX composite, or a symbol on this account."""
+    if F.is_usdx(symbol):
+        return F.USDX
+    s = S.canonical(symbol)
+    if s:
+        return s
+    sym = (symbol or "").strip()
+    if not sym or len(sym) > 32:
+        raise HTTPException(400, "unknown symbol")
+    names = await _mt5_symbols()
+    if names and sym not in names:
+        hit = next((n for n in names if n.upper() == sym.upper()), None)
+        if hit is None:
+            raise HTTPException(400, f"{sym} is not a symbol on this account")
+        sym = hit
+    return sym
+
+
+def _profile(sym: str) -> dict:
+    return S.PROFILES.get(sym) or S.GENERIC
+
+
+async def _frames(sym: str) -> dict:
+    return await asyncio.to_thread(F.frames, sym) if sym == F.USDX else await L.frames(sym)
 
 
 async def _settings(user_id: str) -> WickwallSettings:
@@ -63,16 +115,23 @@ async def _settings(user_id: str) -> WickwallSettings:
 def _zone_row(r: WickwallZone) -> dict:
     return {"id": r.id, "symbol": r.symbol, "origin": r.origin, "auto_id": r.auto_id, "status": r.status, "side": r.side,
             "top": r.top, "bottom": r.bottom, "timeframe": r.timeframe, "note": r.note,
-            "valid_until": r.valid_until.isoformat() if r.valid_until else None,
+            "valid_until": r.valid_until.isoformat() if r.valid_until else None, "start_time": r.start_time,
             "updated_at": r.updated_at.isoformat() if r.updated_at else None, "key": f"db:{r.id}"}
 
 
-async def _zone_map(user_id: str, sym: str, fr: dict | None = None) -> dict:
-    fr = fr or await L.frames(sym)
+def _layers(layers: str | None) -> list[str]:
+    return [x for x in (layers or "").split(",") if x in S.LAYERS]
+
+
+async def _zone_map(user_id: str, sym: str, fr: dict | None = None, layers: list[str] | None = None) -> dict:
+    fr = fr or await _frames(sym)
+    prof = _profile(sym)
+    if layers:
+        prof = {**prof, "zones": tuple(prof["zones"]) + tuple(m for m in layers if m not in prof["zones"])}
     rows = await wickwall_engine.zones_for(user_id, sym)
     by_auto = {r.auto_id: r for r in rows if r.auto_id}
     auto = []
-    for z in S.active_zones(fr, S.PROFILES[sym]):
+    for z in (S.active_zones(fr, prof) if len(fr[900]) > 50 else []):
         aid = f"{z['method']}:{z['origin']}"
         r = by_auto.get(aid)
         z["auto_id"] = aid
@@ -127,30 +186,88 @@ async def save_settings(body: SettingsIn, user: User = Depends(get_current_user)
     return {"ok": True}
 
 
+@router.get("/symbols")
+async def symbols(q: str = "", user: User = Depends(get_current_user)):
+    """Markets to chart: the WICKWALL ones, the USDX composite, and every symbol on this account matching `q`."""
+    names = await _mt5_symbols()
+    fixed = [{"symbol": k, "label": v["label"], "wickwall": True} for k, v in S.PROFILES.items()]
+    fixed.append({"symbol": F.USDX, "label": "USDX · dollar index (CME FX futures)", "wickwall": False})
+    qq = q.strip().upper()
+    other = [n for n in names if n not in S.PROFILES and (not qq or qq in n.upper())][:60]
+    out = [x for x in fixed if not qq or qq in x["symbol"].upper() or qq in x["label"].upper()]
+    out += [{"symbol": n, "label": n, "wickwall": False} for n in other]
+    for x in out:
+        x["flow"] = F.source_of(x["symbol"]) is not None
+    return out
+
+
 @router.get("/chart")
-async def chart(symbol: str, tf: str = "M15", count: int = 400, user: User = Depends(get_current_user)):
-    sym = _sym(symbol)
-    from backend.mt5.data_fetcher import DataFetcher
+async def chart(symbol: str, tf: str = "M15", count: int = 400, layers: str = "", user: User = Depends(get_current_user)):
+    """Candles, zones, setups and positions for any market. `count` goes up to about a year of M15 (CHART_CAP):
+    the page asks for more as you scroll back."""
+    sym = await _chart_sym(symbol)
     tf = tf.upper()
-    if tf not in ("M5", "M15", "H1", "H4", "D1"):
+    if tf not in CHART_CAP:
         raise HTTPException(400, "tf must be M5, M15, H1, H4 or D1")
-    df = await DataFetcher.get_historical_data(sym, tf, count=min(max(count, 50), 2000))
-    bars = [{"time": int(r.time), "open": float(r.open), "high": float(r.high), "low": float(r.low), "close": float(r.close)}
-            for r in df.itertuples()]
-    zm = await _zone_map(user.id, sym)
-    since = int(time.time()) - 3 * 86400
-    async with async_session() as s:
-        sigs = list((await s.execute(select(WickwallSignal).where(
-            WickwallSignal.user_id == user.id, WickwallSignal.symbol == sym, WickwallSignal.bar_time >= since)
-            .order_by(desc(WickwallSignal.bar_time)).limit(50))).scalars().all())
-    return {"symbol": sym, "tf": tf, "bars": bars, "zones": zm["auto"], "my_zones": zm["mine"],
+    n = min(max(int(count), 50), CHART_CAP[tf])
+    if sym == F.USDX:
+        bars = await asyncio.to_thread(F.price_bars, sym, tf, n)
+    else:
+        from backend.mt5.data_fetcher import DataFetcher
+        df = await DataFetcher.get_historical_data(sym, tf, count=n)
+        bars = [{"time": int(r.time), "open": float(r.open), "high": float(r.high), "low": float(r.low),
+                 "close": float(r.close)} for r in df.itertuples()]
+    zm = await _zone_map(user.id, sym, layers=_layers(layers))
+    sigs = []
+    if sym in S.PROFILES:
+        since = int(time.time()) - 3 * 86400
+        async with async_session() as s:
+            sigs = list((await s.execute(select(WickwallSignal).where(
+                WickwallSignal.user_id == user.id, WickwallSignal.symbol == sym, WickwallSignal.bar_time >= since)
+                .order_by(desc(WickwallSignal.bar_time)).limit(50))).scalars().all())
+    return {"symbol": sym, "tf": tf, "bars": bars, "count": n, "cap": CHART_CAP[tf], "wickwall": sym in S.PROFILES,
+            "flow": F.source_of(sym) is not None, "zones": zm["auto"], "my_zones": zm["mine"],
+            "zone_methods": [S.ZONE_METHOD_LABEL[m] for m in _profile(sym)["zones"]], "layers": _layers(layers),
             "signals": [{"id": x.id, **(x.payload or {})} for x in sigs],
-            "positions": [p for p in await O.positions([sym])], "tick": await L.tick(sym)}
+            "positions": [] if sym == F.USDX else [p for p in await O.positions([sym])],
+            "tick": None if sym == F.USDX else await L.tick(sym)}
+
+
+@router.get("/orderflow")
+async def orderflow(symbol: str, tf: str = "M15", count: int = 300, user: User = Depends(get_current_user)):
+    """Who is pushing price, from the CME futures behind the market: per-bar buying / selling, delta, cumulative
+    delta, large trades, absorption / exhaustion flags, the current state, and what the flow says at the nearest zone."""
+    sym = await _chart_sym(symbol)
+    tf = tf.upper()
+    if tf not in CHART_CAP:
+        raise HTTPException(400, "tf must be M5, M15, H1, H4 or D1")
+    src = F.source_of(sym)
+    if src is None:
+        return {"available": False, "symbol": sym,
+                "reason": "No exchange order flow for this market: it is a synthetic index or has no CME future behind it."}
+    n = min(max(int(count), 50), 1500)
+    b = await asyncio.to_thread(F.flow_bars, sym, tf, n)
+    if not len(b) or b["delta"].notna().sum() == 0:
+        return {"available": False, "symbol": sym, "source": src, "reason": "No order-flow data stored for this market yet."}
+    an = F.analyse(b)
+    fr = await _frames(sym)
+    zone = None
+    if len(fr[900]) > 20:
+        from backend.wickwall import core as C
+        zm = await _zone_map(user.id, sym, fr)
+        zones = [z for z in zm["auto"] if z.get("review") != "rejected"] + \
+                [z for z in zm["mine"] if z.get("status") == "active"]
+        tk = None if sym == F.USDX else await L.tick(sym)
+        price = (tk["bid"] + tk["ask"]) / 2 if tk else float(fr[900].c.values[-1])
+        zone = F.at_zone(an["bars"], an["state"], zones, price, float(C.atr(fr[900])[-1]))
+    return {"available": True, "symbol": sym, "tf": tf, "source": src, "live_lag_s": F.live_lag(sym),
+            "bars": an["bars"], "state": an["state"], "zone": zone,
+            "session": None if sym == F.USDX else F.session_levels(sym), "legend": F.FLAGS}
 
 
 @router.get("/zones")
 async def zones(symbol: str, user: User = Depends(get_current_user)):
-    sym = _sym(symbol)
+    sym = await _chart_sym(symbol)
     zm = await _zone_map(user.id, sym)
     return {"symbol": sym, "auto": zm["auto"], "mine": zm["mine"]}
 
@@ -164,6 +281,7 @@ class ZoneIn(BaseModel):
     valid_days: float = 10
     note: str | None = None
     auto_id: str | None = None      # set when this corrects one of the algorithm's zones
+    start_time: int | None = None   # where a zone drawn on the chart starts (epoch s)
 
 
 def _check_zone(side: str, top: float, bottom: float):
@@ -175,7 +293,7 @@ def _check_zone(side: str, top: float, bottom: float):
 
 @router.post("/zones")
 async def add_zone(body: ZoneIn, user: User = Depends(get_current_user)):
-    sym = _sym(body.symbol)
+    sym = await _chart_sym(body.symbol)
     _check_zone(body.side, body.top, body.bottom)
     async with async_session() as s:
         if body.auto_id:
@@ -185,7 +303,8 @@ async def add_zone(body: ZoneIn, user: User = Depends(get_current_user)):
                 await s.delete(old)
         row = WickwallZone(user_id=user.id, symbol=sym, origin="auto" if body.auto_id else "user", auto_id=body.auto_id,
                            status="active", side=body.side, top=body.top, bottom=body.bottom, timeframe=body.timeframe,
-                           valid_until=datetime.now(UTC) + timedelta(days=body.valid_days), note=body.note)
+                           valid_until=datetime.now(UTC) + timedelta(days=body.valid_days), note=body.note,
+                           start_time=body.start_time)
         s.add(row)
         await s.commit()
         await s.refresh(row)
@@ -237,12 +356,13 @@ class ReviewIn(BaseModel):
     symbol: str
     auto_id: str
     action: str                     # accept | reject | reset
+    layers: str | None = None       # zone layers switched on when the zone was shown (clu15)
 
 
 @router.post("/zones/review")
 async def review_zone(body: ReviewIn, user: User = Depends(get_current_user)):
-    sym = _sym(body.symbol)
-    zm = await _zone_map(user.id, sym)
+    sym = await _chart_sym(body.symbol)
+    zm = await _zone_map(user.id, sym, layers=_layers(body.layers or body.auto_id.split(":")[0]))
     z = next((a for a in zm["auto"] if a["auto_id"] == body.auto_id), None)
     async with async_session() as s:
         old = (await s.execute(select(WickwallZone).where(WickwallZone.user_id == user.id, WickwallZone.symbol == sym,
@@ -262,11 +382,11 @@ async def review_zone(body: ReviewIn, user: User = Depends(get_current_user)):
 
 
 @router.get("/zones/check")
-async def check_zone(symbol: str, top: float, bottom: float, user: User = Depends(get_current_user)):
-    sym = _sym(symbol)
-    fr = await L.frames(sym)
+async def check_zone(symbol: str, top: float, bottom: float, side: str = "BOTH", user: User = Depends(get_current_user)):
+    sym = await _chart_sym(symbol)
+    fr = await _frames(sym)
     zm = await _zone_map(user.id, sym, fr)
-    return {"checks": RV.zone_checks(fr, S.PROFILES[sym], {"top": top, "bottom": bottom}, zm["auto"])}
+    return {"checks": RV.zone_checks(fr, _profile(sym), {"top": top, "bottom": bottom, "side": side}, zm["auto"])}
 
 
 @router.get("/zones/thread")
@@ -295,7 +415,7 @@ ZONE_SYSTEM = ("You are Claude, reviewing a price zone with Chris for the WICKWA
 
 @router.post("/zones/thread")
 async def comment(body: CommentIn, user: User = Depends(get_current_user)):
-    sym = _sym(body.symbol)
+    sym = await _chart_sym(body.symbol)
     if not body.body.strip():
         raise HTTPException(400, "empty note")
     async with async_session() as s:
@@ -303,10 +423,10 @@ async def comment(body: CommentIn, user: User = Depends(get_current_user)):
         await s.commit()
     reply = None
     if body.ask_claude:
-        fr = await L.frames(sym)
+        fr = await _frames(sym)
         zm = await _zone_map(user.id, sym, fr)
         z = body.zone or {}
-        checks = RV.zone_checks(fr, S.PROFILES[sym], z, zm["auto"]) if z.get("top") is not None else []
+        checks = RV.zone_checks(fr, _profile(sym), z, zm["auto"]) if z.get("top") is not None else []
         brief = await wickwall_engine.brief(user.id)
         sb = next((x for x in brief["symbols"] if x.get("symbol") == sym), {})
         async with async_session() as s:
@@ -315,7 +435,8 @@ async def comment(body: CommentIn, user: User = Depends(get_current_user)):
                 .order_by(WickwallZoneComment.created_at))).scalars().all())[-10:]
         ctx = (f"Instrument: {sym}. Price {sb.get('price')}, daily trend {sb.get('trend')}.\n"
                f"Zone: {z}\nRule checks: {checks}\nToday's high-impact news: {brief.get('news')}\n"
-               f"Profile rules: {S.PROFILE_RULES[sym]}\nEntry confirmations: {S.CONFIRMATIONS}\n"
+               f"Profile rules: {S.PROFILE_RULES.get(sym, ['zone mapping only: WICKWALL is not tested on this market'])}\n"
+               f"Entry confirmations: {S.CONFIRMATIONS}\n"
                "Discussion so far:\n" + "\n".join(f"{h.author}: {h.body}" for h in hist))
         from backend.api.routes.analysis import _user_api_keys
         from backend.services.llm_service import DEFAULT_MODELS, LLMService, LLMUnavailable

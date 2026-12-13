@@ -105,6 +105,25 @@ def exit_checks(fr: dict, side: str, entry: float, sl: float, tp1: float | None,
     return out, outcome
 
 
+def rejections(df, top: float, bot: float, side: str, gap: int = 3) -> tuple[int, int | None]:
+    """Times price came into [bot, top] and closed back out the zone's way (a retest that was rejected), counted once
+    per visit (bars within `gap` of each other are one visit). side SELL: entered from below, closed below; BUY: the
+    mirror; BOTH: either. Returns (visits rejected, time of the last one)."""
+    if not len(df):
+        return 0, None
+    h, l, c, t = df.h.values, df.l.values, df.c.values, df.t.values  # noqa: E741
+    hit = np.zeros(len(df), bool)
+    if side in ("SELL", "BOTH"):
+        hit |= (h >= bot) & (c < bot)
+    if side in ("BUY", "BOTH"):
+        hit |= (l <= top) & (c > top)
+    idx = np.flatnonzero(hit)
+    if not len(idx):
+        return 0, None
+    visits = 1 + int(np.sum(np.diff(idx) > gap))
+    return visits, int(t[idx[-1]])
+
+
 def zone_checks(fr: dict, profile: dict, zone: dict, auto: list[dict]) -> list[dict]:
     """A trader-marked zone against the rules the algorithm uses for its own."""
     m15, h4 = fr[900], fr[14400]
@@ -118,7 +137,13 @@ def zone_checks(fr: dict, profile: dict, zone: dict, auto: list[dict]) -> list[d
                  (sl_ & (lookback.l.values <= top) & (lookback.l.values >= bot - 0.25 * A4)).sum())
     overlap = [a for a in auto if a["bottom"] <= top and a["top"] >= bot]
     height = top - bot
+    side = (zone.get("side") or "BOTH").upper()
+    rej = {name: rejections(fr[g].iloc[-n:], top, bot, side)[0] for name, g, n in
+           (("15m", 900, 900), ("1H", 3600, 700), ("4H", 14400, 360))}
+    total = sum(rej.values())
     return [
+        {"rule": "Retested and rejected (any timeframe)", "ok": total >= 2,
+         "detail": f"{rej['15m']}x on 15m, {rej['1H']}x on 1H, {rej['4H']}x on 4H (closed back out of the zone)"},
         {"rule": "Price reversed here before (4H swings inside the zone)", "ok": piv_in >= 1,
          "detail": f"{piv_in} 4H swing point(s) in the last 60 days; {touches} 4H candles touched it"},
         {"rule": "Zone height 0.15-1.0 x 4H ATR", "ok": 0.15 * A4 <= height <= 1.0 * A4,

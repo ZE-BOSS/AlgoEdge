@@ -63,6 +63,7 @@ async def init_db():
     import backend.groups.models  # noqa: F401 — signal groups (General / VIP / VVIP)
     import backend.news.models  # noqa: F401 — news trading settings, events, journal
     import backend.scalper.models  # noqa: F401 — scalping bot settings and trades
+    import backend.services.bot_resume  # noqa: F401 — the strategy bot's saved run state (resume after restart)
     import backend.wickwall.models  # noqa: F401 — Manual Trading: zones, zone discussion, journal, signals
 
     async with engine.begin() as conn:
@@ -82,6 +83,7 @@ async def init_db():
             # two columns, so servers that already created it need them added.
             "ALTER TABLE wickwall_trades ADD COLUMN group_id BIGINT;",
             "ALTER TABLE wickwall_trades ADD COLUMN leg VARCHAR(8);",
+            "ALTER TABLE wickwall_zones ADD COLUMN start_time BIGINT;",
             # investor platform, Phase 4 — fee lifecycle
             "ALTER TABLE fee_accruals ADD COLUMN paid_at TIMESTAMP;",
             # per-investor fee terms and minimum

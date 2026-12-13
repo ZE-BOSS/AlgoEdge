@@ -10,7 +10,11 @@ Upholds=algoedge-bridge@%i.service
 User=algoedge
 EnvironmentFile=/opt/algoedge/%i/instance.env
 Environment=WINEDEBUG=-all "WINEDLLOVERRIDES=mscoree=;mshtml="
-ExecStart=/usr/bin/wine "C:/Program Files/MetaTrader 5/terminal64.exe"
+# MT5 updates itself by exiting (code 0) and handing over to liveupdate\terminal64.exe, which installs the new build
+# and starts the terminal again. Waiting only for the first process made systemd see an exit, kill the whole group -
+# the updater with it - and restart: a loop that kept demo down on 13 Dec 2026. `wineserver -w` waits until every
+# Wine process of this prefix has finished, so the updater and the terminal it relaunches run on under this unit.
+ExecStart=/bin/sh -c '/usr/bin/wine "C:/Program Files/MetaTrader 5/terminal64.exe"; exec /usr/bin/wineserver -w'
 # Wine children (wineserver) belong to this unit too.
 KillMode=control-group
 Restart=always

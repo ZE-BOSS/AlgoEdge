@@ -874,6 +874,9 @@ class BotService:
         # _reconcile_slots_with_mt5, called from the scan loop.
         self._slots_reconciled = False
 
+        from backend.services import bot_resume
+        await bot_resume.save(True, user_id, self.symbols, self.scan_interval)   # resumes after a restart
+
         return {"running": True, "message": "Bot started successfully", "symbols": self.symbols}
 
 
@@ -881,6 +884,9 @@ class BotService:
         """Stop the bot scanning loop."""
         if not self.running:
             return {"running": False, "message": "Bot is already stopped"}
+
+        from backend.services import bot_resume
+        await bot_resume.save(False)                 # a deliberate stop: do not resume after a restart
 
         self.running = False
         self.symbols = []  # a stopped bot scans nothing; the Dashboard then shows the configured slots
