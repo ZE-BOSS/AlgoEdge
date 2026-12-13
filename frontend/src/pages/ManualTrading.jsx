@@ -263,9 +263,12 @@ function ZoneChart({ data, digits, showRejected, onPick, levels, drawMode, onDra
     }));
     if (showFlow) {
       const have = new Set(times);
-      (flow?.bars || []).filter((b) => b.flags?.length && have.has(b.time)).forEach((b) => {
-        const bull = b.flags.filter(flowIsBull);
-        const bear = b.flags.filter((f) => !flowIsBull(f));
+      // only the rarer, stronger signs on the candles (absorption, divergence); fades and large-trader turns are
+      // common enough to bury the chart, so they stay in the order-flow panel
+      const STRONG = new Set(['absorb_bull', 'absorb_bear', 'div_bull', 'div_bear']);
+      (flow?.bars || []).filter((b) => b.flags?.some((f) => STRONG.has(f)) && have.has(b.time)).forEach((b) => {
+        const bull = b.flags.filter((f) => STRONG.has(f) && flowIsBull(f));
+        const bear = b.flags.filter((f) => STRONG.has(f) && !flowIsBull(f));
         if (bear.length) marks.push({ time: b.time, position: 'aboveBar', shape: 'circle', color: 'rgba(239,68,68,0.85)', text: bear.map(flowMarkText).join(' ') });
         if (bull.length) marks.push({ time: b.time, position: 'belowBar', shape: 'circle', color: 'rgba(34,197,94,0.85)', text: bull.map(flowMarkText).join(' ') });
       });
