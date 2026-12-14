@@ -2,12 +2,34 @@
 // why, cooling-off countdowns, and the hours each market trades in. The rules can be changed here: tighter values
 // apply at once, looser ones from tomorrow, so a bad day cannot talk you into loosening them.
 import { useEffect, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2, ShieldCheck, ShieldAlert } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { ChevronDown, ChevronUp, Loader2, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { wickwall } from '../../services/api';
 import { qk } from '../../services/servers';
 import { AMBER, GREEN, RED, errText, input, muted, signed } from './common';
 import { Card } from './ui';
+import { usePref } from './prefs';
+import { useDiscipline } from './queries';
+
+
+// The day at a glance, for the top bar: "Day 2/5 · 1/3 losses · +0.4R", red when stopped. Click opens the rules.
+export function RulesChip({ symbol, onClick }) {
+  const { data: d } = useDiscipline();
+  if (!d) return null;
+  const t = d.totals;
+  const r = d.rules;
+  const m = d.markets?.[symbol];
+  const blocked = d.stopped || (m && (m.locks.length || m.cooldown_until || !m.session_open));
+  const color = d.stopped ? RED : blocked || t.losses ? AMBER : GREEN;
+  return (
+    <button className="btn btn-sm" onClick={onClick} title="Today's rules"
+            style={{ background: 'transparent', border: `1px solid ${color}`, color, fontWeight: 700, display: 'flex', gap: 6, alignItems: 'center' }}>
+      {d.stopped ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
+      {d.stopped ? 'Stopped for today' : `${t.trades}/${r.max_trades_day} trades · ${t.losses}/${r.max_losses_day} losses · ${signed(t.r, 1)}R`}
+      {!d.stopped && m && blocked ? <span style={{ fontWeight: 600 }}>· {LABEL[symbol] || symbol} {m.locks.length ? 'done' : m.cooldown_until ? 'cooling off' : 'closed now'}</span> : null}
+    </button>
+  );
+}
 
 const FIELDS = [
   ['max_trades_market', 'Trades per market a day'], ['max_trades_day', 'Trades a day (all markets)'],
@@ -39,7 +61,8 @@ function Bar({ n, max }) {
 
 export default function RulesPanel() {
   const qc = useQueryClient();
-  const { data: d } = useQuery({ queryKey: qk('ww-discipline'), queryFn: () => wickwall.discipline().then((r) => r.data), refetchInterval: 20000 });
+  const { data: d } = useDiscipline();
+  const [open, setOpen] = usePref('rulesOpen', true);
   const [now, setNow] = useState(() => Date.now());
   const [edit, setEdit] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -63,7 +86,13 @@ export default function RulesPanel() {
   return (
     <Card title="Today's rules" icon={stopped ? ShieldAlert : ShieldCheck}
           style={{ borderLeft: `4px solid ${stopped ? RED : t.losses ? AMBER : GREEN}` }}
-          right={<button className="btn btn-sm btn-secondary" onClick={() => setEdit(edit ? null : { ...r })}>{edit ? 'Close' : 'Change'}</button>}>
+          right={<span style={{ display: 'flex', gap: 6 }}>
+            {(open || stopped) && <button className="btn btn-sm btn-secondary" onClick={() => setEdit(edit ? null : { ...r })}>{edit ? 'Close' : 'Change'}</button>}
+            <button className="btn btn-sm btn-secondary" aria-label={open ? 'Fold' : 'Open'} onClick={() => setOpen(!open)}>{open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</button>
+          </span>}>
+      {!open && !stopped ? (
+        <div style={{ fontSize: 13 }}>{t.trades}/{r.max_trades_day} trades · {t.losses}/{r.max_losses_day} losses · <b style={{ color: t.r >= 0 ? GREEN : RED }}>{signed(t.r, 1)}R</b></div>
+      ) : (<>
       {stopped && (
         <div style={{ background: 'rgba(239,68,68,0.12)', border: `1px solid ${RED}`, borderRadius: 8, padding: '8px 10px', marginBottom: 10 }}>
           <b style={{ color: RED }}>Stopped for today.</b> {d.day_locks.join('; ')}.
@@ -109,6 +138,7 @@ export default function RulesPanel() {
           <button className="btn btn-primary btn-sm" style={{ marginTop: 8 }} disabled={busy} onClick={save}>{busy ? <Loader2 size={13} className="spin" /> : 'Save rules'}</button>
         </div>
       )}
+      </>)}
     </Card>
   );
 }

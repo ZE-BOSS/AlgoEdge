@@ -1,25 +1,42 @@
-// Order panel: direction, lots, 1-3 take-profits (each its own trade, with your price and your lots, or the tested
-// plan's), why you are taking it, and the trades you have open with their close buttons.
+// Trade ticket: SELL / BUY tiles with the live prices, lots (kept for each market), 1-3 take-profits (each its own
+// trade, at your price and lots or the tested plan's), the stop, one line on why, and one big button. The trades you
+// have open sit underneath with their close buttons.
 import { useEffect, useMemo, useState } from 'react';
-import { Crosshair, Loader2, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Loader2, Minus, Plus, X } from 'lucide-react';
 import { wickwall } from '../../services/api';
 import { confirmOnLive } from '../../services/servers';
 import { AMBER, GREEN, RED, dp, errText, fmt, input, money, muted } from './common';
 import { Card } from './ui';
-import { usePref } from './prefs';
+import { getPref, usePref } from './prefs';
 
 const blank = (n) => Array.from({ length: n }, () => '');
 const BLANKS = { 1: blank(1), 2: blank(2), 3: blank(3) };
+const LABEL = { XAUUSD: 'Gold', 'US Tech 100': 'US Tech' };
+const roundTo = (v, step) => Math.round(Math.round(v / step) * step * 1e8) / 1e8;
 
-export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [], positions = [], live }) {
+function SideTile({ s, active, price, digits, onClick }) {
+  const c = s === 'BUY' ? GREEN : RED;
+  return (
+    <button onClick={onClick} className="btn" aria-pressed={active}
+            style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '8px 6px', borderRadius: 10,
+                     background: active ? c : 'var(--bg-tertiary)', color: active ? '#fff' : c, border: `2px solid ${active ? c : 'var(--border)'}` }}>
+      <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: 1 }}>{s}</span>
+      <span style={{ fontSize: 19, fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>{price != null ? fmt(price, digits) : '—'}</span>
+    </button>
+  );
+}
+
+export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [], checklist, positions = [], live }) {
   const [side, setSide] = useState('BUY');
-  // lots, the number of TPs and your lot split for each are kept across reloads (prefs.js); prices are not
-  const [lots, setLots] = usePref('lots', 0.1);
+  // kept for each market (prefs.js): lots, how many TPs, your lots for each TP. Prices are per trade, not kept.
+  const [lots, setLots] = usePref(`lots:${symbol}`, getPref('lots') ?? 0.1);
+  const [n, setN] = usePref(`n_tps:${symbol}`, getPref('n_tps') ?? 2);
+  const [legLots, setLegLots] = usePref(`legLots:${symbol}:${n}`, BLANKS[n] || BLANKS[2]);
   const [sl, setSl] = useState('');
-  const [n, setN] = usePref('n_tps', 2);
   const [tps, setTps] = useState(() => blank(n));
-  const [legLots, setLegLots] = usePref(`legLots:${n}`, BLANKS[n] || BLANKS[2]);
   const [why, setWhy] = useState({ entry_reason: '', key_confirmation: '', weak_confirmation: '' });
+  const [more, setMore] = useState(false);
+  const [showList, setShowList] = useState(false);
   const [lv, setLv] = useState(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
@@ -48,6 +65,12 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
   const rules = lv?.discipline;
   const locked = rules && !rules.allowed;
   const needWhy = (rules?.rules?.require_reason ?? true) && !why.entry_reason.trim();
+  const step = lv?.lot_step || 0.01;
+  const vmin = lv?.lot_min || 0.01;
+  const bump = (k) => setLots((cur) => Math.max(vmin, roundTo((+cur || 0) + k * step, step)));
+  const bid = live?.last?.bid ?? null;
+  const ask = live?.last?.ask ?? null;
+  const sc = side === 'BUY' ? GREEN : RED;
 
   const place = async () => {
     if (!plan || bad) return;
@@ -61,86 +84,105 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
       const warn = (data.warnings || []).length ? ` Note: ${data.warnings.join('; ')}.` : '';
       setMsg({ ok: true, text: `Placed #${(data.tickets || []).filter(Boolean).join(', #')}. ${missed.length ? `Rules missed: ${missed.join(', ')}.` : 'All checked rules met.'}${warn}` });
       setWhy({ entry_reason: '', key_confirmation: '', weak_confirmation: '' });
+      setSl(''); setTps(blank(n));
       onDone();
     } catch (e) { setMsg({ ok: false, text: errText(e) }); }
     setBusy(false);
   };
 
+  const lab = (t) => <span style={{ ...muted, fontSize: 11.5, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase' }}>{t}</span>;
   return (
     <div>
-      <Card title="Order" icon={Crosshair} right={live?.last ? (
-        <span style={{ fontSize: 12.5 }}><span style={{ color: live.live ? GREEN : '#64748b' }}>●</span>{' '}
-          <b style={{ color: RED }}>{fmt(live.last.bid, d)}</b> / <b style={{ color: GREEN }}>{fmt(live.last.ask, d)}</b></span>) : null}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
-          {['BUY', 'SELL'].map((s) => (
-            <button key={s} className="btn" onClick={() => setSide(s)}
-                    style={{ background: side === s ? (s === 'BUY' ? GREEN : RED) : 'var(--bg-tertiary)', color: side === s ? '#fff' : 'var(--text-primary)', fontWeight: 700 }}>{s}</button>
-          ))}
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-          <label style={{ fontSize: 12 }}><span style={muted}>Total lots</span>
-            <input type="number" step="0.01" min="0" value={lots} onChange={(e) => setLots(e.target.value)} style={{ ...input, width: '100%' }} /></label>
-          <label style={{ fontSize: 12 }}><span style={muted}>Stop loss (blank = from the rejection)</span>
-            <input type="number" step="any" value={sl} placeholder={lv?.ok ? fmt(lv.sl, d) : ''} onChange={(e) => setSl(e.target.value)} style={{ ...input, width: '100%' }} /></label>
+      <Card title={`Trade ${LABEL[symbol] || symbol}`} right={live ? (
+        <span style={{ fontSize: 12, color: live.live ? GREEN : '#64748b' }}>● {live.live ? 'live' : 'not live'}{bid != null && ask != null ? <span style={muted}> · spread {fmt(ask - bid, d)}</span> : null}</span>) : null}
+            style={{ borderTop: `3px solid ${sc}` }}>
+        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+          <SideTile s="SELL" active={side === 'SELL'} price={bid} digits={d} onClick={() => setSide('SELL')} />
+          <SideTile s="BUY" active={side === 'BUY'} price={ask} digits={d} onClick={() => setSide('BUY')} />
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '12px 0 6px' }}>
-          <span style={{ fontSize: 12.5, fontWeight: 700 }}>Take-profits</span>
-          {[1, 2, 3].map((k) => (
-            <button key={k} className={`btn btn-sm ${n === k ? 'btn-primary' : 'btn-secondary'}`} style={{ minWidth: 34 }} onClick={() => changeN(k)}>{k}</button>
-          ))}
-          {(tps.some((x) => x !== '') || legLots.some((x) => x !== '')) && (
-            <button className="btn btn-sm btn-secondary" title="Back to the tested plan" onClick={() => { setTps(blank(n)); setLegLots(undefined); }}>reset</button>
-          )}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 10, alignItems: 'end' }}>
+          <div>
+            {lab(`Lots · kept for ${LABEL[symbol] || symbol}`)}
+            <div style={{ display: 'flex', gap: 4, marginTop: 3 }}>
+              <button className="btn btn-sm btn-secondary" aria-label="Fewer lots" onClick={() => bump(-1)} style={{ padding: '0 10px' }}><Minus size={14} /></button>
+              <input type="number" step={step} min="0" value={lots} onChange={(e) => setLots(e.target.value)}
+                     style={{ ...input, width: '100%', minWidth: 0, textAlign: 'center', fontSize: 16, fontWeight: 700 }} />
+              <button className="btn btn-sm btn-secondary" aria-label="More lots" onClick={() => bump(1)} style={{ padding: '0 10px' }}><Plus size={14} /></button>
+            </div>
+          </div>
+          <div>
+            {lab('Take-profits')}
+            <div style={{ display: 'flex', gap: 4, marginTop: 3 }}>
+              {[1, 2, 3].map((k) => (
+                <button key={k} className={`btn btn-sm ${n === k ? 'btn-primary' : 'btn-secondary'}`} style={{ minWidth: 36, height: 36 }} onClick={() => changeN(k)}>{k}</button>
+              ))}
+            </div>
+          </div>
         </div>
-        <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
-          <thead><tr style={muted}><th style={{ textAlign: 'left' }}>Target</th><th style={{ textAlign: 'left' }}>Price</th><th style={{ textAlign: 'left' }}>Lots</th><th style={{ textAlign: 'right' }}>R</th><th style={{ textAlign: 'right' }}>Profit</th></tr></thead>
+
+        <div style={{ marginTop: 10 }}>
+          {lab('Stop loss')}
+          <input type="number" step="any" value={sl} placeholder={lv?.ok ? `${fmt(lv.sl, d)} (from the rejection)` : ''} onChange={(e) => setSl(e.target.value)}
+                 style={{ ...input, width: '100%', marginTop: 3 }} />
+        </div>
+
+        <div style={{ overflowX: 'auto', marginTop: 8 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+          <thead><tr style={muted}><th style={{ textAlign: 'left' }}>Target</th><th style={{ textAlign: 'left' }}>Price</th><th style={{ textAlign: 'left' }}>Lots</th><th style={{ textAlign: 'right' }}>Gets</th></tr></thead>
           <tbody>
             {Array.from({ length: n }, (_, i) => {
               const x = plan?.legs?.[i];
               return (
                 <tr key={i}>
                   <td style={{ padding: '3px 0', fontWeight: 700, color: i === n - 1 ? GREEN : AMBER, whiteSpace: 'nowrap' }}>{x?.name || `TP${i + 1}`}</td>
-                  <td><input type="number" step="any" value={tps[i]} placeholder={x ? fmt(x.tp, d) : ''} style={{ ...input, width: 84, minWidth: 0 }}
+                  <td><input type="number" step="any" value={tps[i]} placeholder={x ? fmt(x.tp, d) : ''} style={{ ...input, width: '100%', minWidth: 72 }}
                              onChange={(e) => setTps(tps.map((v, j) => (j === i ? e.target.value : v)))} /></td>
-                  <td><input type="number" step="0.01" min="0" value={legLots[i]} placeholder={x?.lots != null ? String(x.lots) : ''} style={{ ...input, width: 58, minWidth: 0 }}
+                  <td><input type="number" step="0.01" min="0" value={legLots[i]} placeholder={x?.lots != null ? String(x.lots) : ''} style={{ ...input, width: 62, minWidth: 0 }}
                              onChange={(e) => setLegLots(legLots.map((v, j) => (j === i ? e.target.value : v)))} /></td>
-                  <td style={{ textAlign: 'right' }}>{x?.r != null ? `${x.r}R` : '—'}</td>
-                  <td style={{ textAlign: 'right' }}>{x?.money != null ? money(x.money) : '—'}</td>
+                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap', lineHeight: 1.2 }}>{x?.r != null ? <b>{x.r}R</b> : '—'}
+                    {x?.money != null ? <div style={{ ...muted, fontSize: 11 }}>{money(x.money)}</div> : null}</td>
                 </tr>
               );
             })}
           </tbody>
         </table></div>
-        {plan?.advice && <div style={{ ...muted, fontSize: 12, marginTop: 4 }}>{plan.advice} {n > 1 ? 'After the first target fills, the rest move to breakeven.' : ''}</div>}
+        {(tps.some((x) => x !== '') || legLots.some((x) => x !== '')) && (
+          <button className="btn btn-sm btn-secondary" style={{ marginTop: 4 }} onClick={() => { setTps(blank(n)); setLegLots(undefined); }}>Back to the tested plan</button>
+        )}
 
         {lv && !lv.ok && <p style={{ color: RED, fontSize: 13 }}>{lv.error}</p>}
         {lv?.ok && (
-          <div style={{ marginTop: 10, fontSize: 13.5, lineHeight: 1.65 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', columnGap: 12 }}>
-              <span style={muted}>Entry {lv.live_price ? '(live)' : '(last close)'}</span><b>{fmt(lv.entry, d)}</b>
-              <span style={muted}>Stop loss</span><b style={{ color: RED }}>{fmt(lv.sl, d)} <span style={muted}>({fmt(lv.risk_price, d)} · {fmt(lv.risk_price / lv.atr15, 2)} ATR)</span></b>
-              <span style={muted}>Risk</span><b>{lv.risk_money != null ? money(lv.risk_money) : lv.risk_money_per_lot != null ? `${money(lv.risk_money_per_lot)} per lot` : '—'}{plan?.total != null ? <span style={muted}> on {plan.total} lots</span> : null}</b>
-              <span style={muted}>Zone</span><span>{lv.zone ? `${lv.zone.method_label} ${fmt(lv.zone.bottom, d)}–${fmt(lv.zone.top, d)}` : <span style={{ color: AMBER }}>not at a {side} zone</span>}</span>
-            </div>
-            {[...(lv.notes || []), ...(plan?.note ? [plan.note] : [])].map((t, i) => <div key={i} style={{ color: AMBER, fontSize: 12.5 }}>• {t}</div>)}
-            {bad && bad.map((t, i) => <div key={i} style={{ color: RED, fontSize: 12.5 }}>• {t}</div>)}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', marginTop: 8, fontSize: 12.5 }}>
+            <span><span style={muted}>Entry </span><b>{fmt(lv.entry, d)}</b></span>
+            <span><span style={muted}>Stop </span><b style={{ color: RED }}>{fmt(lv.sl, d)}</b><span style={muted}> ({fmt(lv.risk_price / lv.atr15, 2)} ATR)</span></span>
+            <span><span style={muted}>Risk </span><b>{lv.risk_money != null ? money(lv.risk_money) : '—'}</b></span>
+            <span style={{ color: lv.zone ? undefined : AMBER }}>{lv.zone ? `${lv.zone.method_label} ${fmt(lv.zone.bottom, d)}–${fmt(lv.zone.top, d)}` : `not at a ${side} zone`}</span>
           </div>
         )}
+        {[...(lv?.notes || []), ...(plan?.note ? [plan.note] : [])].map((t, i) => <div key={i} style={{ color: AMBER, fontSize: 12 }}>• {t}</div>)}
+        {bad && bad.map((t, i) => <div key={i} style={{ color: RED, fontSize: 12 }}>• {t}</div>)}
 
-        <details style={{ marginTop: 10 }} open>
-          <summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 700 }}>Why this trade?{needWhy ? <span style={{ color: AMBER }}> (required)</span> : null} <span style={muted}>(goes in the journal and the daily debrief)</span></summary>
-          <textarea rows={2} value={why.entry_reason} onChange={(e) => setWhy({ ...why, entry_reason: e.target.value })}
-                    placeholder="e.g. third rejection of the 4H zone, sellers absorbed on the order flow, dollar falling"
-                    style={{ ...input, width: '100%', marginTop: 6, resize: 'vertical' }} />
-          <datalist id="ww-confs">{confirmations.map((c) => <option key={c} value={c} />)}</datalist>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 6 }}>
-            <label style={{ fontSize: 12 }}><span style={muted}>Most important confirmation</span>
-              <input list="ww-confs" value={why.key_confirmation} onChange={(e) => setWhy({ ...why, key_confirmation: e.target.value })} style={{ ...input, width: '100%' }} /></label>
-            <label style={{ fontSize: 12 }}><span style={muted}>Least important / unsure</span>
-              <input list="ww-confs" value={why.weak_confirmation} onChange={(e) => setWhy({ ...why, weak_confirmation: e.target.value })} style={{ ...input, width: '100%' }} /></label>
+        <div style={{ marginTop: 10 }}>
+          {lab(`Why this trade?${needWhy ? ' (required)' : ''}`)}
+          <input value={why.entry_reason} onChange={(e) => setWhy({ ...why, entry_reason: e.target.value })} maxLength={400}
+                 placeholder="one line: zone, rejection, flow…" style={{ ...input, width: '100%', marginTop: 3, borderColor: needWhy ? AMBER : undefined }} />
+          <div style={{ display: 'flex', gap: 10, marginTop: 4, fontSize: 12 }}>
+            <button className="btn btn-sm btn-secondary" style={{ padding: '2px 8px' }} onClick={() => setMore(!more)}>{more ? <ChevronUp size={12} /> : <ChevronDown size={12} />} confirmations</button>
+            {checklist?.length ? <button className="btn btn-sm btn-secondary" style={{ padding: '2px 8px' }} onClick={() => setShowList(!showList)}>{showList ? <ChevronUp size={12} /> : <ChevronDown size={12} />} entry checklist</button> : null}
           </div>
-        </details>
+          {more && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 6 }}>
+              <datalist id="ww-confs">{confirmations.map((c) => <option key={c} value={c} />)}</datalist>
+              <label style={{ fontSize: 12 }}><span style={muted}>Most important</span>
+                <input list="ww-confs" value={why.key_confirmation} onChange={(e) => setWhy({ ...why, key_confirmation: e.target.value })} style={{ ...input, width: '100%' }} /></label>
+              <label style={{ fontSize: 12 }}><span style={muted}>Least important / unsure</span>
+                <input list="ww-confs" value={why.weak_confirmation} onChange={(e) => setWhy({ ...why, weak_confirmation: e.target.value })} style={{ ...input, width: '100%' }} /></label>
+            </div>
+          )}
+          {showList && (
+            <ol style={{ margin: '6px 0 0 18px', padding: 0, fontSize: 12.5, fontWeight: 700, lineHeight: 1.45 }}>{checklist.map((c, i) => <li key={i}>{c}</li>)}</ol>
+          )}
+        </div>
 
         {locked && (
           <div style={{ marginTop: 10, background: 'rgba(239,68,68,0.12)', border: `1px solid ${RED}`, borderRadius: 8, padding: '8px 10px', fontSize: 13 }}>
@@ -148,12 +190,14 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
             {rules.why.map((w, i) => <div key={i}>• {w}</div>)}
           </div>
         )}
-        <button className="btn btn-primary" style={{ width: '100%', marginTop: 12, fontWeight: 700 }}
+        <button className="btn" style={{ width: '100%', marginTop: 12, fontWeight: 800, fontSize: 15, padding: '12px 8px', borderRadius: 10,
+                                          background: locked || needWhy ? 'var(--bg-tertiary)' : sc, color: locked || needWhy ? 'var(--text-secondary)' : '#fff' }}
                 disabled={busy || !plan || !!bad || !(+lots > 0) || locked || needWhy} onClick={place}
                 title={locked ? 'Your rules say no trade now' : needWhy ? 'Write why you are taking it first' : ''}>
-          {busy ? <Loader2 className="spin" size={14} /> : locked ? 'Locked by your rules' : needWhy ? 'Write your reason first'
-            : `${side} ${plan?.total ?? lots} ${symbol} (${n} ${n === 1 ? 'trade' : 'trades'})`}
+          {busy ? <Loader2 className="spin" size={16} /> : locked ? 'Locked by your rules' : needWhy ? 'Write your reason to trade'
+            : `${side} ${plan?.total ?? lots} ${LABEL[symbol] || symbol}${n > 1 ? ` · ${n} TPs` : ''}`}
         </button>
+        {plan?.advice && <div style={{ ...muted, fontSize: 11.5, marginTop: 6 }}>{plan.advice}</div>}
         {msg && <p style={{ fontSize: 13, color: msg.ok ? GREEN : RED, marginTop: 8 }}>{msg.text}</p>}
       </Card>
       <OpenTrades rows={positions} onDone={onDone} />
