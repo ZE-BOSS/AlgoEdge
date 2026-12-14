@@ -24,6 +24,9 @@ import Journal from '../components/manual/Journal';
 import Debrief from '../components/manual/Debrief';
 import { AMBER, BLUE, GREEN, RED, copyText, dp, errText, fmt, input, money, muted, when } from '../components/manual/common';
 import { Card, Check1 } from '../components/manual/ui';
+import { adoptServerPrefs, setPrefsPusher, usePref } from '../components/manual/prefs';
+
+const NONE = [];
 
 const QUICK = [{ symbol: 'XAUUSD', label: 'Gold' }, { symbol: 'US Tech 100', label: 'US Tech 100' }, { symbol: 'USDX', label: 'USDX' }];
 const FIRST_COUNT = { M5: 2000, M15: 2000, H1: 1500, H4: 800, D1: 400 };
@@ -382,20 +385,21 @@ const TABS = [
 
 export default function ManualTrading() {
   const qc = useQueryClient();
-  const [strategyId, setStrategyId] = useState('wickwall');
-  const [symbol, setSymbol] = useState('XAUUSD');
-  const [tf, setTf] = useState('M15');
-  const [tab, setTab] = useState('zones');
+  // kept across reloads and devices (components/manual/prefs.js)
+  const [strategyId, setStrategyId] = usePref('strategy', 'wickwall');
+  const [symbol, setSymbol] = usePref('symbol', 'XAUUSD');
+  const [tf, setTf] = usePref('tf', 'M15');
+  const [tab, setTab] = usePref('tab', 'zones');
   const [levels, setLevels] = useState(null);
-  const [showRejected, setShowRejected] = useState(false);
+  const [showRejected, setShowRejected] = usePref('showRejected', false);
   const [discuss, setDiscuss] = useState(null);
   const [draft, setDraft] = useState({ side: 'BOTH', a: '', b: '', days: 10, note: '', picking: false });
   const [drawMode, setDrawMode] = useState(false);
-  const [drafts, setDrafts] = useState([]);
-  const [showFlow, setShowFlow] = useState(true);
+  const [drafts, setDrafts] = usePref(`drafts:${symbol}`, NONE);     // drawn zones not saved yet, per market
+  const [showFlow, setShowFlow] = usePref('showFlow', true);
   const [mainChart, setMainChart] = useState(null);
   const [counts, setCounts] = useState({});
-  const [layer15, setLayer15] = useState(false);
+  const [layer15, setLayer15] = usePref('layer15', false);
   const [liveTick, setLiveTick] = useState(null);
   const layers = layer15 ? 'clu15' : '';
   const viewKey = `${symbol}|${tf}`;
@@ -403,6 +407,13 @@ export default function ManualTrading() {
 
   const { data: strategies } = useQuery({ queryKey: qk('ww-strategies'), queryFn: () => wickwall.strategies().then((r) => r.data), staleTime: 3600000 });
   const { data: status } = useQuery({ queryKey: qk('ww-status'), queryFn: () => wickwall.status().then((r) => r.data), refetchInterval: 60000 });
+  // settings: take the server's copy when it is newer (saved on another device), and save every change back to it
+  const serverUi = status?.settings?.ui;
+  useEffect(() => { adoptServerPrefs(serverUi); }, [serverUi]);
+  useEffect(() => {
+    setPrefsPusher((ui) => wickwall.saveSettings({ ui }).catch(() => { /* kept in this browser; tried again on the next change */ }));
+    return () => setPrefsPusher(null);
+  }, []);
   // history (big, fetched once per depth) + the live tail (small, every 15 s): one merged chart
   const { data: hist, isFetching: histBusy } = useQuery({ queryKey: qk('ww-chart-hist', symbol, tf, count, layers), queryFn: () => wickwall.chart(symbol, tf, count, layers).then((r) => r.data),
     staleTime: 300000, placeholderData: (prev) => (prev && prev.symbol && prev.tf === tf ? prev : undefined) });
@@ -437,7 +448,7 @@ export default function ManualTrading() {
     return () => window.removeEventListener('keydown', k);
   }, [drawMode]);
 
-  const changeSymbol = (x) => { setSymbol(x); setDiscuss(null); setDrafts([]); setLevels(null); setDrawMode(false); };
+  const changeSymbol = (x) => { setSymbol(x); setDiscuss(null); setLevels(null); setDrawMode(false); };
   const refresh = () => ['ww-chart', 'ww-chart-hist', 'ww-positions', 'ww-journal', 'ww-signals', 'ww-flow'].forEach((k) => qc.invalidateQueries({ queryKey: qk(k) }));
   const pick = draft.picking ? (price) => setDraft((d) => (d.a === '' ? { ...d, a: price.toFixed(digits) } : { ...d, b: price.toFixed(digits), picking: false })) : null;
   const onDrawn = ({ top, bottom, start_time, last }) => {

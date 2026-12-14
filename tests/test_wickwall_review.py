@@ -275,3 +275,29 @@ def test_tick_stream_over_websocket(monkeypatch):
         assert e.value.code == 4001
     with c.websocket_connect(f"/api/wickwall/ticks?symbol=USDX&token={tok}") as ws:
         assert ws.receive_json()["type"] == "none"
+
+
+def test_page_settings_are_kept(monkeypatch):
+    import backend.data.database as D
+    from backend.api.routes import wickwall as R
+    from backend.data.database import Base
+    eng = create_async_engine("sqlite+aiosqlite:///:memory:")
+    sf = async_sessionmaker(eng, expire_on_commit=False)
+    monkeypatch.setattr(D, "async_session", sf)
+    monkeypatch.setattr(R, "async_session", sf)
+    user = SimpleNamespace(id="u1")
+
+    async def run():
+        async with eng.begin() as c:
+            await c.run_sync(Base.metadata.create_all)
+        ui = {"values": {"symbol": "US Tech 100", "tf": "H1", "lots": 0.2, "n_tps": 3, "drafts:XAUUSD": [{"top": "4310", "bottom": "4300"}]}, "ts": 1765690000000}
+        await R.save_settings(R.SettingsIn(ui=ui), user=user)
+        st = await R.status(user=user)
+        assert st["settings"]["ui"] == ui
+        await R.save_settings(R.SettingsIn(alerts=False), user=user)          # other settings leave it alone
+        assert (await R.status(user=user))["settings"]["ui"] == ui
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException):
+            await R.save_settings(R.SettingsIn(ui={"values": {"x": "y" * 40000}, "ts": 1}), user=user)
+
+    asyncio.run(run())

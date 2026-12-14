@@ -14,6 +14,7 @@ import { flowIsBull, flowMarkText } from './flowMarks';
 import useTicks from './useTicks';
 import { AMBER, GREEN, RED } from './common';
 import { PERIOD, applyTick, planUpdate } from './chartLogic';
+import { getPref, setPref } from './prefs';
 
 export default function ZoneChart({ data, symbol, tf, digits, showRejected, onPick, levels, drawMode, onDrawn, drafts, flow,
   showFlow, session, onChartReady, onNearLeftEdge, viewKey, live = true, onLive }) {
@@ -28,6 +29,10 @@ export default function ZoneChart({ data, symbol, tf, digits, showRejected, onPi
   const lastBar = useRef(null);          // the newest candle on the chart (ticks build on it)
   const tickAt = useRef(0);
   const [drag, setDrag] = useState(null);
+  const zoomSaved = useRef(null);
+  const zoomTimer = useRef(null);
+  const tfRef = useRef(tf);
+  useEffect(() => { tfRef.current = tf; zoomSaved.current = getPref(`zoom:${tf}`) ?? null; }, [tf]);
   const [atLatest, setAtLatest] = useState(true);
   useEffect(() => { pickRef.current = onPick; }, [onPick]);
   useEffect(() => { edgeRef.current = onNearLeftEdge; }, [onNearLeftEdge]);
@@ -55,6 +60,13 @@ export default function ZoneChart({ data, symbol, tf, digits, showRejected, onPi
       if (r.from < 25) edgeRef.current?.();
       const n = series.data().length;
       setAtLatest(r.to >= n - 2);
+      const bs = Math.round(chart.timeScale().options().barSpacing * 100) / 100;
+      if (shown.current?.key && bs !== zoomSaved.current) {                         // keep your zoom (saved once you stop)
+        zoomSaved.current = bs;
+        clearTimeout(zoomTimer.current);
+        const k = `zoom:${tfRef.current}`;
+        zoomTimer.current = setTimeout(() => setPref(k, bs), 800);
+      }
     });
     const ro = new ResizeObserver(() => el.current && chart.applyOptions({ width: el.current.clientWidth }));
     ro.observe(el.current);
@@ -110,7 +122,11 @@ export default function ZoneChart({ data, symbol, tf, digits, showRejected, onPi
       series.setData(bars);
       if (plan.kind === 'prepend' && lr) ts.setVisibleLogicalRange({ from: lr.from + plan.added, to: lr.to + plan.added });
       else if (plan.kind === 'reload' && tr) { try { ts.setVisibleRange(tr); } catch { /* outside the data */ } }
-      else if (plan.kind === 'reset' && bars.length) ts.scrollToPosition(0, false);      // a new market opens at the latest candle
+      else if (plan.kind === 'reset' && bars.length) {
+        const bs = getPref(`zoom:${tf}`);                                           // your zoom for this timeframe
+        if (bs > 0.5 && bs < 100) ts.applyOptions({ barSpacing: bs });
+        ts.scrollToPosition(0, false);                                              // a new market opens at the latest candle
+      }
       shown.current = bars.length ? { key: viewKey, first: bars[0].time, lastTime: bars[bars.length - 1].time } : { key: viewKey };
       lastBar.current = bars.length ? bars[bars.length - 1] : null;
     }
