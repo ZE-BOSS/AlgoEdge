@@ -28,6 +28,7 @@ class WickwallSettings(Base):
     last_brief = Column(String(10), nullable=True)
     review_utc = Column(String(5), nullable=True)    # when the daily debrief is written (UTC); default REVIEW_UTC
     last_review = Column(String(10), nullable=True)
+    ui = Column(JSON, nullable=True)               # the page's settings ({values, ts}): market, timeframe, tab, lots, TPs...
     brief = Column(JSON, nullable=True)            # the last morning brief, for the page
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 

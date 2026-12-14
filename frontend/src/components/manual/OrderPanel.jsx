@@ -6,16 +6,19 @@ import { wickwall } from '../../services/api';
 import { confirmOnLive } from '../../services/servers';
 import { AMBER, GREEN, RED, dp, errText, fmt, input, money, muted } from './common';
 import { Card } from './ui';
+import { usePref } from './prefs';
 
 const blank = (n) => Array.from({ length: n }, () => '');
+const BLANKS = { 1: blank(1), 2: blank(2), 3: blank(3) };
 
 export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [], positions = [], live }) {
   const [side, setSide] = useState('BUY');
-  const [lots, setLots] = useState(0.1);
+  // lots, the number of TPs and your lot split for each are kept across reloads (prefs.js); prices are not
+  const [lots, setLots] = usePref('lots', 0.1);
   const [sl, setSl] = useState('');
-  const [n, setN] = useState(2);
-  const [tps, setTps] = useState(blank(2));
-  const [legLots, setLegLots] = useState(blank(2));
+  const [n, setN] = usePref('n_tps', 2);
+  const [tps, setTps] = useState(() => blank(n));
+  const [legLots, setLegLots] = usePref(`legLots:${n}`, BLANKS[n] || BLANKS[2]);
   const [why, setWhy] = useState({ entry_reason: '', key_confirmation: '', weak_confirmation: '' });
   const [lv, setLv] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -23,7 +26,7 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
   const tpsKey = tps.join('|');
   const lotsKey = legLots.join('|');
 
-  const changeN = (k) => { setN(k); setTps(blank(k)); setLegLots(blank(k)); };
+  const changeN = (k) => { setN(k); setTps(blank(k)); };
 
   useEffect(() => {
     let alive = true;
@@ -84,7 +87,7 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
             <button key={k} className={`btn btn-sm ${n === k ? 'btn-primary' : 'btn-secondary'}`} style={{ minWidth: 34 }} onClick={() => changeN(k)}>{k}</button>
           ))}
           {(tps.some((x) => x !== '') || legLots.some((x) => x !== '')) && (
-            <button className="btn btn-sm btn-secondary" title="Back to the tested plan" onClick={() => { setTps(blank(n)); setLegLots(blank(n)); }}>reset</button>
+            <button className="btn btn-sm btn-secondary" title="Back to the tested plan" onClick={() => { setTps(blank(n)); setLegLots(undefined); }}>reset</button>
           )}
         </div>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>

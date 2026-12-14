@@ -70,6 +70,7 @@ NEW_COLUMNS_ON_EXISTING_TABLES = [
     ("wickwall_trades", "loss_reason"),
     ("wickwall_settings", "review_utc"),
     ("wickwall_settings", "last_review"),
+    ("wickwall_settings", "ui"),
 ]
 
 

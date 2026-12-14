@@ -161,7 +161,7 @@ async def status(user: User = Depends(get_current_user)):
     return {"engine": wickwall_engine.status(), "server": server_name() or None,
             "market_alerts_here": sends_market_alerts(), "settings": {"alerts": st.alerts, "symbols": st.symbols or [],
             "brief_utc": st.brief_utc, "last_brief": st.last_brief,
-            "review_utc": st.review_utc or DB.REVIEW_UTC, "last_review": st.last_review},
+            "review_utc": st.review_utc or DB.REVIEW_UTC, "last_review": st.last_review, "ui": st.ui},
             "tp_plans": {n: {**p, "advice": S.TP_PLAN_NOTES[n]} for n, p in S.TP_PLANS.items()}}
 
 
@@ -170,6 +170,10 @@ class SettingsIn(BaseModel):
     symbols: list[str] | None = None
     brief_utc: str | None = None
     review_utc: str | None = None
+    ui: dict | None = None          # the page's own settings, kept so a reload (or another device) opens as you left it
+
+
+UI_MAX_BYTES = 32_000
 
 
 def _hhmm(v: str, name: str) -> str:
@@ -195,6 +199,11 @@ async def save_settings(body: SettingsIn, user: User = Depends(get_current_user)
             row.brief_utc = _hhmm(body.brief_utc, "brief_utc")
         if body.review_utc:
             row.review_utc = _hhmm(body.review_utc, "review_utc")
+        if body.ui is not None:
+            import json
+            if len(json.dumps(body.ui)) > UI_MAX_BYTES:
+                raise HTTPException(413, "page settings too large")
+            row.ui = body.ui
         await s.commit()
     return {"ok": True}
 
