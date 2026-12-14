@@ -17,7 +17,7 @@ import { PERIOD, applyTick, planUpdate } from './chartLogic';
 import { getPref, setPref } from './prefs';
 
 export default function ZoneChart({ data, symbol, tf, digits, showRejected, onPick, levels, drawMode, onDrawn, drafts, flow,
-  showFlow, session, onChartReady, onNearLeftEdge, viewKey, live = true, onLive }) {
+  showFlow, session, onChartReady, onNearLeftEdge, viewKey, live = true, onLive, height = 520 }) {
   const el = useRef(null);
   const chartRef = useRef(null);
   const seriesRef = useRef(null);
@@ -39,7 +39,7 @@ export default function ZoneChart({ data, symbol, tf, digits, showRejected, onPi
 
   useEffect(() => {
     const chart = createChart(el.current, {
-      height: 520,
+      height,
       layout: { background: { color: 'transparent' }, textColor: '#9aa4b2', fontSize: 11, attributionLogo: false },
       grid: { vertLines: { color: 'rgba(148,163,184,0.07)' }, horzLines: { color: 'rgba(148,163,184,0.07)' } },
       rightPriceScale: { borderColor: 'rgba(148,163,184,0.2)' },
@@ -74,6 +74,8 @@ export default function ZoneChart({ data, symbol, tf, digits, showRejected, onPi
     return () => { ro.disconnect(); onChartReady?.(null); chart.remove(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => { chartRef.current?.applyOptions({ height }); }, [height]);
 
   useEffect(() => {
     seriesRef.current?.applyOptions({ priceFormat: { type: 'price', precision: digits, minMove: 1 / 10 ** digits } });

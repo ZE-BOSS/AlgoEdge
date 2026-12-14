@@ -71,6 +71,10 @@ NEW_COLUMNS_ON_EXISTING_TABLES = [
     ("wickwall_settings", "review_utc"),
     ("wickwall_settings", "last_review"),
     ("wickwall_settings", "ui"),
+    ("wickwall_settings", "discipline"),
+    ("wickwall_settings", "discipline_next"),
+    ("wickwall_settings", "discipline_from"),
+    ("wickwall_settings", "rules_alerted"),
 ]
 
 

@@ -34,6 +34,8 @@ from backend.data.database import async_session
 from backend.data.models import User
 from backend.utils.logger import get_logger
 from backend.wickwall import debrief as DB
+from backend.wickwall import discipline as DSC
+from backend.wickwall import notify as NT
 from backend.wickwall import flow as F
 from backend.wickwall import live as L
 from backend.wickwall import orders as O
@@ -604,6 +606,13 @@ async def preview(body: PreviewIn, user: User = Depends(get_current_user)):
     lv = await _levels(user.id, sym, body.side, body.sl)
     if not lv.get("ok"):
         return lv
+    try:
+        ds = await DSC.state(user.id, DSC.rules(await _settings(user.id)))
+        why = DSC.check(ds, sym, lv.get("side"))
+        lv["discipline"] = {"allowed": not why, "why": why, "market": ds["markets"].get(sym), "totals": ds["totals"],
+                            "rules": ds["rules"]}
+    except Exception as e:
+        logger.debug(f"[WICKWALL] rules state: {e}")
     mpp = await _money_per_price(sym)
     vmin, step = await _volume_limits(sym)
     lv["plan"] = _tp_plan(lv, body.n_tps, body.tps, body.leg_lots, body.lots, vmin, step)
@@ -650,6 +659,17 @@ async def order(body: OrderIn, user: User = Depends(get_current_user)):
     if body.lots <= 0:
         raise HTTPException(400, "lots must be above zero")
     side = body.side.upper()
+    rules_warn = None
+    try:
+        rules_ = DSC.rules(await _settings(user.id))
+        why = DSC.check(await DSC.state(user.id, rules_), sym, side)
+    except Exception as e:                     # the rules could not be read: do not block the trade over it
+        logger.warning(f"[WICKWALL] rules check failed: {e}")
+        rules_, why, rules_warn = dict(DSC.DEFAULTS), [], "today's rules could not be checked"
+    if why:
+        raise HTTPException(423, "Your rules say no trade now: " + "; ".join(why))
+    if rules_["require_reason"] and not (body.entry_reason or "").strip():
+        raise HTTPException(400, "Write why you are taking this trade first (one line is enough).")
     lv = await _levels(user.id, sym, side, body.sl)
     if not lv.get("ok"):
         raise HTTPException(400, lv.get("error", "cannot price this trade"))
@@ -667,7 +687,7 @@ async def order(body: OrderIn, user: User = Depends(get_current_user)):
     if not res.get("success"):
         raise HTTPException(400, res.get("error") or "order rejected")
     legs = [x for x in res["legs"] if x.get("success")]
-    warnings = list(res.get("notes") or [])
+    warnings = list(res.get("notes") or []) + ([rules_warn] if rules_warn else [])
     checks = None
     try:
         await _settings(user.id)
@@ -922,4 +942,59 @@ async def debrief_thread(body: DayCommentIn, user: User = Depends(get_current_us
         raise HTTPException(400, "empty note")
     reply = await DB.reply(user.id, _day(body.day), body.body.strip(), body.ask_claude)
     return {"ok": True, "reply": reply}
+
+
+# ── Daily rules (discipline) ─────────────────────────────────────────────────
+@router.get("/discipline")
+async def discipline(user: User = Depends(get_current_user)):
+    """Today's trades against the rules: per market and for the day, what is locked and why, and the rules."""
+    st = await _settings(user.id)
+    ds = await DSC.state(user.id, DSC.rules(st))
+    ds["pending"] = st.discipline_next if (st.discipline_next and st.discipline_from and
+                                           st.discipline_from > ds["day"]) else None
+    ds["pending_from"] = st.discipline_from if ds["pending"] else None
+    ds["defaults"], ds["limits"] = DSC.DEFAULTS, {k: list(v) for k, v in DSC.LIMITS.items()}
+    for sym, m in ds["markets"].items():
+        m["blocked_now"] = DSC.check(ds, sym)
+    return ds
+
+
+class DisciplineIn(BaseModel):
+    rules: dict
+
+
+@router.put("/discipline")
+async def discipline_save(body: DisciplineIn, user: User = Depends(get_current_user)):
+    """Change the rules. Tighter values apply at once; looser ones from tomorrow (UTC), so a bad day cannot talk
+    you into loosening them."""
+    await _settings(user.id)
+    async with async_session() as s:
+        row = await s.get(WickwallSettings, user.id)
+        now, later, frm = DSC.propose(row, body.rules)
+        row.discipline = now
+        if later:
+            row.discipline_next = {**({} if not row.discipline_from or row.discipline_from <= now_day() else
+                                      (row.discipline_next or {})), **later}
+            row.discipline_from = frm
+        await s.commit()
+    return {"now": now, "later": later, "from": frm}
+
+
+def now_day() -> str:
+    return datetime.now(UTC).date().isoformat()
+
+
+# ── Notifications (the site's bell, pop-ups and phone notifications) ────────
+@router.get("/notifications")
+async def notifications(after: int | None = None, limit: int = 50, user: User = Depends(get_current_user)):
+    return await NT.recent(user.id, after, min(max(limit, 1), 200))
+
+
+class ReadIn(BaseModel):
+    ids: list[int] | None = None
+
+
+@router.post("/notifications/read")
+async def notifications_read(body: ReadIn, user: User = Depends(get_current_user)):
+    return {"marked": await NT.mark_read(user.id, body.ids)}
 

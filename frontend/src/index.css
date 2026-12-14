@@ -1421,6 +1421,7 @@ html, body {
   margin-top: 4px;
   font-size: 0.875rem;
   color: #d1d5db;
+  white-space: pre-line;
 }
 
 .toast-close {

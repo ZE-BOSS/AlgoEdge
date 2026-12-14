@@ -1,3 +1,4 @@
+import { showSystemNotification } from '../services/systemNotify';
 import { create } from 'zustand';
 import { getToken, getStoredUser, storeAuth, clearAuth, performTokenRefresh } from '../services/api';
 
@@ -64,25 +65,12 @@ export const useNotificationStore = create((set) => ({
       ...notification
     };
     
-    // Automatically trigger Web Browser Notification
-    if (typeof Notification !== 'undefined') {
-      if (Notification.permission === "granted") {
-        new Notification(newNotif.title, {
-          body: newNotif.message,
-          icon: '/favicon.ico' // Assuming standard vite icon location
-        });
-      } else if (Notification.permission !== "denied") {
-        Notification.requestPermission().then(permission => {
-          if (permission === "granted") {
-          new Notification(newNotif.title, {
-            body: newNotif.message,
-            icon: '/favicon.ico'
-          });
-        }
-      });
+    // Outside the page too (phone notification shade / desktop corner) when the tab is in the background, or when the
+    // caller asks (trading alerts). Never throws: Android Chrome refuses the page API, so this goes via the service worker.
+    if (newNotif.system || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) {
+      showSystemNotification(newNotif.title, newNotif.message, { tag: newNotif.tag, url: newNotif.url }).catch(() => {});
     }
-    }
-    
+
     return { notifications: [newNotif, ...state.notifications] };
   }),
   removeNotification: (id) => set((state) => ({

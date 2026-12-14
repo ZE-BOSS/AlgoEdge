@@ -200,12 +200,12 @@ def test_review_is_written_once_after_the_close(monkeypatch):
         written.append(day)
         return {"summary": {"orders": 1, "wins": 1, "losses": 0, "total_r": 0.9}}
 
-    async def send(text):
-        sent.append(text)
+    async def send(user_id, kind, title, body="", level="info", data=None, telegram=True):
+        sent.append(f"{title}: {body}")
 
     monkeypatch.setattr(DB, "day_rows", rows)
     monkeypatch.setattr(DB, "write", write)
-    monkeypatch.setattr(E, "_send", send)
+    monkeypatch.setattr(E.N, "notify", send)
 
     class Clock(datetime):
         @classmethod
