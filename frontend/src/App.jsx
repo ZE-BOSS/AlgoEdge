@@ -40,6 +40,7 @@ import './index.css';
 
 // Code-split heavy pages (PERF-4 fix)
 import UpdateBanner from './components/UpdateBanner';
+import useWickwallFeed from './components/manual/useFeed';
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Journal = lazy(() => import('./pages/Journal'));
 const Backtester = lazy(() => import('./pages/Backtester'));
@@ -173,6 +174,7 @@ function AppContent() {
   const closeNav = () => setNavOpenAt(null);
   useBackendConnection();
   useWebSocket();
+  useWickwallFeed();     // Manual Trading alerts as pop-ups on every page
   // The active server's colour, as a hairline across the top of every screen.
   // Amber means live. It is deliberately impossible to miss and impossible to
   // navigate away from: the one failure this feature can cause is doing

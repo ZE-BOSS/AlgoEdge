@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarDays, Copy, Loader2, MessageSquare, RefreshCw, Send, Sparkles } from 'lucide-react';
 import { wickwall } from '../../services/api';
 import { qk } from '../../services/servers';
+import useNarrow from './useNarrow';
 import { AMBER, GREEN, RED, copyText, errText, input, money, muted, signed, when } from './common';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -63,6 +64,7 @@ export default function Debrief() {
   const [say, setSay] = useState('');
   const [busy, setBusy] = useState(null);
   const [err, setErr] = useState(null);
+  const narrow = useNarrow();
   const { data: days = [] } = useQuery({ queryKey: qk('ww-debrief', 'days'), queryFn: () => wickwall.debriefDays().then((r) => r.data), refetchInterval: 120000 });
   const { data: d, isFetching } = useQuery({ queryKey: qk('ww-debrief', day), queryFn: () => wickwall.debrief(day).then((r) => r.data), refetchInterval: 60000 });
   const list = useMemo(() => (days.some((x) => x.day === today()) ? days : [{ day: today(), orders: 0, total_r: 0, reviewed: false }, ...days]), [days]);
@@ -77,7 +79,15 @@ export default function Debrief() {
   const noteVal = notes ?? d?.trader_notes ?? '';
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '190px minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
+    <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : '190px minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
+      {narrow ? (
+        <div style={{ display: 'flex', gap: 6 }}>
+          <select value={day} onChange={(e) => pick(e.target.value)} style={{ ...input, flex: 1, minWidth: 0 }}>
+            {list.map((x) => <option key={x.day} value={x.day}>{dayName(x.day)}{x.orders ? ` · ${signed(x.total_r)}R · ${x.orders} trade(s)` : ''}{x.reviewed ? ' ✓' : ''}</option>)}
+          </select>
+          <input type="date" value={day} onChange={(e) => e.target.value && pick(e.target.value)} style={{ ...input, width: 128, flexShrink: 0 }} />
+        </div>
+      ) : (
       <div className="card" style={{ margin: 0, padding: 8, maxHeight: 900, overflowY: 'auto' }}>
         <div style={{ ...muted, fontSize: 12, padding: '4px 6px' }}>Trading days (UTC)</div>
         {list.map((x) => (
@@ -90,6 +100,7 @@ export default function Debrief() {
         ))}
         <input type="date" value={day} onChange={(e) => e.target.value && pick(e.target.value)} style={{ ...input, width: '100%', marginTop: 6 }} />
       </div>
+      )}
 
       <div>
         {!d ? <Loader2 className="spin" size={18} /> : (
@@ -135,7 +146,7 @@ export default function Debrief() {
               </div>
             )}
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.6fr) minmax(260px, 1fr)', gap: 12, alignItems: 'start' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.6fr) minmax(260px, 1fr)', gap: 12, alignItems: 'start' }}>
               <div className="card" style={{ margin: 0 }}>
                 <h4 style={{ margin: '0 0 6px', display: 'flex', gap: 6, alignItems: 'center' }}><Sparkles size={15} /> Claude's review
                   {d.written_at && <span style={{ ...muted, fontWeight: 400, fontSize: 12 }}>· written {when(d.written_at)}</span>}</h4>

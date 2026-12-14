@@ -45,6 +45,9 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
   const plan = lv?.ok ? lv.plan : null;
   const d = dp(symbol);
   const bad = plan?.errors?.length ? plan.errors : null;
+  const rules = lv?.discipline;
+  const locked = rules && !rules.allowed;
+  const needWhy = (rules?.rules?.require_reason ?? true) && !why.entry_reason.trim();
 
   const place = async () => {
     if (!plan || bad) return;
@@ -90,7 +93,7 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
             <button className="btn btn-sm btn-secondary" title="Back to the tested plan" onClick={() => { setTps(blank(n)); setLegLots(undefined); }}>reset</button>
           )}
         </div>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+        <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
           <thead><tr style={muted}><th style={{ textAlign: 'left' }}>Target</th><th style={{ textAlign: 'left' }}>Price</th><th style={{ textAlign: 'left' }}>Lots</th><th style={{ textAlign: 'right' }}>R</th><th style={{ textAlign: 'right' }}>Profit</th></tr></thead>
           <tbody>
             {Array.from({ length: n }, (_, i) => {
@@ -98,9 +101,9 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
               return (
                 <tr key={i}>
                   <td style={{ padding: '3px 0', fontWeight: 700, color: i === n - 1 ? GREEN : AMBER, whiteSpace: 'nowrap' }}>{x?.name || `TP${i + 1}`}</td>
-                  <td><input type="number" step="any" value={tps[i]} placeholder={x ? fmt(x.tp, d) : ''} style={{ ...input, width: 92 }}
+                  <td><input type="number" step="any" value={tps[i]} placeholder={x ? fmt(x.tp, d) : ''} style={{ ...input, width: 84, minWidth: 0 }}
                              onChange={(e) => setTps(tps.map((v, j) => (j === i ? e.target.value : v)))} /></td>
-                  <td><input type="number" step="0.01" min="0" value={legLots[i]} placeholder={x?.lots != null ? String(x.lots) : ''} style={{ ...input, width: 66 }}
+                  <td><input type="number" step="0.01" min="0" value={legLots[i]} placeholder={x?.lots != null ? String(x.lots) : ''} style={{ ...input, width: 58, minWidth: 0 }}
                              onChange={(e) => setLegLots(legLots.map((v, j) => (j === i ? e.target.value : v)))} /></td>
                   <td style={{ textAlign: 'right' }}>{x?.r != null ? `${x.r}R` : '—'}</td>
                   <td style={{ textAlign: 'right' }}>{x?.money != null ? money(x.money) : '—'}</td>
@@ -108,7 +111,7 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
               );
             })}
           </tbody>
-        </table>
+        </table></div>
         {plan?.advice && <div style={{ ...muted, fontSize: 12, marginTop: 4 }}>{plan.advice} {n > 1 ? 'After the first target fills, the rest move to breakeven.' : ''}</div>}
 
         {lv && !lv.ok && <p style={{ color: RED, fontSize: 13 }}>{lv.error}</p>}
@@ -125,8 +128,8 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
           </div>
         )}
 
-        <details style={{ marginTop: 10 }} open={!!why.entry_reason}>
-          <summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 700 }}>Why this trade? <span style={muted}>(goes in the journal and the daily debrief)</span></summary>
+        <details style={{ marginTop: 10 }} open>
+          <summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 700 }}>Why this trade?{needWhy ? <span style={{ color: AMBER }}> (required)</span> : null} <span style={muted}>(goes in the journal and the daily debrief)</span></summary>
           <textarea rows={2} value={why.entry_reason} onChange={(e) => setWhy({ ...why, entry_reason: e.target.value })}
                     placeholder="e.g. third rejection of the 4H zone, sellers absorbed on the order flow, dollar falling"
                     style={{ ...input, width: '100%', marginTop: 6, resize: 'vertical' }} />
@@ -139,8 +142,17 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
           </div>
         </details>
 
-        <button className="btn btn-primary" style={{ width: '100%', marginTop: 12, fontWeight: 700 }} disabled={busy || !plan || !!bad || !(+lots > 0)} onClick={place}>
-          {busy ? <Loader2 className="spin" size={14} /> : `${side} ${plan?.total ?? lots} ${symbol} (${n} ${n === 1 ? 'trade' : 'trades'})`}
+        {locked && (
+          <div style={{ marginTop: 10, background: 'rgba(239,68,68,0.12)', border: `1px solid ${RED}`, borderRadius: 8, padding: '8px 10px', fontSize: 13 }}>
+            <b style={{ color: RED }}>Your rules say no trade now.</b>
+            {rules.why.map((w, i) => <div key={i}>• {w}</div>)}
+          </div>
+        )}
+        <button className="btn btn-primary" style={{ width: '100%', marginTop: 12, fontWeight: 700 }}
+                disabled={busy || !plan || !!bad || !(+lots > 0) || locked || needWhy} onClick={place}
+                title={locked ? 'Your rules say no trade now' : needWhy ? 'Write why you are taking it first' : ''}>
+          {busy ? <Loader2 className="spin" size={14} /> : locked ? 'Locked by your rules' : needWhy ? 'Write your reason first'
+            : `${side} ${plan?.total ?? lots} ${symbol} (${n} ${n === 1 ? 'trade' : 'trades'})`}
         </button>
         {msg && <p style={{ fontSize: 13, color: msg.ok ? GREEN : RED, marginTop: 8 }}>{msg.text}</p>}
       </Card>

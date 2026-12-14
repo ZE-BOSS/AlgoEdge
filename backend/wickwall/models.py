@@ -7,6 +7,7 @@ backend/wickwall/models.py - Manual Trading (WICKWALL) tables.
     wickwall_trades          the journal: every gold / US Tech trade, placed on the page or by hand in MT5,
                              with the rule check, the result and the trader's exit reason
     wickwall_signals         setups the engine saw (alerted once each)
+    wickwall_notifications   what the engine told the trader (site bell, pop-ups, phone) - also sent to Telegram
     wickwall_day_reviews     the daily debrief: the day's trades, Claude's write-up, the trader's own notes
                              (its discussion lives in wickwall_zone_comments under zone_key "day:YYYY-MM-DD")
 
@@ -29,6 +30,10 @@ class WickwallSettings(Base):
     review_utc = Column(String(5), nullable=True)    # when the daily debrief is written (UTC); default REVIEW_UTC
     last_review = Column(String(10), nullable=True)
     ui = Column(JSON, nullable=True)               # the page's settings ({values, ts}): market, timeframe, tab, lots, TPs...
+    discipline = Column(JSON, nullable=True)       # the daily rules in force (discipline.py); unset = the defaults
+    discipline_next = Column(JSON, nullable=True)  # looser values waiting for the next day
+    discipline_from = Column(String(10), nullable=True)
+    rules_alerted = Column(JSON, nullable=True)    # {"day": ..., "keys": [...]}: rule messages already sent today
     brief = Column(JSON, nullable=True)            # the last morning brief, for the page
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
@@ -129,3 +134,17 @@ class WickwallDayReview(Base):
     written_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class WickwallNotification(Base):
+    """Everything the engine tells the trader: shown in the site (bell + pop-ups + phone notifications) and on Telegram."""
+    __tablename__ = "wickwall_notifications"
+    id = Column(BigInteger, primary_key=True, default=generate_id)
+    user_id = Column(String(36), index=True)
+    kind = Column(String(16))                  # signal | zone | trade | journal | rules | brief | debrief | system
+    level = Column(String(8), default="info")  # info | success | warning | error
+    title = Column(String(160))
+    body = Column(Text, nullable=True)
+    data = Column(JSON, nullable=True)         # e.g. {"symbol": "XAUUSD", "side": "SELL", "entry": 3723.5}
+    read = Column(Boolean, default=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)

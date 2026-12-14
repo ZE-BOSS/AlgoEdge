@@ -206,6 +206,7 @@ def test_order_answers_ok_once_filled_even_if_the_journal_fails(monkeypatch):
     monkeypatch.setattr(R.O, "place_legs", pair)
     monkeypatch.setattr(R, "_volume_limits", vol)
     monkeypatch.setattr(R, "_settings", broken)
-    out = asyncio.run(R.order(R.OrderIn(symbol="XAUUSD", side="BUY", lots=0.02), user=SimpleNamespace(id="u")))
+    out = asyncio.run(R.order(R.OrderIn(symbol="XAUUSD", side="BUY", lots=0.02, entry_reason="test"),
+                              user=SimpleNamespace(id="u")))
     assert out["ok"] is True and out["tickets"] == [11, 12]
     assert any("journal" in w for w in out["warnings"])

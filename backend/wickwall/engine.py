@@ -25,7 +25,9 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 
 from backend.utils.logger import get_logger
+from backend.wickwall import discipline as D
 from backend.wickwall import live as L
+from backend.wickwall import notify as N
 from backend.wickwall import orders as O
 from backend.wickwall import review as RV
 from backend.wickwall import strategy as S
@@ -105,6 +107,7 @@ class WickwallEngine:
         self.last_error: str | None = None
         self._zone_alerted: dict[str, float] = {}
         self._be_failed: set[int] = set()
+        self._ds: dict[str, dict] = {}            # user -> today's rules state (discipline.py), refreshed each minute
 
     def start(self):
         if self._task is None or self._task.done():
@@ -143,6 +146,10 @@ class WickwallEngine:
         if not users:
             return
         for st in users:
+            try:
+                self._ds[st.user_id] = await D.state(st.user_id, D.rules(st))
+            except Exception as e:
+                logger.debug(f"[WICKWALL] rules state: {e}")
             for sym in S.PROFILES:
                 if st.symbols and sym not in st.symbols:
                     continue
@@ -152,6 +159,10 @@ class WickwallEngine:
                     logger.warning(f"[WICKWALL] {sym}: {e}")
             await self._journal(st)          # first, so a TP1 trade that just closed is known to _manage
             await self._manage(st)
+            try:
+                await self._rules_alerts(st)
+            except Exception as e:
+                logger.warning(f"[WICKWALL] rules alerts: {e}")
             if sends_market_alerts():
                 await self._brief_if_due(st)
             try:
@@ -186,7 +197,8 @@ class WickwallEngine:
                 s.add(row)
                 await s.commit()
                 if st.alerts and sig["valid"] and sends_market_alerts():
-                    await _send(signal_message(sym, sig))
+                    title, body, data = signal_card(sym, sig, self._ds.get(st.user_id))
+                    await N.notify(st.user_id, "signal", title, body, "info", data)
                     row.alerted = True
                     await s.commit()
         # price reached one of the trader's zones (the "agreed" list)
@@ -197,8 +209,15 @@ class WickwallEngine:
                 key = f"{z['id']}:{z['side']}"
                 if lo <= z["top"] and hi >= z["bottom"] and time.time() - self._zone_alerted.get(key, 0) > 7200:
                     self._zone_alerted[key] = time.time()
-                    await _send(f"*{sym}* is at your {z['side']} zone {z['bottom']:.2f}-{z['top']:.2f}. "
-                                f"Watching for the 15m confirmation.")
+                    px = float(m15.c.values[-1])
+                    lab = S.PROFILES.get(sym, {}).get("label") or sym
+                    side_txt = {"SELL": "sell", "BUY": "buy"}.get(z["side"], "buy or sell")
+                    why = D.check(self._ds[st.user_id], sym, None) if self._ds.get(st.user_id) else []
+                    body = (f"Price {px:.2f} is inside your {side_txt} zone {z['bottom']:.2f}-{z['top']:.2f}.\n"
+                            f"Wait for a 15m candle to close back out of the zone with a wick through it; no close, no trade.")
+                    body += ("\nYour rules say no trade now: " + "; ".join(why)) if why else ("\n" + rules_line(self._ds.get(st.user_id), sym))
+                    await N.notify(st.user_id, "zone", f"{lab} at your {z['side']} zone", body, "warning" if why else "info",
+                                   {"symbol": sym, "zone": [z["bottom"], z["top"]], "price": px})
 
     async def _manage(self, st):
         """Runner trades: once their TP1 trade has closed at TP1 (or price is past TP1), stop to breakeven + spread.
@@ -234,8 +253,14 @@ class WickwallEngine:
                 if not mv.get("success"):
                     self._be_failed.add(t.ticket)
                 if st.alerts and not failed_before:     # one message per runner, not one a minute while retrying
-                    await _send(f"*{t.symbol}* {t.side} TP1 {t.tp1:.2f} taken: runner stop "
-                                f"{'to breakeven' if mv.get('success') else 'NOT moved (' + str(mv.get('error')) + '); retrying each minute'}.")
+                    if mv.get("success"):
+                        await N.notify(st.user_id, "trade", f"{t.symbol} {t.side}: TP1 {t.tp1:.2f} taken",
+                                       f"The rest of the trade is now at breakeven ({be:.2f}): it cannot lose. Let it run to its target.",
+                                       "success", {"symbol": t.symbol, "ticket": t.ticket})
+                    else:
+                        await N.notify(st.user_id, "trade", f"{t.symbol} {t.side}: TP1 taken, stop NOT moved",
+                                       f"Could not move the stop to breakeven ({mv.get('error')}). Retrying every minute; "
+                                       f"move it yourself if you can.", "error", {"symbol": t.symbol, "ticket": t.ticket})
 
     async def _journal(self, st):
         from backend.data.database import async_session
@@ -264,20 +289,15 @@ class WickwallEngine:
                 await self._review_entry(s, st.user_id, row, ts)
                 s.add(row)
                 await s.commit()
-                if p["source"] == "mt5" and st.alerts:
-                    await _send(f"Journal: your hand-opened {row.side} {row.symbol} at {row.entry:.2f} is logged. "
-                                f"Rule check: {_score(row.checks)}.")
+                if p["source"] == "mt5":
+                    await self._mt5_opened(st, row, p)
             for tkt, row in known.items():
                 if row.status != "OPEN" or tkt in open_tickets:
                     continue
                 await self._close_row(row)
                 await s.commit()
                 if st.alerts:
-                    msg = (f"Journal: {row.symbol} {row.side} closed {row.outcome} "
-                           f"{'+' if (row.r_result or 0) >= 0 else ''}{(row.r_result or 0):.2f}R")
-                    if row.outcome == "HAND":
-                        msg += ". Closed by hand: why did you exit? Add it on the Manual Trading page."
-                    await _send(msg)
+                    await self._closed_card(st, row)
 
     async def _review_entry(self, s, user_id: str, row, ts: int):
         from backend.wickwall.models import WickwallTrade
@@ -392,9 +412,93 @@ class WickwallEngine:
         out = await DB.write(st.user_id, day)
         sm = out["summary"]
         if st.alerts:
-            await _send(f"Daily debrief {day}: {sm['orders']} trade(s), {sm['wins']} won, {sm['losses']} lost, "
-                        f"{'+' if sm['total_r'] >= 0 else ''}{sm['total_r']}R. Claude's review is on the Manual Trading "
-                        f"page (Daily debrief). Add your own notes and reasons there.")
+            await N.notify(st.user_id, "debrief", f"Daily debrief {day} is ready",
+                           f"{sm['orders']} trade(s): {sm['wins']} won, {sm['losses']} lost, "
+                           f"{'+' if sm['total_r'] >= 0 else ''}{sm['total_r']}R. Read it and add your own notes on the "
+                           f"Manual Trading page (Daily debrief).", "info", {"day": day})
+
+    async def _mt5_opened(self, st, row, p):
+        """A trade opened in MT5: log it, and say plainly when it broke today's rules (and close it if he chose that)."""
+        ds = self._ds.get(st.user_id)
+        others = None
+        if ds:                      # the state was taken before this trade: judge it against what was already there
+            others = D.check(ds, row.symbol, row.side)
+        lab = S.PROFILES.get(S.canonical(row.symbol) or "", {}).get("label") or row.symbol
+        miss = [c["rule"] for c in (row.checks or []) if c.get("ok") is False]
+        lines = [f"{row.side} {row.lots} @ {row.entry:.2f}" + (f", stop {row.sl:.2f}" if row.sl else ", NO STOP LOSS")]
+        if miss:
+            lines.append("Rules missed: " + ", ".join(miss))
+        level = "info"
+        if not row.sl:
+            level = "warning"
+        if others:
+            level = "error"
+            lines.append("Opened while your rules say stop: " + "; ".join(others))
+            if D.rules(st).get("enforce_mt5"):
+                res = await O.close(int(row.ticket), comment="WICKWALL rules")
+                lines.append("Closed by your rule (hard stop is on)." if res.get("success")
+                             else f"Tried to close it (hard stop is on) but could not: {res.get('error')}")
+        else:
+            lines.append(rules_line(ds, row.symbol))
+        lines.append("Write why you took it in the Journal.")
+        if st.alerts:
+            await N.notify(st.user_id, "journal", f"MT5 trade logged: {lab} {row.side}", "\n".join(lines), level,
+                           {"symbol": row.symbol, "side": row.side, "ticket": row.ticket, "rules_broken": others or []})
+
+    async def _closed_card(self, st, row):
+        r = row.r_result
+        won = (r or 0) > 0.05 or (r is None and (row.pnl or 0) > 0)
+        lost = (r is not None and r < -0.05) or (r is None and (row.pnl or 0) < 0)
+        lab = S.PROFILES.get(S.canonical(row.symbol) or "", {}).get("label") or row.symbol
+        res = (f"{'+' if (r or 0) >= 0 else ''}{r:.2f}R, " if r is not None else "") + (
+            f"{'+' if (row.pnl or 0) >= 0 else '-'}${abs(row.pnl or 0):.2f}")
+        lines = [f"{row.outcome or 'closed'}: {res}"]
+        if row.outcome == "HAND" and not row.exit_reason:
+            lines.append("Closed by hand: write why you exited in the Journal.")
+        try:
+            ds = await D.state(st.user_id, D.rules(st))
+            self._ds[st.user_id] = ds
+            t = ds["totals"]
+            lines.append(f"Today: {t['trades']} trade(s), {t['losses']} loss(es), {'+' if t['r'] >= 0 else ''}{t['r']:.1f}R.")
+            if lost and ds["rules"]["cooldown_min"]:
+                lines.append(f"Take {ds['rules']['cooldown_min']} minutes away from the screen before the next trade.")
+        except Exception as e:
+            logger.debug(f"[WICKWALL] rules state: {e}")
+        await N.notify(st.user_id, "trade", f"{lab} {row.side} closed", "\n".join(lines),
+                       "success" if won else "error" if lost else "info",
+                       {"symbol": row.symbol, "ticket": row.ticket, "r": r, "pnl": row.pnl})
+
+    async def _rules_alerts(self, st):
+        """One message the first time each limit is reached today: a market done, the day done, a cooling-off."""
+        from backend.data.database import async_session
+        from backend.wickwall.models import WickwallSettings
+        ds = self._ds.get(st.user_id)
+        if not ds or not st.alerts:
+            return
+        sent = st.rules_alerted or {}
+        keys = set(sent.get("keys", [])) if sent.get("day") == ds["day"] else set()
+        new = []
+        if ds["day_locks"] and "day" not in keys:
+            new.append(("day", "Trading day stopped", "; ".join(ds["day_locks"]) +
+                        ".\nYour rules say you are done for today. Close the platform and write your notes in the Daily debrief."))
+        for sym, m in ds["markets"].items():
+            lab = S.PROFILES.get(sym, {}).get("label") or sym
+            if m["locks"] and f"m:{sym}" not in keys:
+                new.append((f"m:{sym}", f"{lab} is done for today", "; ".join(m["locks"]) + "."))
+            if m["cooldown_until"] and f"c:{sym}:{m['cooldown_until']}" not in keys:
+                new.append((f"c:{sym}:{m['cooldown_until']}", f"Cooling off: {lab}",
+                            f"A loss just closed. No new trade until {N.local(m['cooldown_until'])}. Step away from the screen; "
+                            f"the next setup will still be there."))
+        if not new:
+            return
+        for k, title, body in new:
+            await N.notify(st.user_id, "rules", title, body, "warning", {"key": k})
+            keys.add(k)
+        async with async_session() as s:
+            row = await s.get(WickwallSettings, st.user_id)
+            row.rules_alerted = {"day": ds["day"], "keys": sorted(keys)}
+            await s.commit()
+        st.rules_alerted = {"day": ds["day"], "keys": sorted(keys)}
 
     async def _brief_if_due(self, st):
         now = datetime.now(UTC)
@@ -411,7 +515,8 @@ class WickwallEngine:
             row.brief = b
             row.last_brief = now.date().isoformat()
             await s.commit()
-        await _send(brief_message(b))
+        lines = brief_message(b).split("\n")
+        await N.notify(st.user_id, "brief", "Morning brief", "\n".join(lines[1:]), "info")
 
 
 def _score(checks) -> str:
@@ -427,6 +532,37 @@ def signal_message(sym: str, sig: dict) -> str:
             f"Zone: {sig['zone']['method_label']} {sig['zone']['bottom']:.2f}-{sig['zone']['top']:.2f}\n"
             f"Seen: {', '.join(sig['confirmations'])}\n"
             f"SL {sig['sl']:.2f} | TP1 {sig['tp1']:.2f} | TP2 {sig['tp2']:.2f} ({sig['tp2_r']}R)")
+
+
+def rules_line(ds: dict | None, sym: str) -> str:
+    """'Rules today: Gold 1/3 trades, 0/2 losses; day 2/5, +0.4R.'"""
+    if not ds:
+        return ""
+    m = ds["markets"].get(S.canonical(sym) or sym) or {"trades": 0, "losses": 0}
+    r, t = ds["rules"], ds["totals"]
+    lab = S.PROFILES.get(S.canonical(sym) or "", {}).get("label") or sym
+    return (f"Rules today: {lab} {m['trades']}/{r['max_trades_market']} trades, {m['losses']}/{r['max_losses_market']} losses; "
+            f"day {t['trades']}/{r['max_trades_day']} trades, {'+' if t['r'] >= 0 else ''}{t['r']:.1f}R.")
+
+
+def signal_card(sym: str, sig: dict, ds: dict | None) -> tuple[str, str, dict]:
+    """A setup alert with what to do and whether today's rules allow it."""
+    lab = S.PROFILES.get(sym, {}).get("label") or sym
+    d = 2 if sym == "XAUUSD" else 1
+    risk = abs(sig["entry"] - sig["sl"])
+    lines = [f"Entry about {sig['entry']:.{d}f}, stop {sig['sl']:.{d}f} ({risk:.{d}f} away)",
+             f"TP1 {sig['tp1']:.{d}f}, then breakeven; target {sig['tp2']:.{d}f} ({sig['tp2_r']}R)",
+             f"Zone: {sig['zone']['method_label']} {sig['zone']['bottom']:.{d}f}-{sig['zone']['top']:.{d}f}",
+             f"Seen: {', '.join(sig['confirmations'])}"]
+    why = D.check(ds, sym, sig["side"]) if ds else []
+    if why:
+        lines.append("Your rules say SKIP it: " + "; ".join(why))
+    else:
+        lines.append(rules_line(ds, sym))
+        lines.append("Place it from the Manual Trading page so the stop and targets go on with it.")
+    return (f"WICKWALL {sig['grade']}: {lab} {sig['side']}", "\n".join(lines),
+            {"symbol": sym, "side": sig["side"], "entry": sig["entry"], "sl": sig["sl"], "tp1": sig["tp1"],
+             "tp2": sig["tp2"], "grade": sig["grade"], "skip": why})
 
 
 def brief_message(b: dict) -> str:

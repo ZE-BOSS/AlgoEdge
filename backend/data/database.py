@@ -92,6 +92,10 @@ async def init_db():
             "ALTER TABLE wickwall_settings ADD COLUMN review_utc VARCHAR(5);",
             "ALTER TABLE wickwall_settings ADD COLUMN last_review VARCHAR(10);",
             "ALTER TABLE wickwall_settings ADD COLUMN ui JSON;",
+            "ALTER TABLE wickwall_settings ADD COLUMN discipline JSON;",
+            "ALTER TABLE wickwall_settings ADD COLUMN discipline_next JSON;",
+            "ALTER TABLE wickwall_settings ADD COLUMN discipline_from VARCHAR(10);",
+            "ALTER TABLE wickwall_settings ADD COLUMN rules_alerted JSON;",
             # investor platform, Phase 4 — fee lifecycle
             "ALTER TABLE fee_accruals ADD COLUMN paid_at TIMESTAMP;",
             # per-investor fee terms and minimum

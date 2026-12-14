@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { useNotificationStore } from '../store';
 import { X, CheckCircle, AlertTriangle, Info, XCircle } from 'lucide-react';
+import { registerWorker } from '../services/systemNotify';
 
 const icons = {
   success: <CheckCircle className="toast-icon success" />,
@@ -54,12 +55,9 @@ export const NotificationContainer = () => {
   const notifications = useNotificationStore(state => state.notifications);
   const addNotification = useNotificationStore(state => state.addNotification);
 
-  // Request browser notification permission on mount if not granted/denied
-  useEffect(() => {
-    if (Notification.permission === 'default') {
-      Notification.requestPermission();
-    }
-  }, []);
+  // Register the service worker so notifications can be shown on phones (permission is asked from a tap, on the
+  // Manual Trading bell: browsers ignore requests that do not come from one).
+  useEffect(() => { registerWorker(); }, []);
 
   // Listen for WebSocket notifications
   useEffect(() => {
