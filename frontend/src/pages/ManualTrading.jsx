@@ -9,11 +9,11 @@
  * account — including the ones opened by hand in MT5 — with a rule check at entry and exit, and asks why you exited
  * when you closed by hand.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Crosshair, ShieldCheck, Layers, BookOpen, Zap, Sunrise, MessageSquare, Check, X, Pencil, Trash2, Plus, Send,
-  Loader2, ChevronDown, ChevronUp, Bell, BellOff, RefreshCw, Square, Copy, Activity, Search, NotebookPen,
+  Loader2, ChevronDown, ChevronUp, Bell, BellOff, RefreshCw, Square, Copy, Activity, Search, NotebookPen, Settings2,
 } from 'lucide-react';
 import { wickwall } from '../services/api';
 import { qk, confirmOnLive } from '../services/servers';
@@ -22,7 +22,7 @@ import ZoneChart from '../components/manual/ZoneChart';
 import OrderPanel, { OpenTrades } from '../components/manual/OrderPanel';
 import Journal from '../components/manual/Journal';
 import Debrief from '../components/manual/Debrief';
-import RulesPanel from '../components/manual/RulesPanel';
+import RulesPanel, { RulesChip } from '../components/manual/RulesPanel';
 import NotificationBell from '../components/manual/NotificationBell';
 import useNarrow from '../components/manual/useNarrow';
 import ZoneMethod from '../components/manual/ZoneMethod';
@@ -383,10 +383,39 @@ function Brief() {
 
 // ── Page ─────────────────────────────────────────────────────────────────
 const TABS = [
-  { id: 'zones', label: 'Zones', icon: Layers }, { id: 'positions', label: 'Positions', icon: Crosshair },
-  { id: 'signals', label: 'Signals', icon: Zap }, { id: 'journal', label: 'Journal', icon: BookOpen },
-  { id: 'debrief', label: 'Daily debrief', icon: NotebookPen }, { id: 'brief', label: 'Morning brief', icon: Sunrise },
+  { id: 'flow', label: 'Order flow', icon: Activity }, { id: 'zones', label: 'Zones', icon: Layers },
+  { id: 'positions', label: 'Positions', icon: Crosshair }, { id: 'signals', label: 'Setups', icon: Zap },
+  { id: 'journal', label: 'Journal', icon: BookOpen }, { id: 'debrief', label: 'Daily debrief', icon: NotebookPen },
+  { id: 'brief', label: 'Morning brief', icon: Sunrise }, { id: 'checklist', label: 'Entry checklist', icon: ShieldCheck },
 ];
+
+// Strategy, the morning brief and debrief times, the engine: set once, so they live behind the gear.
+function SettingsMenu({ strategies, strategyId, setStrategyId, status, qc }) {
+  const [open, setOpen] = useState(false);
+  const save = (k) => (e) => wickwall.saveSettings({ [k]: e.target.value })
+    .then(() => qc.invalidateQueries({ queryKey: qk('ww-status') }))
+    .catch((er) => window.alert(errText(er)));
+  return (
+    <div style={{ position: 'relative' }}>
+      <button className="btn btn-sm btn-secondary" aria-label="Settings" onClick={() => setOpen(!open)}><Settings2 size={14} /></button>
+      {open && (
+        <div style={{ position: 'absolute', right: 0, top: 'calc(100% + 6px)', width: 'min(300px, 90vw)', zIndex: 60, background: 'var(--bg-secondary, #111827)',
+                      border: '1px solid var(--border)', borderRadius: 10, boxShadow: '0 12px 30px rgba(0,0,0,0.45)', padding: 12, display: 'grid', gap: 10, fontSize: 13 }}>
+          <label><span style={muted}>Strategy</span>
+            <select value={strategyId} onChange={(e) => setStrategyId(e.target.value)} style={{ ...input, width: '100%', fontWeight: 700 }}>
+              {(strategies || [{ id: 'wickwall', name: 'WICKWALL v2' }]).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select></label>
+          <label><span style={muted}>Morning brief (UTC)</span>
+            <input style={{ ...input, width: '100%' }} defaultValue={status?.settings?.brief_utc || '06:30'} key={status?.settings?.brief_utc} onBlur={save('brief_utc')} /></label>
+          <label><span style={muted}>Daily debrief (UTC): Claude writes the day's review</span>
+            <input style={{ ...input, width: '100%' }} defaultValue={status?.settings?.review_utc || '21:30'} key={`r${status?.settings?.review_utc}`} onBlur={save('review_utc')} /></label>
+          <div style={{ color: status?.engine?.running ? GREEN : RED }}>● engine {status?.engine?.running ? 'running' : 'stopped'}</div>
+          {status && status.market_alerts_here === false && <div style={muted}>Setups, zone alerts and the morning brief come from the other server.</div>}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function ManualTrading() {
   const qc = useQueryClient();
@@ -463,90 +492,61 @@ export default function ManualTrading() {
     setTab('zones');
   };
   const alertsOn = status?.settings?.alerts;
+  const rulesRef = useRef(null);
 
-  return (
-    <div className="page">
-      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-        <h1 className="page-title" style={{ display: 'flex', gap: 10, alignItems: 'center' }}><Crosshair size={22} /> Manual Trading</h1>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', maxWidth: 1000 }}>
-          <span style={{ ...muted, fontSize: 12 }}>Strategy</span>
-          <select value={strategyId} onChange={(e) => setStrategyId(e.target.value)} style={{ ...input, width: 150, fontWeight: 700 }}>
-            {(strategies || [{ id: 'wickwall', name: 'WICKWALL v2' }]).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </select>
-          <SymbolPicker symbol={symbol} onChange={changeSymbol} />
-          <select value={tf} onChange={(e) => setTf(e.target.value)} style={{ ...input, width: 80 }}>{['M5', 'M15', 'H1', 'H4', 'D1'].map((t) => <option key={t}>{t}</option>)}</select>
-          <NotificationBell />
-          <button className="btn btn-sm btn-secondary" title="Telegram alerts" onClick={() => wickwall.saveSettings({ alerts: !alertsOn }).then(() => qc.invalidateQueries({ queryKey: qk('ww-status') }))}>
-            {alertsOn ? <Bell size={14} /> : <BellOff size={14} />} {alertsOn ? 'Alerts on' : 'Alerts off'}</button>
-          <input style={{ ...input, width: 70 }} title="Morning brief time (UTC)" defaultValue={status?.settings?.brief_utc || '06:30'} key={status?.settings?.brief_utc}
-                 onBlur={(e) => wickwall.saveSettings({ brief_utc: e.target.value })
-                   .then(() => qc.invalidateQueries({ queryKey: qk('ww-status') }))
-                   .catch((er) => window.alert(errText(er)))} />
-          <input style={{ ...input, width: 70 }} title="Daily debrief time (UTC): Claude writes the day's review then, on days with trades" defaultValue={status?.settings?.review_utc || '21:30'} key={`r${status?.settings?.review_utc}`}
-                 onBlur={(e) => wickwall.saveSettings({ review_utc: e.target.value })
-                   .then(() => qc.invalidateQueries({ queryKey: qk('ww-status') }))
-                   .catch((er) => window.alert(errText(er)))} />
-          <span style={{ fontSize: 12, color: status?.engine?.running ? GREEN : RED }}>● engine {status?.engine?.running ? 'running' : 'stopped'}</span>
-          {status && status.market_alerts_here === false && (
-            <span style={{ ...muted, fontSize: 12 }} title="Setups, zone alerts and the morning brief come from one server only">market alerts come from the other server</span>)}
+  const ticket = tradable ? (
+    <OrderPanel key={symbol} symbol={symbol} onLevels={setLevels} onDone={refresh} positions={positions} live={liveTick}
+                confirmations={strategy?.confirmation_options || []} checklist={strategy?.confirmations} />
+  ) : (
+    <div>
+      <Card title={`${chart?.symbol || symbol}: analysis only`} icon={Crosshair}>
+        <p style={{ fontSize: 13.5, margin: 0 }}>WICKWALL trades <b>Gold</b> and <b>US Tech 100</b>. {chart?.symbol || symbol} is here to map zones and read order flow
+          {chart?.symbol === 'USDX' ? ': the dollar index, built from CME FX futures with the DXY weights. A falling dollar usually lifts gold.' : '.'}</p>
+        <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+          {QUICK.filter((q) => q.symbol !== 'USDX').map((q) => <button key={q.symbol} className="btn btn-sm btn-primary" onClick={() => changeSymbol(q.symbol)}>Trade {q.label}</button>)}
         </div>
-      </div>
+      </Card>
+      <OpenTrades rows={positions} onDone={refresh} />
+    </div>
+  );
 
-      <Confirmations strategy={strategy} symbol={symbol} />
-
-      {(() => {
-        const chartCard = (
-      <Card title={<>{`${chart?.symbol || symbol} · ${tf}`}{chart?.symbol && chart.symbol !== 'USDX' && (
-        <span style={{ fontSize: 12, fontWeight: 600, color: liveTick?.live ? GREEN : '#64748b' }} title={liveTick?.live ? 'Every price change streams in, like MT5' : 'Live prices reconnecting; candles still refresh every 15 s'}>
-          ● {liveTick?.live ? `live ${fmt(liveTick.last?.bid, digits)}` : 'not live'}</span>)}</>} icon={Layers} right={<span style={{ ...muted, fontSize: 12, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+  const chartCard = (
+    <Card style={{ marginBottom: 12 }}>
+      {/* chart toolbar: the tools you use while reading the chart, in one row */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8, fontSize: 12.5 }}>
+        <b style={{ fontSize: 14 }}>{chart?.symbol || symbol} · {tf}</b>
+        {chart?.symbol && chart.symbol !== 'USDX' && (
+          <span style={{ fontWeight: 700, color: liveTick?.live ? GREEN : '#64748b' }} title={liveTick?.live ? 'Every price change streams in, like MT5' : 'Live prices reconnecting; candles still refresh every 15 s'}>
+            ● {liveTick?.live ? fmt(liveTick.last?.bid, digits) : 'not live'}</span>)}
+        {flow?.state?.label && <span style={{ color: flow.state.side === 'bull' ? GREEN : flow.state.side === 'bear' ? RED : AMBER, fontWeight: 600 }} title="Order flow now (see the Order flow tab)">
+          <Activity size={12} style={{ verticalAlign: 'middle' }} /> {flow.state.label}</span>}
         {(isFetching || histBusy) && <Loader2 size={12} className="spin" />}
+        <span style={{ flex: 1 }} />
         <button className={`btn btn-sm ${drawMode ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setDrawMode(!drawMode)} title="Drag a box on the chart to mark a zone">
           <Square size={13} /> {drawMode ? 'Drawing…' : 'Draw zone'}</button>
-        <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" style={{ width: 'auto' }} checked={showFlow} onChange={(e) => setShowFlow(e.target.checked)} /> order-flow marks</label>
-        <label style={{ display: 'flex', gap: 4, alignItems: 'center' }} title="15m zones price came back to and was rejected from at least twice. Tested: adds profit on US Tech 100 (lower win rate), not on gold.">
+        <label style={{ display: 'flex', gap: 4, alignItems: 'center', ...muted }}><input type="checkbox" style={{ width: 'auto' }} checked={showFlow} onChange={(e) => setShowFlow(e.target.checked)} /> flow marks</label>
+        <label style={{ display: 'flex', gap: 4, alignItems: 'center', ...muted }} title="15m zones price came back to and was rejected from at least twice. Tested: adds profit on US Tech 100 (lower win rate), not on gold.">
           <input type="checkbox" style={{ width: 'auto' }} checked={layer15} onChange={(e) => setLayer15(e.target.checked)} /> 15m retest zones</label>
-        <span><span style={{ color: RED }}>■</span> sell <span style={{ color: GREEN }}>■</span> buy <span style={{ color: BLUE }}>■</span> yours <span style={{ color: AMBER }}>■</span> draft</span>
-        {chart?.bars?.length ? <span title="Scroll left for older bars">{chart.bars.length.toLocaleString()} bars{chart.count >= chart.cap ? ' (max)' : ''}</span> : null}
-        {draft.picking && <b style={{ color: AMBER }}> · click the chart: {draft.a === '' ? 'first edge' : 'second edge'}</b>}</span>}>
-        <ZoneChart data={chart} symbol={symbol} tf={tf} onLive={setLiveTick} height={narrow ? 380 : 520} digits={digits} showRejected={showRejected} onPick={pick} levels={levels} drawMode={drawMode} onDrawn={onDrawn}
-                   drafts={drafts} flow={flow} showFlow={showFlow} session={flow?.session} onChartReady={setMainChart} onNearLeftEdge={loadOlder} viewKey={viewKey} />
-      </Card>
-        );
-        const flowCard = (
-      <Card title="Order flow: who is pushing price" icon={Activity}>
-        <OrderFlowPanel data={flow} mainChart={mainChart} digits={digits} />
-      </Card>
-        );
-        const orderCol = (
-          <div>
-            <RulesPanel />
-            {tradable ? <OrderPanel symbol={symbol} onLevels={setLevels} onDone={refresh} positions={positions} live={liveTick}
-                                    confirmations={strategy?.confirmation_options || []} /> : (
-              <div>
-                <Card title="Orders" icon={Crosshair}>
-                  <p style={{ fontSize: 13.5 }}>WICKWALL trades <b>Gold</b> and <b>US Tech 100</b>. {chart?.symbol || symbol} is here to map zones and read order flow
-                    {chart?.symbol === 'USDX' ? ': the dollar index, built from CME FX futures with the DXY weights. A falling dollar usually lifts gold.' : '.'}</p>
-                </Card>
-                <OpenTrades rows={positions} onDone={refresh} />
-              </div>
-            )}
-          </div>
-        );
-        // phone: chart, then the rules and the order panel, then order flow; desktop: chart + flow | rules + order
-        return narrow ? <>{chartCard}{orderCol}{flowCard}</> : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2.2fr) minmax(300px, 1fr)', gap: 16, alignItems: 'start' }}>
-            <div>{chartCard}{flowCard}</div>
-            {orderCol}
-          </div>
-        );
-      })()}
+      </div>
+      <ZoneChart data={chart} symbol={symbol} tf={tf} onLive={setLiveTick} height={narrow ? 380 : 540} digits={digits} showRejected={showRejected} onPick={pick} levels={levels} drawMode={drawMode} onDrawn={onDrawn}
+                 drafts={drafts} flow={flow} showFlow={showFlow} session={flow?.session} onChartReady={setMainChart} onNearLeftEdge={loadOlder} viewKey={viewKey} />
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 6, fontSize: 11.5, ...muted }}>
+        <span><span style={{ color: RED }}>■</span> sell zone <span style={{ color: GREEN }}>■</span> buy zone <span style={{ color: BLUE }}>■</span> yours <span style={{ color: AMBER }}>■</span> draft</span>
+        {chart?.bars?.length ? <span title="Scroll left for older bars">{chart.bars.length.toLocaleString()} bars{chart.count >= chart.cap ? ' (max)' : ''} · scroll left for more</span> : null}
+        {draft.picking && <b style={{ color: AMBER }}>click the chart: {draft.a === '' ? 'first edge' : 'second edge'}</b>}
+      </div>
+    </Card>
+  );
 
-      <div style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: narrow ? 'nowrap' : 'wrap', overflowX: narrow ? 'auto' : undefined, paddingBottom: narrow ? 4 : 0 }}>
+  const analysis = (
+    <div>
+      <div style={{ display: 'flex', gap: 6, margin: '4px 0 12px', flexWrap: narrow ? 'nowrap' : 'wrap', overflowX: narrow ? 'auto' : undefined, paddingBottom: narrow ? 4 : 0 }}>
         {TABS.map(({ id, label, icon: Icon }) => (
-          <button key={id} className={`btn btn-sm ${tab === id ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab(id)}><Icon size={14} /> {label}
+          <button key={id} className={`btn btn-sm ${tab === id ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab(id)} style={{ whiteSpace: 'nowrap' }}><Icon size={14} /> {label}
             {id === 'positions' && positions?.length ? ` (${positions.length})` : ''}{id === 'zones' && drafts.length ? ` (${drafts.length} to save)` : ''}</button>
         ))}
       </div>
+      {tab === 'flow' && <Card title="Order flow: who is pushing price" icon={Activity}><OrderFlowPanel data={flow} mainChart={mainChart} digits={digits} /></Card>}
       {tab === 'zones' && <Zones symbol={chart?.symbol || symbol} tf={tf} digits={digits} data={chart} flow={flow} showRejected={showRejected} setShowRejected={setShowRejected}
                                  draft={draft} setDraft={setDraft} drafts={drafts} setDrafts={setDrafts} onDone={refresh} discuss={discuss} setDiscuss={setDiscuss} />}
       {tab === 'positions' && <Card title="Open positions" icon={Crosshair}><Positions rows={positions} onDone={refresh} /></Card>}
@@ -554,6 +554,45 @@ export default function ManualTrading() {
       {tab === 'journal' && <Card title="Journal" icon={BookOpen}><Journal symbol={tradable ? symbol : undefined} confirmations={strategy?.confirmation_options || []} /></Card>}
       {tab === 'debrief' && <Card title="Daily debrief: your trades, your reasons, Claude's review" icon={NotebookPen}><Debrief /></Card>}
       {tab === 'brief' && <Card title="Morning brief" icon={Sunrise}><Brief /></Card>}
+      {tab === 'checklist' && <Confirmations strategy={strategy} symbol={symbol} />}
+    </div>
+  );
+
+  const rightCol = (
+    <div style={narrow ? undefined : { position: 'sticky', top: 64, maxHeight: 'calc(100vh - 76px)', overflowY: 'auto', paddingRight: 2 }}>
+      {ticket}
+      <div ref={rulesRef}><RulesPanel /></div>
+    </div>
+  );
+
+  return (
+    <div className="page">
+      {/* top bar: market, timeframe, the day's rules, alerts, settings */}
+      <div className="card" style={{ position: narrow ? 'static' : 'sticky', top: 0, zIndex: 40, padding: '8px 12px', marginBottom: 12,
+                                     display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <b style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 15, marginRight: 4 }}><Crosshair size={17} /> Manual Trading</b>
+        <SymbolPicker symbol={symbol} onChange={changeSymbol} />
+        <div style={{ display: 'flex', gap: 2, background: 'var(--bg-tertiary)', borderRadius: 8, padding: 2 }}>
+          {['M5', 'M15', 'H1', 'H4', 'D1'].map((t) => (
+            <button key={t} className={`btn btn-sm ${tf === t ? 'btn-primary' : ''}`} onClick={() => setTf(t)}
+                    style={{ padding: '3px 9px', background: tf === t ? undefined : 'transparent', color: tf === t ? undefined : 'var(--text-secondary)' }}>{t}</button>
+          ))}
+        </div>
+        <span style={{ flex: 1 }} />
+        <RulesChip symbol={symbol} onClick={() => rulesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })} />
+        <NotificationBell />
+        <button className="btn btn-sm btn-secondary" title={alertsOn ? 'Telegram alerts are on: click to turn off' : 'Telegram alerts are off: click to turn on'}
+                onClick={() => wickwall.saveSettings({ alerts: !alertsOn }).then(() => qc.invalidateQueries({ queryKey: qk('ww-status') }))}>
+          {alertsOn ? <Bell size={14} /> : <BellOff size={14} />}{narrow ? null : alertsOn ? ' Telegram on' : ' Telegram off'}</button>
+        <SettingsMenu strategies={strategies} strategyId={strategyId} setStrategyId={setStrategyId} status={status} qc={qc} />
+      </div>
+
+      {narrow ? <>{chartCard}{rightCol}{analysis}</> : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 370px', gap: 14, alignItems: 'start' }}>
+          <div style={{ minWidth: 0 }}>{chartCard}{analysis}</div>
+          {rightCol}
+        </div>
+      )}
     </div>
   );
 }
