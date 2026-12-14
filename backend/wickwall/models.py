@@ -7,12 +7,14 @@ backend/wickwall/models.py - Manual Trading (WICKWALL) tables.
     wickwall_trades          the journal: every gold / US Tech trade, placed on the page or by hand in MT5,
                              with the rule check, the result and the trader's exit reason
     wickwall_signals         setups the engine saw (alerted once each)
+    wickwall_day_reviews     the daily debrief: the day's trades, Claude's write-up, the trader's own notes
+                             (its discussion lives in wickwall_zone_comments under zone_key "day:YYYY-MM-DD")
 
 Registered with Base.metadata on import; backend/data/database.init_db imports this module.
 """
 from __future__ import annotations
 
-from sqlalchemy import JSON, BigInteger, Boolean, Column, DateTime, Float, String, Text, func
+from sqlalchemy import JSON, BigInteger, Boolean, Column, DateTime, Float, Integer, String, Text, func
 
 from backend.data.models import Base, generate_id
 
@@ -24,6 +26,8 @@ class WickwallSettings(Base):
     symbols = Column(JSON, default=list)          # empty = every WICKWALL instrument
     brief_utc = Column(String(5), default="06:30")
     last_brief = Column(String(10), nullable=True)
+    review_utc = Column(String(5), nullable=True)    # when the daily debrief is written (UTC); default REVIEW_UTC
+    last_review = Column(String(10), nullable=True)
     brief = Column(JSON, nullable=True)            # the last morning brief, for the page
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
@@ -66,7 +70,8 @@ class WickwallTrade(Base):
     ticket = Column(BigInteger, nullable=True, unique=True)   # MT5 position id
     source = Column(String(12))                    # platform | mt5 (opened by hand outside the page)
     group_id = Column(BigInteger, nullable=True, index=True)  # one page order = a TP1 trade + a runner, sharing this id
-    leg = Column(String(8), nullable=True)         # tp1 (closes at TP1) | runner (to the next zone) | None
+    leg = Column(String(8), nullable=True)         # tp1 (closes at TP1) | tp2 (middle target of 3) | runner | None (single)
+    n_tps = Column(Integer, nullable=True)         # how many take-profits the order had (1-3)
     symbol = Column(String(32))
     side = Column(String(4))
     lots = Column(Float)
@@ -89,6 +94,10 @@ class WickwallTrade(Base):
     checks = Column(JSON, nullable=True)           # [{rule, ok, detail}]
     rules_followed = Column(Boolean, nullable=True)
     exit_reason = Column(Text, nullable=True)      # the trader's own words
+    entry_reason = Column(Text, nullable=True)     # why he took it
+    key_confirmation = Column(String(80), nullable=True)   # the confirmation that mattered most
+    weak_confirmation = Column(String(80), nullable=True)  # the one that mattered least
+    loss_reason = Column(Text, nullable=True)      # on a loss: what went wrong, in his words
     exit_review = Column(JSON, nullable=True)      # [{rule, ok, detail}] on the exit
     notes = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -106,3 +115,16 @@ class WickwallSignal(Base):
     payload = Column(JSON)
     alerted = Column(Boolean, default=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class WickwallDayReview(Base):
+    __tablename__ = "wickwall_day_reviews"
+    id = Column(BigInteger, primary_key=True, default=generate_id)
+    user_id = Column(String(36), index=True)
+    day = Column(String(10), index=True)           # YYYY-MM-DD, UTC trading day
+    stats = Column(JSON, nullable=True)            # the day's numbers when the review was written
+    review = Column(Text, nullable=True)           # Claude's write-up (markdown)
+    trader_notes = Column(Text, nullable=True)     # what Chris was thinking, in his words
+    written_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

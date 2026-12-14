@@ -605,4 +605,9 @@ export const wickwall = {
   journal: (symbol, limit = 200) => api.get(`${WW}/journal`, { params: { symbol, limit } }),
   editJournal: (id, data) => api.put(`${WW}/journal/${id}`, data),
   brief: (fresh = false) => api.get(`${WW}/brief`, { params: { fresh } }),
+  debriefDays: () => api.get(`${WW}/debrief/days`),
+  debrief: (day) => api.get(`${WW}/debrief`, { params: { day } }),
+  writeDebrief: (day) => api.post(`${WW}/debrief/write`, { day }, { timeout: 300000 }),
+  debriefNotes: (day, notes) => api.put(`${WW}/debrief/notes`, { day, notes }),
+  debriefThread: (day, body) => api.post(`${WW}/debrief/thread`, { day, body }, { timeout: 180000 }),
 };

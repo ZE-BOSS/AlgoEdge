@@ -79,9 +79,18 @@ CONFIRMATIONS = [
     "A+ = a 5m pattern (wick, pin, engulfing, tweezer, star, double/triple top-bottom, H&S) confirms in the same 30 min.",
     "Enter at the 15m confirmation close. A+ option: wait for the next 5m candle to close your way; skip if it doesn't.",
     "Stop beyond the rejection's extreme + 0.1 ATR (min 0.25 ATR, skip if wider than 2 ATR).",
-    "Next opposite zone must be at least 1.5R away. Half off at TP1, stop to breakeven, runner to that zone.",
+    "Next opposite zone must be at least 1.5R away. TP1 first, then the stop to breakeven, the rest to that zone "
+    "(page default: 30% of the lots at TP1, 70% to the zone; 1-3 TPs are your choice on each order).",
     "Two losses today = done for the day.",
 ]
+# What a trader can name as the confirmation that mattered most / least (the journal and the order panel suggest these)
+CONFIRMATION_OPTIONS = (
+    ["Zone already turned price before", "Approach from the correct side", "Zone retested and rejected (any timeframe)"]
+    + [f"15m {v}" for v in PATTERN_NAMES.values()] + [f"5m {v}" for v in PATTERN_NAMES.values()]
+    + ["Order flow: rejection candle's delta with the trade", "Order flow: absorption at the zone",
+       "Order flow: momentum dying", "Dollar flow (USDX) with the trade", "Daily trend with the trade",
+       "Session level (POC / VWAP / value area)", "News / fundamentals", "Room to the next zone (1.5R+)"]
+)
 PROFILE_RULES = {
     "XAUUSD": ["Zones: yesterday's high/low, last week's high/low, 4H multi-touch zones.",
                "No entries 07:00-13:00 UTC (08:00-14:00 Lagos).", "TP1 = 0.5R."],
@@ -269,3 +278,29 @@ def levels(frames: dict, profile: dict, side: str, price: float, zones: list[dic
     return {"ok": True, "side": side, "entry": price, "sl": stop, "tp1": tp1, "tp2": tp2, "risk_price": r,
             "tp2_r": round(s * (tp2 - price) / r_eff, 2), "atr15": A, "zone": zone, "room_ok": room_ok,
             "too_wide": too_wide, "notes": notes}
+
+
+# ── Take-profit plans (page orders) ──────────────────────────────────────────
+# Tested on the Deriv year (same entries, stops and costs as v2; only the exits change, research/wickwall/multi_tp.py):
+#   2 TPs, 30% at TP1 / 70% to the next zone   Gold +59.6R (v2 50/50: +40.3R)  US Tech +68.2R (+55.4R), same win rate
+#   3 TPs, 25% TP1 / 25% halfway / 50% zone    Gold +53.4R                      US Tech +65.7R
+#   1 TP at the next zone                      Gold +90.9R, 20% won, 18 losses in a row; US Tech +144R, 35% won
+# After the first target fills, the rest of the trades move to breakeven.
+TP_PLANS = {
+    1: {"weights": [1.0], "targets": ["zone"], "names": ["Next zone"]},
+    2: {"weights": [0.3, 0.7], "targets": ["p1", "zone"], "names": ["TP1", "Next zone"]},
+    3: {"weights": [0.25, 0.25, 0.5], "targets": ["p1", "mid", "zone"], "names": ["TP1", "Halfway", "Next zone"]},
+}
+TP_PLAN_NOTES = {
+    1: "One target at the next zone: the most profit in the test, but only 20-35% of trades win and losing runs are long.",
+    2: "Tested best: 30% of the lots at TP1 (the rest then go to breakeven), 70% to the next zone.",
+    3: "Third target halfway to the zone; tested a little below 2 TPs.",
+}
+
+
+def plan_targets(lv: dict, n: int) -> list[float]:
+    """Target prices for an n-TP order from levels(): TP1, halfway TP1 -> next zone, next zone."""
+    tp1, zone = float(lv["tp1"]), float(lv["tp2"])
+    where = {"p1": tp1, "zone": zone, "mid": (tp1 + zone) / 2}
+    return [where[x] for x in TP_PLANS[n]["targets"]]
+

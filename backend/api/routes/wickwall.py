@@ -25,7 +25,7 @@ import asyncio
 import time
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlalchemy import desc, select
 
@@ -33,6 +33,7 @@ from backend.api.deps import get_current_user
 from backend.data.database import async_session
 from backend.data.models import User
 from backend.utils.logger import get_logger
+from backend.wickwall import debrief as DB
 from backend.wickwall import flow as F
 from backend.wickwall import live as L
 from backend.wickwall import orders as O
@@ -147,7 +148,7 @@ async def _zone_map(user_id: str, sym: str, fr: dict | None = None, layers: list
 @router.get("/strategies")
 async def strategies(user: User = Depends(get_current_user)):
     return [{"id": "wickwall", "name": "WICKWALL v2", "summary": "Rejection at a zone that already turned price; "
-             "half off early, runner to the next zone.", "confirmations": S.CONFIRMATIONS, "plan_differences": S.PLAN_DIFFERENCES,
+             "half off early, runner to the next zone.", "confirmations": S.CONFIRMATIONS, "confirmation_options": S.CONFIRMATION_OPTIONS, "plan_differences": S.PLAN_DIFFERENCES,
              "instruments": [{"symbol": k, "label": v["label"], "rules": S.PROFILE_RULES[k], "tested": v["tested"],
                               "zones": [S.ZONE_METHOD_LABEL[m] for m in v["zones"]]} for k, v in S.PROFILES.items()]}]
 
@@ -159,13 +160,26 @@ async def status(user: User = Depends(get_current_user)):
     from backend.wickwall.engine import sends_market_alerts, server_name
     return {"engine": wickwall_engine.status(), "server": server_name() or None,
             "market_alerts_here": sends_market_alerts(), "settings": {"alerts": st.alerts, "symbols": st.symbols or [],
-            "brief_utc": st.brief_utc, "last_brief": st.last_brief}}
+            "brief_utc": st.brief_utc, "last_brief": st.last_brief,
+            "review_utc": st.review_utc or DB.REVIEW_UTC, "last_review": st.last_review},
+            "tp_plans": {n: {**p, "advice": S.TP_PLAN_NOTES[n]} for n, p in S.TP_PLANS.items()}}
 
 
 class SettingsIn(BaseModel):
     alerts: bool | None = None
     symbols: list[str] | None = None
     brief_utc: str | None = None
+    review_utc: str | None = None
+
+
+def _hhmm(v: str, name: str) -> str:
+    try:
+        hh, mm = v.split(":")
+        if 0 <= int(hh) < 24 and 0 <= int(mm) < 60:
+            return f"{int(hh):02d}:{int(mm):02d}"
+    except ValueError:
+        pass
+    raise HTTPException(400, f"{name} must be HH:MM")
 
 
 @router.put("/settings")
@@ -178,10 +192,9 @@ async def save_settings(body: SettingsIn, user: User = Depends(get_current_user)
         if body.symbols is not None:
             row.symbols = [_sym(x) for x in body.symbols]
         if body.brief_utc:
-            hh, mm = body.brief_utc.split(":")
-            if not (0 <= int(hh) < 24 and 0 <= int(mm) < 60):
-                raise HTTPException(400, "brief_utc must be HH:MM")
-            row.brief_utc = f"{int(hh):02d}:{int(mm):02d}"
+            row.brief_utc = _hhmm(body.brief_utc, "brief_utc")
+        if body.review_utc:
+            row.review_utc = _hhmm(body.review_utc, "review_utc")
         await s.commit()
     return {"ok": True}
 
@@ -231,6 +244,47 @@ async def chart(symbol: str, tf: str = "M15", count: int = 400, layers: str = ""
             "signals": [{"id": x.id, **(x.payload or {})} for x in sigs],
             "positions": [] if sym == F.USDX else [p for p in await O.positions([sym])],
             "tick": None if sym == F.USDX else await L.tick(sym)}
+
+
+def _ws_user_id(token: str | None) -> str | None:
+    """The user a WebSocket token belongs to (an access token, not expired), else None."""
+    if not token:
+        return None
+    from jose import JWTError, jwt
+
+    from backend.api.deps import JWT_ALGORITHM, JWT_SECRET_KEY
+    try:
+        p = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+    except JWTError:
+        return None
+    if p.get("type", "access") != "access":
+        return None
+    return p.get("sub")
+
+
+@router.websocket("/ticks")
+async def ticks(ws: WebSocket, symbol: str, token: str | None = None):
+    """Every price change on a chart's market, as MT5 shows it (see backend/wickwall/ticks.py)."""
+    from backend.wickwall import ticks as TK
+    await ws.accept()
+    if not _ws_user_id(token):
+        await ws.close(code=4001, reason="Token expired")
+        return
+    try:
+        sym = await _chart_sym(symbol)
+    except HTTPException as e:
+        await ws.close(code=4004, reason=str(e.detail)[:100])
+        return
+    if sym == F.USDX:
+        await ws.send_json({"type": "none", "reason": "USDX is built from futures minute bars: no ticks"})
+        await ws.close()
+        return
+    try:
+        await TK.stream(ws, sym)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    except Exception as e:
+        logger.debug(f"[WICKWALL] tick stream {sym} ended: {e}")
 
 
 @router.get("/orderflow")
@@ -408,7 +462,7 @@ class CommentIn(BaseModel):
 
 
 ZONE_SYSTEM = ("You are Claude, reviewing a price zone with Chris for the WICKWALL strategy (rejection at a zone that "
-               "already turned price; 15m confirmation; half off at TP1; runner to the next zone). Answer in plain "
+               "already turned price; 15m confirmation; TP1 then the rest to breakeven; the last target at the next zone). Answer in plain "
                "words, at most 120 words. Say whether the zone meets the rules and why, what to watch for at it, and "
                "anything in today's news that matters. Disagree when the data disagrees with him.")
 
@@ -467,6 +521,44 @@ class PreviewIn(BaseModel):
     side: str
     sl: float | None = None
     lots: float | None = None
+    n_tps: int = 2                   # 1, 2 or 3 take-profits (one trade each)
+    tps: list[float | None] | None = None        # your target prices, nearest first; None = the plan's
+    leg_lots: list[float | None] | None = None   # your lots per target; None = the plan's split
+
+
+def _tp_plan(lv: dict, n: int, tps, leg_lots, lots: float | None, vmin: float, step: float) -> dict:
+    """The order's trades: target and lots for each, from the tested plan unless the trader set them."""
+    if n not in S.TP_PLANS:
+        raise HTTPException(400, "1, 2 or 3 take-profits")
+    plan = S.TP_PLANS[n]
+    targets = S.plan_targets(lv, n)
+    tps = list(tps or []) + [None] * n
+    targets = [float(tps[i]) if tps[i] not in (None, "") else targets[i] for i in range(n)]
+    sgn = 1 if lv["side"] == "BUY" else -1
+    errors = [f"{plan['names'][i]} {t:g} is on the losing side of the entry" for i, t in enumerate(targets)
+              if sgn * (t - lv["entry"]) <= 0]
+    mine = list(leg_lots or []) + [None] * n
+    note = None
+    if lots and any(mine[i] not in (None, "") for i in range(n)):
+        # fill the trades you left blank with what is left of the total, in the plan's proportions
+        set_ = {i: float(mine[i]) for i in range(n) if mine[i] not in (None, "")}
+        rest = max(float(lots) - sum(set_.values()), 0.0)
+        free = [i for i in range(n) if i not in set_]
+        if free:
+            parts, note = O.split_weights(rest, [plan["weights"][i] for i in free], vmin, step) if rest > 0 else ([vmin] * len(free), None)
+            for i, v in zip(free, parts):
+                set_[i] = v
+        vols = [O.split_weights(set_[i], [1.0], vmin, step)[0][0] for i in range(n)]
+    elif lots:
+        vols, note = O.split_weights(float(lots), plan["weights"], vmin, step)
+    else:
+        vols = None
+    r_eff = lv["risk_price"]
+    legs = [{"leg": O.LEG_NAMES[n][i], "name": plan["names"][i], "tp": targets[i],
+             "r": round(sgn * (targets[i] - lv["entry"]) / r_eff, 2) if r_eff else None,
+             "lots": vols[i] if vols else None, "weight": plan["weights"][i]} for i in range(n)]
+    return {"n": n, "legs": legs, "total": round(sum(vols), 8) if vols else None, "note": note, "errors": errors,
+            "advice": S.TP_PLAN_NOTES[n]}
 
 
 async def _money_per_price(sym: str) -> float | None:
@@ -501,29 +593,27 @@ async def _levels(user_id: str, sym: str, side: str, sl: float | None) -> dict:
 async def preview(body: PreviewIn, user: User = Depends(get_current_user)):
     sym = _sym(body.symbol)
     lv = await _levels(user.id, sym, body.side, body.sl)
+    if not lv.get("ok"):
+        return lv
     mpp = await _money_per_price(sym)
-    if body.lots:
-        vmin, step = await _volume_limits(sym)
-        a, b, note = O.split_lots(body.lots, vmin, step)
-        lv["split"] = {"tp1_lots": a, "runner_lots": b, "total": round(a + b, 8), "note": note}
-    if lv.get("ok") and mpp:
+    vmin, step = await _volume_limits(sym)
+    lv["plan"] = _tp_plan(lv, body.n_tps, body.tps, body.leg_lots, body.lots, vmin, step)
+    lv["lot_min"], lv["lot_step"] = vmin, step
+    if lv["plan"]["total"] and body.n_tps >= 2:      # kept for older pages
+        lg = lv["plan"]["legs"]
+        lv["split"] = {"tp1_lots": lg[0]["lots"], "runner_lots": lg[-1]["lots"], "total": lv["plan"]["total"],
+                       "note": lv["plan"]["note"]}
+    if mpp:
         lv["risk_money_per_lot"] = round(lv["risk_price"] * mpp, 2)
-        if body.lots:
-            lv["risk_money"] = round(lv["risk_price"] * mpp * lv["split"]["total"], 2)
+        if lv["plan"]["total"]:
+            lv["risk_money"] = round(lv["risk_price"] * mpp * lv["plan"]["total"], 2)
+            for x in lv["plan"]["legs"]:
+                x["money"] = round(abs(x["tp"] - lv["entry"]) * mpp * x["lots"], 2)
     return lv
 
 
 async def _volume_limits(sym: str) -> tuple[float, float]:
-    try:
-        import MetaTrader5 as mt5
-
-        from backend.mt5.executor import run_mt5
-        info = await run_mt5(mt5.symbol_info, sym)
-        if info:
-            return float(info.volume_min or 0.01), float(info.volume_step or 0.01)
-    except Exception:
-        pass
-    return 0.01, 0.01
+    return await O.volume_limits(sym)
 
 
 class OrderIn(BaseModel):
@@ -531,12 +621,19 @@ class OrderIn(BaseModel):
     side: str
     lots: float
     sl: float | None = None
-    tp: float | None = None         # overrides the zone target
+    tp: float | None = None         # overrides the last (zone) target
+    n_tps: int = 2
+    tps: list[float | None] | None = None
+    leg_lots: list[float | None] | None = None
+    entry_reason: str | None = None          # why you are taking it, in your words
+    key_confirmation: str | None = None      # the confirmation that mattered most
+    weak_confirmation: str | None = None     # the one that mattered least / you were unsure of
 
 
 @router.post("/order")
 async def order(body: OrderIn, user: User = Depends(get_current_user)):
-    """One click = two positions with the same stop: one closes at TP1, the runner goes to the next zone (or your TP).
+    """One click = 1-3 positions with the same stop, one per take-profit (TP1 first, the last to the next zone or your
+    TP). When the first target fills, the engine moves the rest to breakeven.
 
     Once MT5 has filled anything, this answers ok: the journal is written afterwards and a failure there is
     reported as a warning, never as an error that would invite a second click."""
@@ -547,8 +644,17 @@ async def order(body: OrderIn, user: User = Depends(get_current_user)):
     lv = await _levels(user.id, sym, side, body.sl)
     if not lv.get("ok"):
         raise HTTPException(400, lv.get("error", "cannot price this trade"))
-    tp2 = body.tp or lv["tp2"]
-    res = await O.place_pair(sym, side, body.lots, lv["sl"], lv["tp1"], tp2)
+    n = body.n_tps
+    tps = list(body.tps or []) + [None] * n
+    if body.tp is not None:
+        tps[n - 1] = body.tp
+    vmin, step = await _volume_limits(sym)
+    plan = _tp_plan(lv, n, tps[:n], body.leg_lots, body.lots, vmin, step)
+    if plan["errors"]:
+        raise HTTPException(400, "; ".join(plan["errors"]))
+    targets = [x["tp"] for x in plan["legs"]]
+    tp2 = targets[-1]
+    res = await O.place_legs(sym, side, [x["lots"] for x in plan["legs"]], lv["sl"], targets)
     if not res.get("success"):
         raise HTTPException(400, res.get("error") or "order rejected")
     legs = [x for x in res["legs"] if x.get("success")]
@@ -562,8 +668,11 @@ async def order(body: OrderIn, user: User = Depends(get_current_user)):
                                   sl=lv["sl"])
             await wickwall_engine._review_entry(s, user.id, proto, int(time.time()))
             checks = proto.checks
+        why = {"entry_reason": (body.entry_reason or "").strip() or None,
+               "key_confirmation": (body.key_confirmation or "").strip() or None,
+               "weak_confirmation": (body.weak_confirmation or "").strip() or None}
         for x in legs:
-            await _journal_leg(user.id, sym, side, x, lv, tp2, group, proto)
+            await _journal_leg(user.id, sym, side, x, lv, targets[0] if n > 1 else None, x.get("tp") or tp2, group, proto, why, n)
     except Exception as e:  # the trades are open; only the journal is missing
         logger.exception(f"[WICKWALL] journal write after a filled order failed: {e}")
         warnings.append("the trades are open, but the journal entry was not saved: it will be added within a minute")
@@ -571,7 +680,8 @@ async def order(body: OrderIn, user: User = Depends(get_current_user)):
             "warnings": warnings, "checks": checks}
 
 
-async def _journal_leg(user_id: str, sym: str, side: str, leg: dict, lv: dict, tp2: float, group, proto) -> None:
+async def _journal_leg(user_id: str, sym: str, side: str, leg: dict, lv: dict, tp1: float | None, target: float, group,
+                       proto, why: dict | None = None, n_tps: int = 2) -> None:
     """Write (or complete, if the engine logged the position first) the journal row for one leg."""
     ticket = leg.get("ticket")
     async with async_session() as s:
@@ -583,8 +693,12 @@ async def _journal_leg(user_id: str, sym: str, side: str, leg: dict, lv: dict, t
             s.add(row)
         row.source, row.symbol, row.side, row.lots = "platform", sym, side, float(leg["lots"])
         row.entry = float(leg.get("price") or lv["entry"])
-        row.sl, row.tp1, row.tp2, row.risk_price = lv["sl"], lv["tp1"], tp2, lv["risk_price"]
-        row.group_id, row.leg = group, leg["leg"]
+        # tp1: the first target (moves the rest to breakeven); tp2: this trade's own target
+        row.sl, row.tp1, row.tp2, row.risk_price = lv["sl"], tp1, target, lv["risk_price"]
+        row.group_id, row.leg, row.n_tps = group, leg["leg"], n_tps
+        for k, v in (why or {}).items():
+            if v:
+                setattr(row, k, v)
         row.checks, row.grade, row.zone = proto.checks, proto.grade, proto.zone
         row.confirmations, row.rules_followed = proto.confirmations, proto.rules_followed
         await s.commit()
@@ -656,8 +770,11 @@ def _trade(r: WickwallTrade) -> dict:
             "pnl": r.pnl, "r": r.r_result, "grade": r.grade, "zone": r.zone, "confirmations": r.confirmations or [],
             "checks": r.checks or [], "exit_review": r.exit_review or [], "rules_followed": r.rules_followed,
             "exit_reason": r.exit_reason, "notes": r.notes, "tp1_done": r.tp1_done,
-            "leg": r.leg, "group_id": r.group_id,
-            "needs_reason": r.status == "CLOSED" and r.outcome == "HAND" and not r.exit_reason}
+            "leg": r.leg, "group_id": r.group_id, "n_tps": r.n_tps, "entry_reason": r.entry_reason,
+            "key_confirmation": r.key_confirmation, "weak_confirmation": r.weak_confirmation,
+            "loss_reason": r.loss_reason, "close_time_ts": int(r.close_time.timestamp()) if r.close_time else None,
+            "needs_reason": r.status == "CLOSED" and r.outcome == "HAND" and not r.exit_reason,
+            "needs_loss_reason": r.status == "CLOSED" and (r.r_result or 0) < 0 and not r.loss_reason}
 
 
 def _group_results(rows) -> list[dict]:
@@ -702,6 +819,14 @@ async def journal(symbol: str | None = None, limit: int = 200, user: User = Depe
 class JournalEdit(BaseModel):
     exit_reason: str | None = None
     notes: str | None = None
+    entry_reason: str | None = None
+    key_confirmation: str | None = None
+    weak_confirmation: str | None = None
+    loss_reason: str | None = None
+    whole_order: bool = True        # the reasons are about the trade idea: write them on every trade of the order
+
+
+JOURNAL_TEXT = ("exit_reason", "notes", "entry_reason", "key_confirmation", "weak_confirmation", "loss_reason")
 
 
 @router.put("/journal/{trade_id}")
@@ -710,10 +835,15 @@ async def journal_edit(trade_id: int, body: JournalEdit, user: User = Depends(ge
         row = await s.get(WickwallTrade, trade_id)
         if row is None or row.user_id != user.id:
             raise HTTPException(404, "trade not found")
-        if body.exit_reason is not None:
-            row.exit_reason = body.exit_reason
-        if body.notes is not None:
-            row.notes = body.notes
+        rows = [row]
+        if body.whole_order and row.group_id:
+            rows = list((await s.execute(select(WickwallTrade).where(
+                WickwallTrade.user_id == user.id, WickwallTrade.group_id == row.group_id))).scalars().all()) or [row]
+        for r in rows:
+            for k in JOURNAL_TEXT:
+                v = getattr(body, k)
+                if v is not None:
+                    setattr(r, k, v.strip()[:80] if k.endswith("confirmation") else v.strip())
         await s.commit()
         return _trade(row)
 
@@ -724,3 +854,63 @@ async def brief(fresh: bool = False, user: User = Depends(get_current_user)):
     if fresh or not st.brief:
         return await wickwall_engine.brief(user.id)
     return st.brief
+
+
+# ── Daily debrief ────────────────────────────────────────────────────────────
+def _day(day: str | None) -> str:
+    if not day:
+        return datetime.now(UTC).date().isoformat()
+    try:
+        return datetime.fromisoformat(day).date().isoformat()
+    except ValueError:
+        raise HTTPException(400, "day must be YYYY-MM-DD") from None
+
+
+@router.get("/debrief/days")
+async def debrief_days(limit: int = 60, user: User = Depends(get_current_user)):
+    return await DB.days(user.id, min(max(limit, 1), 365))
+
+
+@router.get("/debrief")
+async def debrief(day: str | None = None, user: User = Depends(get_current_user)):
+    """One day: its orders and numbers (live), the market and news, Claude's review, your notes, the discussion."""
+    d = _day(day)
+    ctx = await DB.context(user.id, d)
+    rv = await DB.get(user.id, d)
+    return {**ctx, "review": rv.review if rv else None, "written_at": rv.written_at.isoformat() if rv and rv.written_at else None,
+            "trader_notes": rv.trader_notes if rv else None}
+
+
+class DayIn(BaseModel):
+    day: str | None = None
+
+
+@router.post("/debrief/write")
+async def debrief_write(body: DayIn, user: User = Depends(get_current_user)):
+    return await DB.write(user.id, _day(body.day))
+
+
+class DayNotesIn(BaseModel):
+    day: str | None = None
+    notes: str
+
+
+@router.put("/debrief/notes")
+async def debrief_notes(body: DayNotesIn, user: User = Depends(get_current_user)):
+    await DB.save_notes(user.id, _day(body.day), body.notes.strip())
+    return {"ok": True}
+
+
+class DayCommentIn(BaseModel):
+    day: str | None = None
+    body: str
+    ask_claude: bool = True
+
+
+@router.post("/debrief/thread")
+async def debrief_thread(body: DayCommentIn, user: User = Depends(get_current_user)):
+    if not body.body.strip():
+        raise HTTPException(400, "empty note")
+    reply = await DB.reply(user.id, _day(body.day), body.body.strip(), body.ask_claude)
+    return {"ok": True, "reply": reply}
+

@@ -386,8 +386,9 @@ Provide:
         max_tokens: int | None = None,
         effort: str | None = None,
         strict: bool = False,
+        tools: list | None = None,
     ) -> str:
-        """Route to the correct LLM provider.
+        """Route to the correct LLM provider. `tools` (Anthropic only): server tools such as web search.
 
         Without `strict`, a failure comes back as a sentence, which is what the
         older callers display. With it, the failure RAISES `LLMUnavailable`:
@@ -403,7 +404,7 @@ Provide:
         try:
             if provider == "anthropic" and HAS_ANTHROPIC:
                 out = await _off_loop(self._call_anthropic(
-                    model, prompt, system=system, max_tokens=max_tokens, effort=effort
+                    model, prompt, system=system, max_tokens=max_tokens, effort=effort, tools=tools
                 ))
                 if strict and self._last_refusal:
                     raise LLMUnavailable(out)
@@ -433,9 +434,10 @@ Provide:
         system: str | None = None,
         max_tokens: int | None = None,
         effort: str | None = None,
+        tools: list | None = None,
     ) -> str:
         """
-        Call the Claude API.
+        Call the Claude API. `tools`: Anthropic server tools (e.g. web search), run by the API itself.
 
         Streaming rather than a plain create(): analysis prompts carry a whole
         backtest's diagnostics and the answers are long, and a non-streaming
@@ -481,6 +483,8 @@ Provide:
         }
         if system:
             kwargs["system"] = system
+        if tools:
+            kwargs["tools"] = tools
         # Haiku 4.5 predates adaptive thinking and output_config.effort;
         # sending either is an API error, not a silently ignored field.
         if info.get("supports_thinking", not model.startswith("claude-haiku")):

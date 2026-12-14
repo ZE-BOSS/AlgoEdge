@@ -189,7 +189,10 @@ def test_order_answers_ok_once_filled_even_if_the_journal_fails(monkeypatch):
     from backend.api.routes import wickwall as R
 
     async def levels(*a, **k):
-        return {"ok": True, "entry": 100.0, "sl": 98.0, "tp1": 101.0, "tp2": 106.0, "risk_price": 2.0}
+        return {"ok": True, "side": "BUY", "entry": 100.0, "sl": 98.0, "tp1": 101.0, "tp2": 106.0, "risk_price": 2.0}
+
+    async def vol(*a, **k):
+        return 0.01, 0.01
 
     async def pair(*a, **k):
         return {"success": True, "notes": [], "legs": [
@@ -200,7 +203,8 @@ def test_order_answers_ok_once_filled_even_if_the_journal_fails(monkeypatch):
         raise RuntimeError("database down")
 
     monkeypatch.setattr(R, "_levels", levels)
-    monkeypatch.setattr(R.O, "place_pair", pair)
+    monkeypatch.setattr(R.O, "place_legs", pair)
+    monkeypatch.setattr(R, "_volume_limits", vol)
     monkeypatch.setattr(R, "_settings", broken)
     out = asyncio.run(R.order(R.OrderIn(symbol="XAUUSD", side="BUY", lots=0.02), user=SimpleNamespace(id="u")))
     assert out["ok"] is True and out["tickets"] == [11, 12]

@@ -2,8 +2,10 @@
 backend/wickwall/orders.py - order actions for the Manual Trading page, on the instance's MT5 trading account.
 
     place(symbol, side, lots, sl, tp)      market order, magic WICKWALL_MAGIC, comment "WICKWALL"
-    place_pair(symbol, side, lots, ...)    one page order = two positions: a TP1 trade and a runner to the next zone
-    split_lots(lots, vmin, step)           how place_pair splits the lots
+    place_legs(symbol, side, lots, sl, targets)  one page order = 1-3 positions with the same stop, one per take-profit:
+                                           1 TP: a single trade; 2: a TP1 trade + a runner; 3: TP1, TP2 and a runner
+    place_pair(symbol, side, lots, ...)    the two-target order (TP1 trade + runner)
+    split_lots / split_n                   how the lots are split between the trades
     set_sltp(ticket, sl, tp)               move stop and/or target freely (OrderManager.modify_sl only tightens)
     close(ticket, volume=None)             close all of a position, or part of it (rounded to the volume step)
     positions(symbols)                     open positions on those symbols, ours and the trader's own
@@ -58,47 +60,96 @@ async def place(symbol: str, side: str, lots: float, sl: float, tp: float | None
     return res
 
 
-LEG_COMMENT = {"tp1": "WICKWALL TP1", "runner": "WICKWALL RUN"}
+LEG_COMMENT = {"tp1": "WICKWALL TP1", "tp2": "WICKWALL TP2", "runner": "WICKWALL RUN", None: "WICKWALL"}
+COMMENT_LEG = {v: k for k, v in LEG_COMMENT.items()}
+LEG_NAMES = {1: [None], 2: ["tp1", "runner"], 3: ["tp1", "tp2", "runner"]}
 
 
-def split_lots(lots: float, vmin: float = 0.01, step: float = 0.01) -> tuple[float, float, str | None]:
-    """(TP1 lots, runner lots, note). Half each, rounded down to the volume step; the runner takes any odd step.
-    When half is below the broker's minimum, each trade gets the minimum (the platform's sizing rule: trade the
-    minimum lot on each leg rather than skip), so the total is 2 x minimum and the note says so."""
+def split_weights(lots: float, weights: list[float], vmin: float = 0.01, step: float = 0.01) -> tuple[list[float], str | None]:
+    """Lots per trade for a total split by weights (nearest target first). Each part is rounded down to the volume
+    step; the last trade (the runner) takes what is left. A part below the broker's minimum is raised to the minimum
+    (trade the minimum on each leg rather than skip one) and the note says the new total."""
     step = step or 0.01
     vmin = vmin or 0.01
 
     def down(v):
         return round(math.floor(v / step + 1e-9) * step, 8)
 
-    half = down(float(lots) / 2)
-    if half < vmin - 1e-12:
-        return vmin, vmin, f"each trade at the minimum {vmin:g} lots (total {2 * vmin:g})"
-    return half, max(down(float(lots) - half), half), None
+    tot_w = sum(weights) or 1.0
+    parts = [down(float(lots) * w / tot_w) for w in weights[:-1]]
+    parts.append(down(float(lots) - sum(parts)))
+    raised = [max(p, vmin) for p in parts]
+    note = None
+    if raised != parts:
+        note = (f"each trade at least the minimum {vmin:g} lots (total {round(sum(raised), 8):g})" if len(parts) > 1
+                else f"raised to the minimum {vmin:g} lots")
+    return raised, note
 
 
-async def place_pair(symbol: str, side: str, lots: float, sl: float, tp1: float, tp2: float | None) -> dict[str, Any]:
-    """Two market positions with the same stop: one closes itself at TP1, the runner goes to the next zone.
-    The broker holds both targets, so TP1 is taken even if this server misses the moment.
-    If the runner fails after the TP1 trade filled, the TP1 trade stays open and the result says so."""
+def split_n(lots: float, n: int, vmin: float = 0.01, step: float = 0.01) -> tuple[list[float], str | None]:
+    """Equal split into n trades."""
+    return split_weights(lots, [1.0] * max(1, int(n)), vmin, step)
+
+
+def split_lots(lots: float, vmin: float = 0.01, step: float = 0.01) -> tuple[float, float, str | None]:
+    """(TP1 lots, runner lots, note): two equal trades."""
+    (a, b), note = split_weights(lots, [0.5, 0.5], vmin, step)
+    return a, b, note
+
+
+async def volume_limits(symbol: str) -> tuple[float, float]:
+    if mt5 is None:
+        return 0.01, 0.01
+    try:
+        info = await run_mt5(mt5.symbol_info, symbol)
+        if info:
+            return float(info.volume_min or 0.01), float(info.volume_step or 0.01)
+    except Exception:
+        pass
+    return 0.01, 0.01
+
+
+async def place_legs(symbol: str, side: str, lots: float | list[float], sl: float, targets: list[float | None]) -> dict[str, Any]:
+    """1-3 market positions with the same stop, one per target (nearest first). The broker holds every target, so
+    each is taken even if this server misses the moment. If a later trade fails after the first filled, the ones
+    that filled stay open and the result says so."""
     if mt5 is None:
         return {"success": False, "error": "MT5 is not available on this server"}
+    n = len(targets)
+    if n not in LEG_NAMES:
+        return {"success": False, "error": "1, 2 or 3 take-profits"}
     from backend.mt5.order_manager import OrderManager
     reason = await run_mt5(OrderManager.entry_block_reason, symbol, side)
     if reason:
         return {"success": False, "error": reason}
     info = await run_mt5(mt5.symbol_info, symbol)
-    a, b, note = split_lots(lots, getattr(info, "volume_min", 0.01), getattr(info, "volume_step", 0.01))
+    vmin, step = getattr(info, "volume_min", 0.01), getattr(info, "volume_step", 0.01)
+    if isinstance(lots, list | tuple):          # lots per trade, as the trader allocated them
+        if len(lots) != n:
+            return {"success": False, "error": "one lot size per take-profit"}
+        vols, note = [], None
+        for v in lots:
+            (x,), nt = split_weights(float(v), [1.0], vmin, step)
+            vols.append(x)
+            note = note or (f"a trade below the minimum was raised to {vmin:g} lots" if nt else None)
+    else:
+        vols, note = split_n(lots, n, vmin, step)
     legs = []
-    for leg, vol, tp in (("tp1", a, tp1), ("runner", b, tp2)):
+    for i, (leg, vol, tp) in enumerate(zip(LEG_NAMES[n], vols, targets)):
         res = await _place_one(symbol, side, vol, sl, tp, info, LEG_COMMENT[leg])
         legs.append({"leg": leg, "lots": vol, "tp": tp, **res})
-        if leg == "tp1" and not res.get("success"):
+        if i == 0 and not res.get("success"):
             return {"success": False, "error": res.get("error") or "order rejected", "legs": legs}
     out = {"success": True, "legs": legs, "notes": [note] if note else []}
-    if not legs[1].get("success"):
-        out["notes"].append(f"the runner was NOT opened ({legs[1].get('error')}); the TP1 trade is open")
+    for x in legs[1:]:
+        if not x.get("success"):
+            out["notes"].append(f"the {x['leg'] or 'trade'} was NOT opened ({x.get('error')}); the others are open")
     return out
+
+
+async def place_pair(symbol: str, side: str, lots: float, sl: float, tp1: float, tp2: float | None) -> dict[str, Any]:
+    """Two positions with the same stop: one closes itself at TP1, the runner goes to the next zone."""
+    return await place_legs(symbol, side, lots, sl, [tp1, tp2])
 
 
 async def _place_one(symbol: str, side: str, vol: float, sl: float, tp: float | None, info, comment: str) -> dict:

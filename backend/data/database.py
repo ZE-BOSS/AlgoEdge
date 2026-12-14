@@ -84,6 +84,13 @@ async def init_db():
             "ALTER TABLE wickwall_trades ADD COLUMN group_id BIGINT;",
             "ALTER TABLE wickwall_trades ADD COLUMN leg VARCHAR(8);",
             "ALTER TABLE wickwall_zones ADD COLUMN start_time BIGINT;",
+            "ALTER TABLE wickwall_trades ADD COLUMN n_tps INTEGER;",
+            "ALTER TABLE wickwall_trades ADD COLUMN entry_reason TEXT;",
+            "ALTER TABLE wickwall_trades ADD COLUMN key_confirmation VARCHAR(80);",
+            "ALTER TABLE wickwall_trades ADD COLUMN weak_confirmation VARCHAR(80);",
+            "ALTER TABLE wickwall_trades ADD COLUMN loss_reason TEXT;",
+            "ALTER TABLE wickwall_settings ADD COLUMN review_utc VARCHAR(5);",
+            "ALTER TABLE wickwall_settings ADD COLUMN last_review VARCHAR(10);",
             # investor platform, Phase 4 — fee lifecycle
             "ALTER TABLE fee_accruals ADD COLUMN paid_at TIMESTAMP;",
             # per-investor fee terms and minimum

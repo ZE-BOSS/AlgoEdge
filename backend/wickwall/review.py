@@ -66,9 +66,10 @@ def entry_checks(fr: dict, profile: dict, side: str, entry_ts: int, entry: float
 
 def exit_checks(fr: dict, side: str, entry: float, sl: float, tp1: float | None, tp2: float | None,
                 open_ts: int, close_ts: int, exit_price: float, tp1_done: bool,
-                leg: str | None = None) -> tuple[list[dict], str]:
-    """leg="tp1": the trade that closes itself at TP1 (outcome TP1, SL or HAND). Otherwise a runner or a single
-    position (TP2, SL, TP1+BE or HAND)."""
+                leg: str | None = None, target_name: str = "TP2") -> tuple[list[dict], str]:
+    """leg="tp1": the trade that closes itself at TP1 (outcome TP1, SL or HAND). Otherwise a middle target, a runner
+    or a single position: its own target (`target_name`: TP2, TP3 or TP), SL, TP1+BE or HAND. tp2 is that trade's own
+    target."""
     s = 1 if side == "BUY" else -1
     if leg == "tp1":
         r = s * (entry - sl) if sl else None
@@ -89,19 +90,21 @@ def exit_checks(fr: dict, side: str, entry: float, sl: float, tp1: float | None,
     r = s * (entry - sl) if sl else None
     tol = (abs(r) * 0.1) if r else 0.0
     if tp2 and s * (exit_price - tp2) >= -tol:
-        outcome = "TP2"
+        outcome = target_name
     elif sl and abs(exit_price - sl) <= tol:
         outcome = "SL"
     elif tp1_done and abs(exit_price - entry) <= max(tol, 1e-9) * 2:
         outcome = "TP1+BE"
     else:
         outcome = "HAND"
-    out = [{"rule": "Half off at TP1, stop to breakeven", "ok": (tp1_done if reached_tp1 else None),
-            "detail": ("TP1 reached and taken" if reached_tp1 and tp1_done else
-                       "TP1 reached but half was not taken" if reached_tp1 else "TP1 never reached")},
-           {"rule": "Closed by the plan (stop, breakeven or target)", "ok": outcome != "HAND",
-            "detail": {"TP2": "runner reached the next zone", "SL": "stopped out", "TP1+BE": "breakeven after TP1",
-                       "HAND": "closed by hand: write why in the journal"}[outcome]}]
+    out = []
+    if tp1 is not None:
+        out.append({"rule": "TP1 taken, then stop to breakeven", "ok": (tp1_done if reached_tp1 else None),
+                    "detail": ("TP1 reached and taken" if reached_tp1 and tp1_done else
+                               "TP1 reached but the stop was not moved" if reached_tp1 else "TP1 never reached")})
+    out.append({"rule": "Closed by the plan (stop, breakeven or target)", "ok": outcome != "HAND",
+                "detail": {"SL": "stopped out", "TP1+BE": "breakeven after TP1",
+                           "HAND": "closed by hand: write why in the journal"}.get(outcome, f"reached its target ({outcome})")})
     return out, outcome
 
 
