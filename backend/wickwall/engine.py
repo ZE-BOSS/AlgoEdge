@@ -4,8 +4,8 @@ backend/wickwall/engine.py - the Manual Trading loop (every 60 s).
 1. Scan gold and US Tech: zones (the algorithm's, minus the ones the trader rejected, plus the trader's own) and any
    setup confirmed on the newest closed bar. Valid setups are stored and alerted once on Telegram.
 2. Zone alerts: the first 15m candle that reaches one of the trader's agreed zones (at most once per zone per 2 h).
-3. Trades placed on the page come as two positions (a TP1 trade and a runner). When the TP1 trade closes at its
-   target (the broker takes it), the runner's stop moves to breakeven + spread.
+3. Trades placed on the page come as 1-3 positions, one per take-profit (TP1 trade, middle target, runner). When the
+   TP1 trade closes at its target (the broker takes it), the others' stops move to breakeven + spread.
 4. Journal: every gold / US Tech position on the account, from the page or opened by hand in MT5 (magic 0), gets a
    journal row with the entry rule check; when it closes, the result, the exit check, and a request for the reason
    if it was closed by hand.
@@ -154,6 +154,10 @@ class WickwallEngine:
             await self._manage(st)
             if sends_market_alerts():
                 await self._brief_if_due(st)
+            try:
+                await self._review_if_due(st)
+            except Exception as e:
+                logger.warning(f"[WICKWALL] daily debrief: {e}")
 
     async def zones_for(self, user_id: str, sym: str):
         from backend.data.database import async_session
@@ -204,7 +208,7 @@ class WickwallEngine:
         async with async_session() as s:
             rows = list((await s.execute(select(WickwallTrade).where(
                 WickwallTrade.user_id == st.user_id, WickwallTrade.status == "OPEN", WickwallTrade.source == "platform",
-                WickwallTrade.leg == "runner", WickwallTrade.tp1_done.is_(False)))).scalars().all())
+                WickwallTrade.leg.in_(("runner", "tp2")), WickwallTrade.tp1_done.is_(False)))).scalars().all())
             for t in rows:
                 if not t.tp1 or not t.ticket:
                     continue
@@ -256,7 +260,7 @@ class WickwallEngine:
                 row = WickwallTrade(user_id=st.user_id, ticket=p["ticket"], source=p["source"], symbol=p["symbol"],
                                     side=p["side"], lots=p["lots"], entry=p["entry"], sl=p["sl"] or None,
                                     tp2=p["tp"] or None, open_time=datetime.fromtimestamp(ts, UTC), status="OPEN",
-                                    leg={"WICKWALL TP1": "tp1", "WICKWALL RUN": "runner"}.get(p.get("comment") or ""))
+                                    leg=O.COMMENT_LEG.get(p.get("comment") or ""))
                 await self._review_entry(s, st.user_id, row, ts)
                 s.add(row)
                 await s.commit()
@@ -325,7 +329,8 @@ class WickwallEngine:
             fr = await L.frames(S.canonical(row.symbol))
             checks, outcome = RV.exit_checks(fr, row.side, row.entry, row.sl or 0.0, row.tp1, row.tp2,
                                              int(row.open_time.timestamp()), int(row.close_time.timestamp()),
-                                             float(row.exit_price or avg_exit), bool(row.tp1_done), leg=row.leg)
+                                             float(row.exit_price or avg_exit), bool(row.tp1_done), leg=row.leg,
+                                             target_name=target_name(row.leg, row.n_tps))
             row.exit_review, row.outcome = checks, outcome
         except Exception as e:
             row.outcome = row.outcome or "CLOSED"
@@ -364,6 +369,32 @@ class WickwallEngine:
             except Exception as e:
                 out["symbols"].append({"symbol": sym, "error": str(e)})
         return out
+
+    async def _review_if_due(self, st):
+        """After the close on a weekday with trades on this server: Claude writes the day's debrief, Telegram says so."""
+        from backend.wickwall import debrief as DB
+        now = datetime.now(UTC)
+        if now.weekday() >= 5:
+            return
+        hh, mm = (st.review_utc or DB.REVIEW_UTC).split(":")
+        day = now.date().isoformat()
+        if (now.hour, now.minute) < (int(hh), int(mm)) or st.last_review == day:
+            return
+        from backend.data.database import async_session
+        from backend.wickwall.models import WickwallSettings
+        async with async_session() as s:                 # mark first: one attempt a day, even if Claude fails
+            row = await s.get(WickwallSettings, st.user_id)
+            row.last_review = day
+            await s.commit()
+        st.last_review = day
+        if not await DB.day_rows(st.user_id, day):
+            return
+        out = await DB.write(st.user_id, day)
+        sm = out["summary"]
+        if st.alerts:
+            await _send(f"Daily debrief {day}: {sm['orders']} trade(s), {sm['wins']} won, {sm['losses']} lost, "
+                        f"{'+' if sm['total_r'] >= 0 else ''}{sm['total_r']}R. Claude's review is on the Manual Trading "
+                        f"page (Daily debrief). Add your own notes and reasons there.")
 
     async def _brief_if_due(self, st):
         now = datetime.now(UTC)
@@ -415,6 +446,15 @@ def brief_message(b: dict) -> str:
         lines.append("No high-impact USD news today.")
     lines.append("Mark your zones on the Manual Trading page and I'll check them against the rules.")
     return "\n".join(lines)
+
+
+def target_name(leg: str | None, n_tps: int | None) -> str:
+    """What reaching this trade's own target is called in the journal."""
+    if leg == "tp2":
+        return "TP2"
+    if leg == "runner":
+        return "TP3" if (n_tps or 2) >= 3 else "TP2"
+    return "TP" if leg is None and n_tps == 1 else "TP2"
 
 
 async def _send(text: str):

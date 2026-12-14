@@ -9,44 +9,24 @@
  * account — including the ones opened by hand in MT5 — with a rule check at entry and exit, and asks why you exited
  * when you closed by hand.
  */
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { createChart, CandlestickSeries, createSeriesMarkers } from 'lightweight-charts';
 import {
   Crosshair, ShieldCheck, Layers, BookOpen, Zap, Sunrise, MessageSquare, Check, X, Pencil, Trash2, Plus, Send,
-  Loader2, ChevronDown, ChevronUp, Bell, BellOff, RefreshCw, Square, Copy, Activity, Search,
+  Loader2, ChevronDown, ChevronUp, Bell, BellOff, RefreshCw, Square, Copy, Activity, Search, NotebookPen,
 } from 'lucide-react';
 import { wickwall } from '../services/api';
 import { qk, confirmOnLive } from '../services/servers';
-import { RectanglePrimitive } from '../components/CustomChartPrimitives';
 import OrderFlowPanel from '../components/manual/OrderFlowPanel';
-import { flowIsBull, flowMarkText } from '../components/manual/flowMarks';
+import ZoneChart from '../components/manual/ZoneChart';
+import OrderPanel, { OpenTrades } from '../components/manual/OrderPanel';
+import Journal from '../components/manual/Journal';
+import Debrief from '../components/manual/Debrief';
+import { AMBER, BLUE, GREEN, RED, copyText, dp, errText, fmt, input, money, muted, when } from '../components/manual/common';
+import { Card, Check1 } from '../components/manual/ui';
 
-const muted = { color: 'var(--text-secondary, #8b949e)' };
-const input = { width: 'auto', padding: '6px 8px', background: 'var(--bg-tertiary)', border: '1px solid var(--border)', borderRadius: 6, color: 'var(--text-primary)', fontSize: 13 };
-const GREEN = '#22c55e';
-const RED = '#ef4444';
-const BLUE = '#3b82f6';
-const AMBER = '#f59e0b';
-const fmt = (v, d = 2) => (v == null || Number.isNaN(+v) ? '—' : (+v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
-const money = (v) => (v == null ? '—' : `${v < 0 ? '−' : ''}$${Math.abs(v).toFixed(2)}`);
-const when = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
-const errText = (e) => e?.response?.data?.detail || e?.message || 'failed';
-const dp = (sym, price) => {
-  if (sym === 'XAUUSD') return 2;
-  if (sym === 'US Tech 100') return 1;
-  const p = Math.abs(+price || 0);
-  return p >= 1000 ? 2 : p >= 50 ? 3 : p >= 5 ? 4 : 5;
-};
 const QUICK = [{ symbol: 'XAUUSD', label: 'Gold' }, { symbol: 'US Tech 100', label: 'US Tech 100' }, { symbol: 'USDX', label: 'USDX' }];
 const FIRST_COUNT = { M5: 2000, M15: 2000, H1: 1500, H4: 800, D1: 400 };
-
-async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); return true; } catch {
-    window.prompt('Copy this and paste it to Claude:', text);
-    return false;
-  }
-}
 
 function zoneForClaude({ symbol, tf, z, source, price, digits, flow }) {
   const st = flow?.state;
@@ -79,30 +59,6 @@ function SymbolPicker({ symbol, onChange }) {
                onBlur={() => { if (list.some((x) => x.symbol === q)) go(q); }} style={{ ...input, width: 150 }} />
         <datalist id="ww-symbol-list">{list.map((x) => <option key={x.symbol} value={x.symbol}>{x.label}{x.flow ? ' · order flow' : ''}</option>)}</datalist>
       </div>
-    </div>
-  );
-}
-
-function Card({ title, icon: Icon, right, children, style }) {
-  return (
-    <div className="card" style={{ marginBottom: 16, ...style }}>
-      {(title || right) && (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 10, flexWrap: 'wrap' }}>
-          <h3 className="card-title" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>{Icon && <Icon size={16} />}{title}</h3>
-          {right}
-        </div>
-      )}
-      {children}
-    </div>
-  );
-}
-
-function Check1({ c }) {
-  const color = c.ok === true ? GREEN : c.ok === false ? RED : '#94a3b8';
-  return (
-    <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 13, padding: '3px 0' }}>
-      <span style={{ color, fontWeight: 700, width: 14 }}>{c.ok === true ? '✓' : c.ok === false ? '✗' : '·'}</span>
-      <span><b>{c.rule}</b> <span style={muted}>— {c.detail}</span></span>
     </div>
   );
 }
@@ -145,249 +101,6 @@ function Confirmations({ strategy, symbol }) {
         </>
       )}
     </div>
-  );
-}
-
-// ── Chart ────────────────────────────────────────────────────────────────
-// Candles with the zone map. Draw mode: drag a box on the chart and it becomes a draft zone (save it in Zones).
-// Scrolling to the left edge asks the page for older bars (up to about a year of M15).
-function ZoneChart({ data, digits, showRejected, onPick, levels, drawMode, onDrawn, drafts, flow, showFlow, session, onChartReady, onNearLeftEdge, viewKey }) {
-  const el = useRef(null);
-  const chartRef = useRef(null);
-  const seriesRef = useRef(null);
-  const markersRef = useRef(null);
-  const decor = useRef({ prims: [], lines: [] });
-  const pickRef = useRef(onPick);
-  const edgeRef = useRef(onNearLeftEdge);
-  const shownKey = useRef(null);
-  const [drag, setDrag] = useState(null);
-  useEffect(() => { pickRef.current = onPick; }, [onPick]);
-  useEffect(() => { edgeRef.current = onNearLeftEdge; }, [onNearLeftEdge]);
-
-  useEffect(() => {
-    const chart = createChart(el.current, {
-      height: 520,
-      layout: { background: { color: 'transparent' }, textColor: '#9aa4b2', fontSize: 11, attributionLogo: false },
-      grid: { vertLines: { color: 'rgba(148,163,184,0.07)' }, horzLines: { color: 'rgba(148,163,184,0.07)' } },
-      rightPriceScale: { borderColor: 'rgba(148,163,184,0.2)' },
-      timeScale: { borderColor: 'rgba(148,163,184,0.2)', timeVisible: true, secondsVisible: false },
-      crosshair: { mode: 0 },
-    });
-    const series = chart.addSeries(CandlestickSeries, { upColor: GREEN, downColor: RED, borderVisible: false, wickUpColor: GREEN, wickDownColor: RED });
-    chartRef.current = chart;
-    seriesRef.current = series;
-    markersRef.current = createSeriesMarkers(series, []);
-    chart.subscribeClick((p) => {
-      if (!p.point || !pickRef.current) return;
-      const price = series.coordinateToPrice(p.point.y);
-      if (price != null) pickRef.current(price);
-    });
-    chart.timeScale().subscribeVisibleLogicalRangeChange((r) => { if (r && r.from < 25) edgeRef.current?.(); });
-    const ro = new ResizeObserver(() => el.current && chart.applyOptions({ width: el.current.clientWidth }));
-    ro.observe(el.current);
-    onChartReady?.(chart);
-    return () => { ro.disconnect(); onChartReady?.(null); chart.remove(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    seriesRef.current?.applyOptions({ priceFormat: { type: 'price', precision: digits, minMove: 1 / 10 ** digits } });
-  }, [digits]);
-
-  useEffect(() => {
-    const series = seriesRef.current;
-    const chart = chartRef.current;
-    if (!series || !data) return;
-    for (const p of decor.current.prims) { try { series.detachPrimitive(p); } catch { /* gone */ } }
-    for (const l of decor.current.lines) { try { series.removePriceLine(l); } catch { /* gone */ } }
-    decor.current = { prims: [], lines: [] };
-    const bars = data.bars || [];
-    // keep the view where the trader left it when bars are added (refresh, older history); reset on a new market
-    const keep = shownKey.current === viewKey ? chart.timeScale().getVisibleRange() : null;
-    series.setData(bars);
-    if (keep) { try { chart.timeScale().setVisibleRange(keep); } catch { /* outside the data */ } }
-    shownKey.current = viewKey;
-    if (!bars.length) return;
-    const times = bars.map((b) => b.time);
-    const snapT = (t) => { const i = times.findIndex((x) => x >= t); return i < 0 ? times[times.length - 1] : times[i]; };
-    const box = (z, fill, border, label) => {
-      const p = new RectanglePrimitive({ time: snapT(Math.max(z.born || times[0], times[0])), price: z.top }, { time: null, price: z.bottom }, fill,
-        { borderColor: border, label, labelColor: border });
-      series.attachPrimitive(p);
-      decor.current.prims.push(p);
-    };
-    // Draw the 5 nearest zones above and below price (all of them are in the Zones table); a chart with every
-    // zone of a busy month on it hides the ones that matter today.
-    const last = bars[bars.length - 1].close;
-    const live = (data.zones || []).filter((z) => showRejected || z.review !== 'rejected');
-    const above = live.filter((z) => z.bottom > last).sort((a, b) => a.bottom - b.bottom).slice(0, 5);
-    const below = live.filter((z) => z.top < last).sort((a, b) => b.top - a.top).slice(0, 5);
-    const inside = live.filter((z) => z.bottom <= last && z.top >= last);
-    [...inside, ...above, ...below].forEach((z) => {
-      if (z.review === 'edited') return;                         // your corrected copy is drawn instead
-      const sell = z.side === 'SELL';
-      const rej = z.review === 'rejected';
-      box(z, rej ? 'rgba(148,163,184,0.08)' : sell ? 'rgba(239,68,68,0.13)' : 'rgba(34,197,94,0.13)',
-        rej ? 'rgba(148,163,184,0.4)' : sell ? 'rgba(239,68,68,0.55)' : 'rgba(34,197,94,0.55)',
-        `${z.side} · ${z.method_label}${z.review === 'accepted' ? ' ✓' : rej ? ' (rejected)' : ''}`);
-    });
-    (data.my_zones || []).filter((z) => z.status === 'active' && !z.auto_id).forEach((z) =>
-      box({ ...z, born: z.start_time || 0 }, 'rgba(59,130,246,0.16)', 'rgba(59,130,246,0.75)', `YOUR ${z.side} ZONE${z.note ? ` · ${z.note.slice(0, 30)}` : ''}`));
-    (data.my_zones || []).filter((z) => z.status === 'active' && z.auto_id).forEach((z) =>
-      box({ ...z, born: 0 }, 'rgba(59,130,246,0.12)', 'rgba(59,130,246,0.6)', `${z.side} · corrected/accepted`));
-    (drafts || []).forEach((z) =>
-      box({ ...z, born: z.start_time || 0 }, 'rgba(245,158,11,0.16)', 'rgba(245,158,11,0.85)', `DRAFT ${z.side} · save it under Zones`));
-    const line = (price, color, title, style = 0) => {
-      if (price == null) return;
-      decor.current.lines.push(series.createPriceLine({ price: +price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title }));
-    };
-    (data.positions || []).forEach((p) => {
-      line(p.entry, '#e2e8f0', `${p.side} ${p.lots}`, 2);
-      if (p.sl) line(p.sl, RED, 'SL');
-      if (p.tp) line(p.tp, GREEN, 'TP');
-    });
-    if (levels?.ok) {
-      line(levels.sl, 'rgba(239,68,68,0.7)', 'plan SL', 1);
-      line(levels.tp1, 'rgba(245,158,11,0.8)', 'plan TP1', 1);
-      line(levels.tp2, 'rgba(34,197,94,0.7)', 'plan TP2', 1);
-    }
-    if (showFlow && session) {
-      line(session.poc, 'rgba(168,85,247,0.85)', 'POC', 2);
-      line(session.vah, 'rgba(168,85,247,0.5)', 'VAH', 3);
-      line(session.val, 'rgba(168,85,247,0.5)', 'VAL', 3);
-      line(session.vwap, 'rgba(96,165,250,0.7)', 'VWAP', 3);
-    }
-    const marks = (data.signals || []).filter((s) => s.time).map((s) => ({
-      time: snapT(s.time - 900), position: s.side === 'SELL' ? 'aboveBar' : 'belowBar', shape: s.side === 'SELL' ? 'arrowDown' : 'arrowUp',
-      color: s.valid ? (s.side === 'SELL' ? RED : GREEN) : '#64748b', text: `${s.grade}${s.valid ? '' : ' (skip)'}`,
-    }));
-    if (showFlow) {
-      const have = new Set(times);
-      // only the rarer, stronger signs on the candles (absorption, divergence); fades and large-trader turns are
-      // common enough to bury the chart, so they stay in the order-flow panel
-      const STRONG = new Set(['absorb_bull', 'absorb_bear', 'div_bull', 'div_bear']);
-      (flow?.bars || []).filter((b) => b.flags?.some((f) => STRONG.has(f)) && have.has(b.time)).forEach((b) => {
-        const bull = b.flags.filter((f) => STRONG.has(f) && flowIsBull(f));
-        const bear = b.flags.filter((f) => STRONG.has(f) && !flowIsBull(f));
-        if (bear.length) marks.push({ time: b.time, position: 'aboveBar', shape: 'circle', color: 'rgba(239,68,68,0.85)', text: bear.map(flowMarkText).join(' ') });
-        if (bull.length) marks.push({ time: b.time, position: 'belowBar', shape: 'circle', color: 'rgba(34,197,94,0.85)', text: bull.map(flowMarkText).join(' ') });
-      });
-    }
-    marks.sort((a, b) => a.time - b.time);
-    markersRef.current?.setMarkers(marks);
-  }, [data, showRejected, levels, drafts, flow, showFlow, session, viewKey]);
-
-  // draw mode: pointer events on an overlay, converted with the chart's own scales
-  const pos = (e) => { const r = e.currentTarget.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
-  const finish = () => {
-    const d = drag;
-    setDrag(null);
-    if (!d || Math.abs(d.y1 - d.y0) < 4) return;
-    const series = seriesRef.current;
-    const ts = chartRef.current?.timeScale();
-    const pa = series?.coordinateToPrice(d.y0);
-    const pb = series?.coordinateToPrice(d.y1);
-    if (pa == null || pb == null) return;
-    const bars = data?.bars || [];
-    const t = ts?.coordinateToTime(Math.min(d.x0, d.x1));
-    onDrawn?.({ top: Math.max(pa, pb), bottom: Math.min(pa, pb), start_time: typeof t === 'number' ? t : (bars.length ? bars[0].time : null),
-                last: bars.length ? bars[bars.length - 1].close : null });
-  };
-  return (
-    <div style={{ position: 'relative' }}>
-      <div ref={el} style={{ width: '100%', cursor: onPick ? 'crosshair' : 'default' }} />
-      {drawMode && (
-        <div style={{ position: 'absolute', inset: 0, cursor: 'crosshair', zIndex: 5, touchAction: 'none' }}
-             onPointerDown={(e) => { const p = pos(e); e.currentTarget.setPointerCapture(e.pointerId); setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y }); }}
-             onPointerMove={(e) => { if (drag) { const p = pos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
-             onPointerUp={finish}>
-          {drag && (
-            <div style={{ position: 'absolute', left: Math.min(drag.x0, drag.x1), top: Math.min(drag.y0, drag.y1), width: Math.abs(drag.x1 - drag.x0) || 2,
-                          height: Math.abs(drag.y1 - drag.y0), border: `1px dashed ${AMBER}`, background: 'rgba(245,158,11,0.15)' }} />
-          )}
-          <div style={{ position: 'absolute', top: 8, left: 8, background: 'rgba(15,23,42,0.85)', color: AMBER, padding: '4px 8px', borderRadius: 6, fontSize: 12, fontWeight: 700 }}>
-            Drag a box over the zone · Esc or “Draw zone” again to stop</div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ── Order panel ──────────────────────────────────────────────────────────
-function OrderPanel({ symbol, onLevels, onDone }) {
-  const [side, setSide] = useState('BUY');
-  const [lots, setLots] = useState(0.01);
-  const [sl, setSl] = useState('');
-  const [tp, setTp] = useState('');
-  const [lv, setLv] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState(null);
-
-  useEffect(() => {
-    let live = true;
-    const go = () => wickwall.preview({ symbol, side, sl: sl === '' ? null : +sl, lots: +lots || null })
-      .then(({ data }) => { if (live) { setLv(data); onLevels(data); } })
-      .catch((e) => live && setLv({ ok: false, error: errText(e) }));
-    go();
-    const id = setInterval(go, 10000);
-    return () => { live = false; clearInterval(id); };
-    // onLevels is a setter from the parent; re-running on it would loop
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, side, sl, lots]);
-
-  const place = async () => {
-    if (!lv?.ok) return;
-    const target = tp === '' ? lv.tp2 : +tp;
-    const sp = lv.split || { tp1_lots: lots, runner_lots: lots };
-    if (!confirmOnLive(`Place 2 ${side} trades on ${symbol} at market, SL ${fmt(lv.sl, dp(symbol))}: ${sp.tp1_lots} lots to TP1 ${fmt(lv.tp1, dp(symbol))} and ${sp.runner_lots} lots to ${fmt(target, dp(symbol))}`)) return;
-    setBusy(true); setMsg(null);
-    try {
-      const { data } = await wickwall.order({ symbol, side, lots: +lots, sl: sl === '' ? null : +sl, tp: tp === '' ? null : +tp });
-      const bad = (data.checks || []).filter((c) => c.ok === false).map((c) => c.rule);
-      const warn = (data.warnings || []).length ? ` Note: ${data.warnings.join('; ')}.` : '';
-      setMsg({ ok: true, text: `Placed #${(data.tickets || []).filter(Boolean).join(' and #')}. ${bad.length ? `Rules missed: ${bad.join(', ')}.` : 'All checked rules met.'}${warn}` });
-      onDone();
-    } catch (e) { setMsg({ ok: false, text: errText(e) }); }
-    setBusy(false);
-  };
-
-  const d = dp(symbol);
-  return (
-    <Card title="Order" icon={Crosshair}>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
-        {['BUY', 'SELL'].map((s) => (
-          <button key={s} className="btn" onClick={() => setSide(s)}
-                  style={{ background: side === s ? (s === 'BUY' ? GREEN : RED) : 'var(--bg-tertiary)', color: side === s ? '#fff' : 'var(--text-primary)', fontWeight: 700 }}>{s}</button>
-        ))}
-      </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-        <label style={{ fontSize: 12 }}><span style={muted}>Lots (yours)</span>
-          <input type="number" step="0.01" min="0" value={lots} onChange={(e) => setLots(e.target.value)} style={{ ...input, width: '100%' }} /></label>
-        <label style={{ fontSize: 12 }}><span style={muted}>Stop loss (blank = from the rejection)</span>
-          <input type="number" step="any" value={sl} placeholder={lv?.ok ? fmt(lv.sl, d) : ''} onChange={(e) => setSl(e.target.value)} style={{ ...input, width: '100%' }} /></label>
-        <label style={{ fontSize: 12, gridColumn: 'span 2' }}><span style={muted}>Take profit (blank = next zone)</span>
-          <input type="number" step="any" value={tp} placeholder={lv?.ok ? fmt(lv.tp2, d) : ''} onChange={(e) => setTp(e.target.value)} style={{ ...input, width: '100%' }} /></label>
-      </div>
-      {lv && !lv.ok && <p style={{ color: RED, fontSize: 13 }}>{lv.error}</p>}
-      {lv?.ok && (
-        <div style={{ marginTop: 12, fontSize: 13.5, lineHeight: 1.7 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', columnGap: 12 }}>
-            <span style={muted}>Entry {lv.live_price ? '(live)' : '(last close)'}</span><b>{fmt(lv.entry, d)}</b>
-            <span style={muted}>Stop loss</span><b style={{ color: RED }}>{fmt(lv.sl, d)} <span style={muted}>({fmt(lv.risk_price, d)} · {fmt(lv.risk_price / lv.atr15, 2)} ATR)</span></b>
-            <span style={muted}>Trades</span><b>{lv.split ? `${lv.split.tp1_lots} to TP1 + ${lv.split.runner_lots} runner` : '—'}</b>
-            <span style={muted}>TP1 · first trade closes, runner to BE</span><b style={{ color: AMBER }}>{fmt(lv.tp1, d)}</b>
-            <span style={muted}>TP2 · runner, next zone</span><b style={{ color: GREEN }}>{fmt(tp === '' ? lv.tp2 : +tp, d)} <span style={muted}>({lv.tp2_r}R)</span></b>
-            <span style={muted}>Risk</span><b>{lv.risk_money != null ? money(lv.risk_money) : lv.risk_money_per_lot != null ? `${money(lv.risk_money_per_lot)} per lot` : '—'}</b>
-            <span style={muted}>Zone</span><span>{lv.zone ? `${lv.zone.method_label} ${fmt(lv.zone.bottom, d)}–${fmt(lv.zone.top, d)}` : <span style={{ color: AMBER }}>not at a {side} zone</span>}</span>
-          </div>
-          {[...(lv.notes || []), ...(lv.split?.note ? [lv.split.note] : [])].map((n, i) => <div key={i} style={{ color: AMBER, fontSize: 12.5 }}>• {n}</div>)}
-        </div>
-      )}
-      <button className="btn btn-primary" style={{ width: '100%', marginTop: 12, fontWeight: 700 }} disabled={busy || !lv?.ok || !(+lots > 0)} onClick={place}>
-        {busy ? <Loader2 className="spin" size={14} /> : `${side} ${lv?.split?.total ?? lots} ${symbol} (2 trades)`}
-      </button>
-      {msg && <p style={{ fontSize: 13, color: msg.ok ? GREEN : RED, marginTop: 8 }}>{msg.text}</p>}
-    </Card>
   );
 }
 
@@ -629,63 +342,6 @@ function Signals({ symbol }) {
   ));
 }
 
-function Journal({ symbol }) {
-  const qc = useQueryClient();
-  const { data } = useQuery({ queryKey: qk('ww-journal', symbol), queryFn: () => wickwall.journal(symbol).then((r) => r.data), refetchInterval: 60000 });
-  const [open, setOpen] = useState(null);
-  const [reason, setReason] = useState({});
-  if (!data) return <Loader2 className="spin" size={18} />;
-  const s = data.summary;
-  const save = async (t) => {
-    await wickwall.editJournal(t.id, { exit_reason: reason[t.id] ?? t.exit_reason ?? '', notes: t.notes });
-    qc.invalidateQueries({ queryKey: qk('ww-journal', symbol) });
-  };
-  return (
-    <>
-      <div className="metrics-grid" style={{ marginBottom: 12 }}>
-        {[['Closed trades', s.closed], ['Win rate', s.win_rate == null ? '—' : `${Math.round(s.win_rate * 100)}%`], ['Total', `${s.total_r >= 0 ? '+' : ''}${s.total_r}R`],
-          ['Rules followed', s.rules_followed_pct == null ? '—' : `${Math.round(s.rules_followed_pct * 100)}%`],
-          ['Avg R when followed', s.avg_r_followed ?? '—'], ['Avg R when broken', s.avg_r_broken ?? '—'], ['Need your exit reason', s.needs_reason]]
-          .map(([l, v]) => <div key={l} className="metric-card"><div className="metric-label">{l}</div><div className="metric-value" style={{ fontSize: 20, color: l.startsWith('Need') && v ? AMBER : undefined }}>{v}</div></div>)}
-      </div>
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-        <thead><tr style={muted}>{['Opened', 'Symbol', 'Side', 'From', 'Grade', 'Rules', 'Outcome', 'R', 'P/L', ''].map((h) => <th key={h} style={{ textAlign: 'left', padding: 6 }}>{h}</th>)}</tr></thead>
-        <tbody>
-          {data.trades.map((t) => (
-            <Fragment key={t.id}>
-              <tr style={{ borderTop: '1px solid var(--border)', background: t.needs_reason ? 'rgba(245,158,11,0.08)' : undefined, cursor: 'pointer' }} onClick={() => setOpen(open === t.id ? null : t.id)}>
-                <td style={{ padding: 6 }}>{when(t.open_time)}</td><td>{t.symbol}</td>
-                <td style={{ color: t.side === 'BUY' ? GREEN : RED, fontWeight: 700 }}>{t.side}</td>
-                <td>{t.source === 'platform' ? 'page' : 'MT5 (hand)'}</td><td>{t.grade || '—'}</td>
-                <td style={{ color: t.rules_followed ? GREEN : t.rules_followed === false ? RED : undefined }}>{t.rules_followed == null ? '—' : t.rules_followed ? 'followed' : 'broken'}</td>
-                <td>{t.status === 'OPEN' ? 'open' : t.outcome}</td>
-                <td style={{ color: (t.r ?? 0) >= 0 ? GREEN : RED }}>{t.r == null ? '—' : `${t.r > 0 ? '+' : ''}${t.r}`}</td>
-                <td>{money(t.pnl)}</td>
-                <td>{t.needs_reason ? <b style={{ color: AMBER }}>why did you exit?</b> : open === t.id ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</td>
-              </tr>
-              {open === t.id && (
-                <tr><td colSpan={10} style={{ padding: '6px 10px 14px', background: 'var(--bg-tertiary)' }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-                    <div><b>Entry check</b> <span style={muted}>{(t.confirmations || []).join(', ')}</span>{(t.checks || []).map((c, i) => <Check1 key={i} c={c} />)}</div>
-                    <div><b>Exit check</b>{(t.exit_review || []).map((c, i) => <Check1 key={i} c={c} />)}
-                      <div style={{ marginTop: 8 }}><span style={muted}>Why did you exit?</span>
-                        <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-                          <input style={{ ...input, flex: 1 }} value={reason[t.id] ?? t.exit_reason ?? ''} onChange={(e) => setReason({ ...reason, [t.id]: e.target.value })} placeholder="e.g. news in 5 minutes, momentum died at the zone" />
-                          <button className="btn btn-sm btn-primary" onClick={() => save(t)}>Save</button>
-                        </div></div>
-                    </div>
-                  </div>
-                </td></tr>
-              )}
-            </Fragment>
-          ))}
-        </tbody>
-      </table>
-      {!data.trades.length && <p style={muted}>No trades yet. Every gold / US Tech trade on this account lands here, including ones you open in MT5.</p>}
-    </>
-  );
-}
-
 function Brief() {
   const [fresh, setFresh] = useState(false);
   const { data, isFetching, refetch } = useQuery({ queryKey: qk('ww-brief', fresh), queryFn: () => wickwall.brief(fresh).then((r) => r.data) });
@@ -721,7 +377,7 @@ function Brief() {
 const TABS = [
   { id: 'zones', label: 'Zones', icon: Layers }, { id: 'positions', label: 'Positions', icon: Crosshair },
   { id: 'signals', label: 'Signals', icon: Zap }, { id: 'journal', label: 'Journal', icon: BookOpen },
-  { id: 'brief', label: 'Morning brief', icon: Sunrise },
+  { id: 'debrief', label: 'Daily debrief', icon: NotebookPen }, { id: 'brief', label: 'Morning brief', icon: Sunrise },
 ];
 
 export default function ManualTrading() {
@@ -740,6 +396,7 @@ export default function ManualTrading() {
   const [mainChart, setMainChart] = useState(null);
   const [counts, setCounts] = useState({});
   const [layer15, setLayer15] = useState(false);
+  const [liveTick, setLiveTick] = useState(null);
   const layers = layer15 ? 'clu15' : '';
   const viewKey = `${symbol}|${tf}`;
   const count = counts[viewKey] || FIRST_COUNT[tf] || 2000;
@@ -807,6 +464,10 @@ export default function ManualTrading() {
                  onBlur={(e) => wickwall.saveSettings({ brief_utc: e.target.value })
                    .then(() => qc.invalidateQueries({ queryKey: qk('ww-status') }))
                    .catch((er) => window.alert(errText(er)))} />
+          <input style={{ ...input, width: 70 }} title="Daily debrief time (UTC): Claude writes the day's review then, on days with trades" defaultValue={status?.settings?.review_utc || '21:30'} key={`r${status?.settings?.review_utc}`}
+                 onBlur={(e) => wickwall.saveSettings({ review_utc: e.target.value })
+                   .then(() => qc.invalidateQueries({ queryKey: qk('ww-status') }))
+                   .catch((er) => window.alert(errText(er)))} />
           <span style={{ fontSize: 12, color: status?.engine?.running ? GREEN : RED }}>● engine {status?.engine?.running ? 'running' : 'stopped'}</span>
           {status && status.market_alerts_here === false && (
             <span style={{ ...muted, fontSize: 12 }} title="Setups, zone alerts and the morning brief come from one server only">market alerts come from the other server</span>)}
@@ -817,7 +478,9 @@ export default function ManualTrading() {
 
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2.2fr) minmax(300px, 1fr)', gap: 16, alignItems: 'start' }}>
         <div>
-          <Card title={`${chart?.symbol || symbol} · ${tf}`} icon={Layers} right={<span style={{ ...muted, fontSize: 12, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Card title={<>{`${chart?.symbol || symbol} · ${tf}`}{chart?.symbol && chart.symbol !== 'USDX' && (
+            <span style={{ fontSize: 12, fontWeight: 600, color: liveTick?.live ? GREEN : '#64748b' }} title={liveTick?.live ? 'Every price change streams in, like MT5' : 'Live prices reconnecting; candles still refresh every 15 s'}>
+              ● {liveTick?.live ? `live ${fmt(liveTick.last?.bid, digits)}` : 'not live'}</span>)}</>} icon={Layers} right={<span style={{ ...muted, fontSize: 12, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             {(isFetching || histBusy) && <Loader2 size={12} className="spin" />}
             <button className={`btn btn-sm ${drawMode ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setDrawMode(!drawMode)} title="Drag a box on the chart to mark a zone">
               <Square size={13} /> {drawMode ? 'Drawing…' : 'Draw zone'}</button>
@@ -827,18 +490,22 @@ export default function ManualTrading() {
             <span><span style={{ color: RED }}>■</span> sell <span style={{ color: GREEN }}>■</span> buy <span style={{ color: BLUE }}>■</span> yours <span style={{ color: AMBER }}>■</span> draft</span>
             {chart?.bars?.length ? <span title="Scroll left for older bars">{chart.bars.length.toLocaleString()} bars{chart.count >= chart.cap ? ' (max)' : ''}</span> : null}
             {draft.picking && <b style={{ color: AMBER }}> · click the chart: {draft.a === '' ? 'first edge' : 'second edge'}</b>}</span>}>
-            <ZoneChart data={chart} digits={digits} showRejected={showRejected} onPick={pick} levels={levels} drawMode={drawMode} onDrawn={onDrawn}
+            <ZoneChart data={chart} symbol={symbol} tf={tf} onLive={setLiveTick} digits={digits} showRejected={showRejected} onPick={pick} levels={levels} drawMode={drawMode} onDrawn={onDrawn}
                        drafts={drafts} flow={flow} showFlow={showFlow} session={flow?.session} onChartReady={setMainChart} onNearLeftEdge={loadOlder} viewKey={viewKey} />
           </Card>
           <Card title="Order flow: who is pushing price" icon={Activity}>
             <OrderFlowPanel data={flow} mainChart={mainChart} digits={digits} />
           </Card>
         </div>
-        {tradable ? <OrderPanel symbol={symbol} onLevels={setLevels} onDone={refresh} /> : (
-          <Card title="Orders" icon={Crosshair}>
-            <p style={{ fontSize: 13.5 }}>WICKWALL trades <b>Gold</b> and <b>US Tech 100</b>. {chart?.symbol || symbol} is here to map zones and read order flow
-              {chart?.symbol === 'USDX' ? ': the dollar index, built from CME FX futures with the DXY weights. A falling dollar usually lifts gold.' : '.'}</p>
-          </Card>
+        {tradable ? <OrderPanel symbol={symbol} onLevels={setLevels} onDone={refresh} positions={positions} live={liveTick}
+                                confirmations={strategy?.confirmation_options || []} /> : (
+          <div>
+            <Card title="Orders" icon={Crosshair}>
+              <p style={{ fontSize: 13.5 }}>WICKWALL trades <b>Gold</b> and <b>US Tech 100</b>. {chart?.symbol || symbol} is here to map zones and read order flow
+                {chart?.symbol === 'USDX' ? ': the dollar index, built from CME FX futures with the DXY weights. A falling dollar usually lifts gold.' : '.'}</p>
+            </Card>
+            <OpenTrades rows={positions} onDone={refresh} />
+          </div>
         )}
       </div>
 
@@ -852,7 +519,8 @@ export default function ManualTrading() {
                                  draft={draft} setDraft={setDraft} drafts={drafts} setDrafts={setDrafts} onDone={refresh} discuss={discuss} setDiscuss={setDiscuss} />}
       {tab === 'positions' && <Card title="Open positions" icon={Crosshair}><Positions rows={positions} onDone={refresh} /></Card>}
       {tab === 'signals' && <Card title={`Setups on ${symbol}`} icon={Zap}><Signals symbol={symbol} /></Card>}
-      {tab === 'journal' && <Card title="Journal" icon={BookOpen}><Journal symbol={tradable ? symbol : undefined} /></Card>}
+      {tab === 'journal' && <Card title="Journal" icon={BookOpen}><Journal symbol={tradable ? symbol : undefined} confirmations={strategy?.confirmation_options || []} /></Card>}
+      {tab === 'debrief' && <Card title="Daily debrief: your trades, your reasons, Claude's review" icon={NotebookPen}><Debrief /></Card>}
       {tab === 'brief' && <Card title="Morning brief" icon={Sunrise}><Brief /></Card>}
     </div>
   );

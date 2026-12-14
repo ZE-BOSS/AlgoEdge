@@ -63,6 +63,13 @@ NEW_COLUMNS_ON_EXISTING_TABLES = [
     ("wickwall_trades", "group_id"),
     ("wickwall_trades", "leg"),
     ("wickwall_zones", "start_time"),
+    ("wickwall_trades", "n_tps"),
+    ("wickwall_trades", "entry_reason"),
+    ("wickwall_trades", "key_confirmation"),
+    ("wickwall_trades", "weak_confirmation"),
+    ("wickwall_trades", "loss_reason"),
+    ("wickwall_settings", "review_utc"),
+    ("wickwall_settings", "last_review"),
 ]
 
 
