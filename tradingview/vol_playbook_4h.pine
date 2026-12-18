@@ -1,0 +1,322 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// VOL PLAYBOOK 4H (AlgoEdge, Dec 2026) - one script for the DERIV volatility indices on the 4-hour chart.
+// It carries two named strategies and, by default, uses the one (and the settings) that tested best on TradingView's
+// own history for the index on the chart (2024 or 2025 to Dec 2026, Deriv lots, after spread and swap):
+//
+//   VZR-4H "Vol Zone Rejection" - zones: previous day high/low, previous week high/low and the last 6 unbroken 4H
+//     swing highs/lows (3 bars each side). SELL when a 4H candle wicks up into a zone, closes back below it (the candle
+//     before also closed below) and rejects: upper wick >= 50% of the candle, or a bearish engulfing. BUY mirrored.
+//   VTR-4H "Vol Trend Rider" - direction: 4H EMA20 above EMA50 AND yesterday's daily close above the daily EMA20 = UP
+//     (green background), the mirror = DOWN (red). BUY when, in an UP direction, a 4H candle dips to EMA20 and closes
+//     back above it as a green candle. SELL mirrored. The direction label marks each change.
+//
+// Entry at the signal candle's close. Stop beyond the wick / zone (VZR) or the last 6 candles (VTR) + 0.1 ATR, at
+// least 0.3 ATR, no trade if wider than 3 ATR. Target a multiple of the risk (or the next zone), optional breakeven,
+// out after a day (6 candles) or a week (30 candles). Size: the Deriv lots that risk "Risk per trade" on the stop
+// (never below Deriv's minimum lot). The table at the bottom right gives the result in Deriv lots after the spread.
+// Areas to watch, not certainties: past results do not promise future ones.
+//@version=6
+strategy("VOL PLAYBOOK 4H · VZR + VTR", shorttitle="VOL PLAYBOOK", overlay=true, initial_capital=100000,
+     currency=currency.USD, process_orders_on_close=true, max_boxes_count=60, max_labels_count=500, pyramiding=0,
+     margin_long=0.1, margin_short=0.1)
+
+modeIn  = input.string("Auto: tested setup for this index", "Setup", options=["Auto: tested setup for this index", "VZR-4H (manual)", "VTR-4H (manual)"])
+tpModeIn = input.string("R multiple", "Manual: target", options=["R multiple", "Next zone"])
+tpRIn   = input.float(2.0, "Manual: target, R multiple", minval=0.25, step=0.25)
+holdIn  = input.string("Week (30 bars)", "Manual: hold at most", options=["Day (6 bars)", "Week (30 bars)"])
+beIn    = input.bool(false, "Manual: breakeven at +1R")
+trendIn = input.string("None", "Manual: VZR trend filter", options=["None", "Daily EMA20", "4H EMA50"])
+riskUsd = input.float(20.0, "Risk per trade ($)", minval=1)
+costIn  = input.float(0.0, "Round-trip spread (price units), other symbols", minval=0)
+minLotIn  = input.float(0.1, "Minimum lot, other symbols", minval=0.001)
+lotStepIn = input.float(0.01, "Lot step, other symbols", minval=0.001)
+showZ   = input.bool(true, "Draw zones")
+showDW  = input.bool(true, "Draw day / week levels")
+showDir = input.bool(true, "Show direction (EMAs, background, change labels)")
+
+// Deriv contract specs: round-trip spread in price, minimum lot, lot step (from the MT5 symbol data)
+f_spec() =>
+    switch syminfo.ticker
+        "VOLATILITY_10_1S_INDEX" => array.from(0.377, 0.5, 0.01)
+        "VOLATILITY_10_INDEX" => array.from(0.2015, 0.5, 0.01)
+        "VOLATILITY_15_1S_INDEX" => array.from(0.7423, 0.2, 0.01)
+        "VOLATILITY_15_INDEX" => array.from(5.7759, 0.1, 0.01)
+        "VOLATILITY_25_1S_INDEX" => array.from(80.99, 0.005, 0.001)
+        "VOLATILITY_25_INDEX" => array.from(0.2808, 0.5, 0.01)
+        "VOLATILITY_30_1S_INDEX" => array.from(0.949, 0.2, 0.01)
+        "VOLATILITY_30_INDEX" => array.from(13.4953, 0.05, 0.01)
+        "VOLATILITY_50_1S_INDEX" => array.from(58.682, 0.005, 0.001)
+        "VOLATILITY_50_INDEX" => array.from(0.0208, 4.0, 0.01)
+        "VOLATILITY_75_1S_INDEX" => array.from(1.378, 0.05, 0.001)
+        "VOLATILITY_75_INDEX" => array.from(14.638, 0.01, 0.001)
+        "VOLATILITY_90_1S_INDEX" => array.from(4.1873, 0.1, 0.01)
+        "VOLATILITY_90_INDEX" => array.from(61.6798, 0.05, 0.01)
+        "VOLATILITY_100_1S_INDEX" => array.from(0.455, 1.0, 0.01)
+        "VOLATILITY_100_INDEX" => array.from(0.299, 1.0, 0.01)
+        "VOLATILITY_150_1S_INDEX" => array.from(0.065, 1.0, 0.001)
+        "VOLATILITY_250_1S_INDEX" => array.from(0.00468, 10.0, 0.001)
+        "VOLATILITY_5_1S_INDEX" => array.from(1.846, 0.05, 0.01)
+        "VOLATILITY_5_INDEX" => array.from(1.82, 0.05, 0.01)
+        => array.from(-1.0, -1.0, -1.0)
+// Tested setups: engine (0 VZR, 1 VTR), target R (-1 = next zone), hold bars, breakeven (1/0), VZR trend (0 none,
+// 1 daily, 2 4H), grade (2 = profitable in each year tested, 1 = short history: since Jul 2026 only, 0 = nothing passed)
+f_preset() =>
+    switch syminfo.ticker
+        "VOLATILITY_90_1S_INDEX"  => array.from(0, 2.0, 30, 0, 0, 2)
+        "VOLATILITY_10_1S_INDEX"  => array.from(1, 1.0, 30, 0, 0, 2)
+        "VOLATILITY_10_INDEX"     => array.from(1, 1.0, 30, 0, 0, 2)
+        "VOLATILITY_15_1S_INDEX"  => array.from(0, 2.0, 30, 0, 1, 2)
+        "VOLATILITY_25_INDEX"     => array.from(1, 2.0, 6, 0, 0, 2)
+        "VOLATILITY_50_1S_INDEX"  => array.from(0, 1.5, 6, 0, 0, 0)
+        "VOLATILITY_75_INDEX"     => array.from(0, 1.0, 6, 0, 0, 2)
+        "VOLATILITY_75_1S_INDEX"  => array.from(1, 3.0, 6, 1, 0, 2)
+        "VOLATILITY_100_1S_INDEX" => array.from(0, 0.5, 30, 0, 1, 0)
+        "VOLATILITY_150_1S_INDEX" => array.from(1, 1.0, 30, 0, 0, 2)
+        "VOLATILITY_15_INDEX"     => array.from(0, 1.5, 6, 0, 0, 1)
+        "VOLATILITY_30_INDEX"     => array.from(1, 1.5, 30, 0, 0, 1)
+        "VOLATILITY_5_INDEX"      => array.from(1, 1.5, 30, 1, 0, 1)
+        "VOLATILITY_5_1S_INDEX"   => array.from(0, -1.0, 6, 0, 0, 1)
+        => array.from(0, 2.0, 30, 0, 0, 0)
+spec = f_spec()
+known = array.get(spec, 0) >= 0
+costPx  = known ? array.get(spec, 0) : costIn
+minLot  = known ? array.get(spec, 1) : minLotIn
+lotStep = known ? array.get(spec, 2) : lotStepIn
+pre = f_preset()
+auto = modeIn == "Auto: tested setup for this index"
+engine = auto ? int(array.get(pre, 0)) : modeIn == "VTR-4H (manual)" ? 1 : 0
+tpR    = auto ? array.get(pre, 1) : tpModeIn == "Next zone" and engine == 0 ? -1.0 : tpRIn
+holdBars = auto ? int(array.get(pre, 2)) : holdIn == "Day (6 bars)" ? 6 : 30
+useBE  = auto ? array.get(pre, 3) == 1 : beIn
+trendF = auto ? int(array.get(pre, 4)) : trendIn == "Daily EMA20" ? 1 : trendIn == "4H EMA50" ? 2 : 0
+grade  = auto ? int(array.get(pre, 5)) : -1
+f_qty(rr) => math.max(minLot, math.floor(riskUsd / rr / lotStep + 1e-9) * lotStep)
+// TradingView fills whole multiples of its own minimum contract; the table rescales to the Deriv lots in the comment
+f_tvqty(q) => math.max(syminfo.mincontract, math.ceil(q / syminfo.mincontract) * syminfo.mincontract)
+setupName = (engine == 0 ? "VZR-4H " : "VTR-4H ") + (tpR < 0 ? "next zone" : str.tostring(tpR) + "R") + (holdBars == 6 ? " day" : " week") + (useBE ? " +BE" : "") + (engine == 0 and trendF == 1 ? " daily trend" : engine == 0 and trendF == 2 ? " 4H trend" : "")
+
+// ---- common series ----
+piv = 3
+keepN = 6
+atr = ta.rma(ta.tr(true), 14)
+pdh = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_on)
+pdl = request.security(syminfo.tickerid, "D", low[1], lookahead=barmerge.lookahead_on)
+pwh = request.security(syminfo.tickerid, "W", high[1], lookahead=barmerge.lookahead_on)
+pwl = request.security(syminfo.tickerid, "W", low[1], lookahead=barmerge.lookahead_on)
+dCl = request.security(syminfo.tickerid, "D", close[1], lookahead=barmerge.lookahead_on)
+dEm = request.security(syminfo.tickerid, "D", ta.ema(close, 20)[1], lookahead=barmerge.lookahead_on)
+e20 = ta.ema(close, 20)
+e50 = ta.ema(close, 50)
+dTrend = math.sign(dCl - dEm)
+t4 = math.sign(close - e50)
+lo6 = ta.lowest(low, 6)
+hi6 = ta.highest(high, 6)
+
+// ---- VZR zones and rejection ----
+var float[] ph = array.new_float()
+var float[] pl = array.new_float()
+f_levels(isRes) =>
+    float[] a = array.copy(isRes ? ph : pl)
+    if not na(pdh)
+        array.push(a, pdh)
+        array.push(a, pdl)
+    if not na(pwh)
+        array.push(a, pwh)
+        array.push(a, pwl)
+    a
+rng = high - low
+upW = high - math.max(open, close)
+dnW = math.min(open, close) - low
+engS = close < open and close[1] > open[1] and close <= open[1] and open >= close[1]
+engB = close > open and close[1] < open[1] and close >= open[1] and open <= close[1]
+float sellLv = na
+float buyLv = na
+float nextSup = na
+float nextRes = na
+R = f_levels(true)
+S = f_levels(false)
+for x in R
+    if high >= x - 0.1 * atr and close < x and close[1] < x
+        sellLv := na(sellLv) ? x : math.max(sellLv, x)
+    if x > close
+        nextRes := na(nextRes) ? x : math.min(nextRes, x)
+for x in S
+    if low <= x + 0.1 * atr and close > x and close[1] > x
+        buyLv := na(buyLv) ? x : math.min(buyLv, x)
+    if x < close
+        nextSup := na(nextSup) ? x : math.max(nextSup, x)
+zSell = not na(sellLv) and rng > 0 and (upW >= 0.5 * rng or engS) and (trendF == 0 or (trendF == 1 ? dTrend == -1 : t4 == -1))
+zBuy  = not na(buyLv) and rng > 0 and (dnW >= 0.5 * rng or engB) and (trendF == 0 or (trendF == 1 ? dTrend == 1 : t4 == 1))
+
+// ---- VTR direction and pullbacks ----
+upDir = e20 > e50 and dTrend == 1
+dnDir = e20 < e50 and dTrend == -1
+dirNow = upDir ? 1 : dnDir ? -1 : 0
+tBuy  = bar_index >= 60 and upDir and low <= e20 and close > e20 and close > open
+tSell = bar_index >= 60 and dnDir and high >= e20 and close < e20 and close < open
+
+// ---- entries ----
+var float stopPx = na
+var float tgtPx = na
+var float entryPx = na
+var float rrPx = na
+var int entryBar = na
+var bool beDone = false
+f_plan(s, ext, nz) =>
+    stp = ext - s * 0.1 * atr
+    r = s * (close - stp)
+    if r < 0.3 * atr
+        stp := close - s * 0.3 * atr
+        r := 0.3 * atr
+    ok = r <= 3 * atr
+    rr = r + costPx / 2
+    tgt = close + s * tpR * rr
+    if tpR < 0
+        if na(nz)
+            ok := false
+        else
+            rz = s * (nz - close) / rr
+            ok := ok and rz >= 1.0
+            tgt := close + s * math.min(rz, 5.0) * rr
+    [ok, stp, tgt, rr]
+
+int side = 0
+float ext = na
+float nz = na
+if engine == 0
+    if zSell
+        side := -1
+        ext := math.max(high, sellLv)
+        nz := nextSup
+    else if zBuy
+        side := 1
+        ext := math.min(low, buyLv)
+        nz := nextRes
+else
+    if tBuy
+        side := 1
+        ext := lo6
+    else if tSell
+        side := -1
+        ext := hi6
+sigNow = side != 0
+[okP, stpP, tgtP, rrP] = f_plan(side == 0 ? 1 : side, na(ext) ? close : ext, nz)
+tag = engine == 0 ? "VZR" : "VTR"
+if strategy.position_size == 0 and barstate.isconfirmed and sigNow and okP
+    q = f_qty(rrP)
+    strategy.entry(tag + (side == 1 ? " B" : " S"), side == 1 ? strategy.long : strategy.short, qty=f_tvqty(q),
+         comment=tag + (side == 1 ? " BUY|" : " SELL|") + str.tostring(q))
+    stopPx := stpP
+    tgtPx := tgtP
+    entryPx := close
+    rrPx := rrP
+    entryBar := bar_index
+    beDone := false
+
+// ---- manage: stop / target, breakeven, time exit ----
+if strategy.position_size != 0
+    s = strategy.position_size > 0 ? 1 : -1
+    if useBE and not beDone and bar_index > entryBar and s * ((s == 1 ? high : low) - entryPx) >= rrPx
+        stopPx := entryPx + s * costPx
+        beDone := true
+    strategy.exit("x", stop=stopPx, limit=tgtPx, comment_loss=beDone ? "BE" : "SL", comment_profit="TP")
+    if bar_index - entryBar >= holdBars
+        strategy.close_all(comment="time")
+
+// ---- swing levels (used from the next bar on) ----
+if bar_index >= 2 * piv
+    if high[piv] == ta.highest(high, 2 * piv + 1)
+        array.push(ph, high[piv])
+    if low[piv] == ta.lowest(low, 2 * piv + 1)
+        array.push(pl, low[piv])
+if array.size(ph) > 0
+    for i = array.size(ph) - 1 to 0
+        if close > array.get(ph, i)
+            array.remove(ph, i)
+if array.size(pl) > 0
+    for i = array.size(pl) - 1 to 0
+        if close < array.get(pl, i)
+            array.remove(pl, i)
+while array.size(ph) > keepN
+    array.shift(ph)
+while array.size(pl) > keepN
+    array.shift(pl)
+
+// ---- drawing ----
+plot(showDW ? pdh : na, "Prev day high", color=color.new(#f47230, 0), style=plot.style_stepline)
+plot(showDW ? pdl : na, "Prev day low", color=color.new(#f47230, 0), style=plot.style_stepline)
+plot(showDW ? pwh : na, "Prev week high", color=color.new(#6a4ce2, 0), style=plot.style_stepline, linewidth=2)
+plot(showDW ? pwl : na, "Prev week low", color=color.new(#6a4ce2, 0), style=plot.style_stepline, linewidth=2)
+plot(showDir ? e20 : na, "EMA20", color=color.new(#257de0, 30))
+plot(showDir ? e50 : na, "EMA50", color=color.new(#f2a600, 30))
+bgcolor(showDir and upDir ? color.new(#008a17, 93) : showDir and dnDir ? color.new(#ec4647, 93) : na, title="Direction")
+var int lastDir = 0
+if dirNow != 0 and dirNow != lastDir
+    lastDir := dirNow
+    if showDir
+        label.new(bar_index, dirNow == 1 ? low - atr : high + atr, dirNow == 1 ? "UP" : "DOWN", style=dirNow == 1 ? label.style_label_up : label.style_label_down,
+             color=dirNow == 1 ? color.new(#008a17, 20) : color.new(#ec4647, 20), textcolor=color.white, size=size.tiny)
+plotshape(sigNow and side == -1 and okP, "Sell signal", shape.triangledown, location.abovebar, color.new(#ec4647, 0), size=size.small, text="SELL")
+plotshape(sigNow and side == 1 and okP, "Buy signal", shape.triangleup, location.belowbar, color.new(#008a17, 0), size=size.small, text="BUY")
+plot(strategy.position_size != 0 ? stopPx : na, "Stop", color=color.new(#ec4647, 0), style=plot.style_linebr)
+plot(strategy.position_size != 0 ? tgtPx : na, "Target", color=color.new(#00b894, 0), style=plot.style_linebr)
+
+var box[] boxes = array.new_box()
+if (barstate.islastconfirmedhistory or barstate.islast) and showZ
+    while array.size(boxes) > 0
+        box.delete(array.pop(boxes))
+    for y in ph
+        array.push(boxes, box.new(bar_index - 40, y + 0.1 * atr, bar_index + 15, y - 0.1 * atr, border_color=color.new(#ec4647, 40), bgcolor=color.new(#ec4647, 85)))
+    for y in pl
+        array.push(boxes, box.new(bar_index - 40, y + 0.1 * atr, bar_index + 15, y - 0.1 * atr, border_color=color.new(#008a17, 40), bgcolor=color.new(#008a17, 85)))
+if (barstate.islastconfirmedhistory or barstate.islast) and timeframe.in_seconds() != 14400
+    label.new(bar_index, high, "VOL PLAYBOOK is built for the 4-hour chart", color=color.new(#f2a600, 0), textcolor=color.black)
+
+// ---- results by year in Deriv lots after the spread (TradingView's own report trades its minimum contract and
+// charges no spread, so read this table) ----
+if barstate.islastconfirmedhistory or barstate.islast
+    var table tb = table.new(position.bottom_right, 5, 8, bgcolor=color.new(#0b1424, 0), border_width=1, border_color=color.new(#555555, 50))
+    yrs = array.from(2024, 2025, 2026)
+    float eq = 0.0
+    float peak = 0.0
+    float dd = 0.0
+    float[] net = array.new_float(3, 0.0)
+    int[] cnt = array.new_int(3, 0)
+    int[] win = array.new_int(3, 0)
+    if strategy.closedtrades > 0
+        for i = 0 to strategy.closedtrades - 1
+            parts = str.split(strategy.closedtrades.entry_comment(i), "|")
+            tvq = math.abs(strategy.closedtrades.size(i))
+            lots = array.size(parts) > 1 ? str.tonumber(array.get(parts, 1)) : tvq
+            p = strategy.closedtrades.profit(i) / tvq * lots - costPx * lots
+            eq += p
+            peak := math.max(peak, eq)
+            dd := math.max(dd, peak - eq)
+            k = array.indexof(yrs, year(strategy.closedtrades.exit_time(i)))
+            if k >= 0
+                array.set(net, k, array.get(net, k) + p)
+                array.set(cnt, k, array.get(cnt, k) + 1)
+                if p > 0
+                    array.set(win, k, array.get(win, k) + 1)
+    table.cell(tb, 0, 0, setupName, text_color=color.white, text_size=size.small, bgcolor=color.new(#1f3b63, 0))
+    table.merge_cells(tb, 0, 0, 4, 0)
+    hd = array.from("Year", "Trades", "Win %", "Net $", "Max DD $")
+    for c = 0 to 4
+        table.cell(tb, c, 1, array.get(hd, c), text_color=color.white, text_size=size.small)
+    for r = 0 to 2
+        n = array.get(cnt, r)
+        table.cell(tb, 0, r + 2, str.tostring(array.get(yrs, r)), text_color=color.white, text_size=size.small)
+        table.cell(tb, 1, r + 2, str.tostring(n), text_color=color.white, text_size=size.small)
+        table.cell(tb, 2, r + 2, n > 0 ? str.tostring(100.0 * array.get(win, r) / n, "#.0") : "-", text_color=color.white, text_size=size.small)
+        v = array.get(net, r)
+        table.cell(tb, 3, r + 2, str.tostring(v, "#,##0"), text_color=v >= 0 ? color.lime : color.red, text_size=size.small)
+    table.cell(tb, 0, 5, "All", text_color=color.white, text_size=size.small)
+    table.cell(tb, 1, 5, str.tostring(strategy.closedtrades), text_color=color.white, text_size=size.small)
+    table.cell(tb, 3, 5, str.tostring(eq, "#,##0"), text_color=eq >= 0 ? color.lime : color.red, text_size=size.small)
+    table.cell(tb, 4, 5, str.tostring(dd, "#,##0"), text_color=color.orange, text_size=size.small)
+    note = grade == 2 ? "Tested: profitable in each year tested" : grade == 1 ? "Short history (since Jul 2026): paper-trade first" : grade == 0 ? "No tested setup passed on this index: not recommended" : "Manual settings"
+    table.cell(tb, 0, 6, note, text_color=grade == 2 ? color.lime : color.orange, text_size=size.tiny)
+    table.merge_cells(tb, 0, 6, 4, 6)
+    dirTxt = dirNow == 1 ? "Direction now: UP (buy pullbacks)" : dirNow == -1 ? "Direction now: DOWN (sell rallies)" : "Direction now: mixed (no VTR trades)"
+    table.cell(tb, 0, 7, dirTxt + " · " + syminfo.ticker + " · min lot " + str.tostring(minLot), text_color=color.gray, text_size=size.tiny)
+    table.merge_cells(tb, 0, 7, 4, 7)

@@ -1,0 +1,289 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// VOL GRID (AlgoEdge, Dec 2026) - a research helper, not a trading script. On the 4H chart of a DERIV volatility
+// index it runs every setting of VZR-4H (60) and VTR-4H (16) side by side over all the history TradingView loads,
+// in Deriv lots after the spread and swap, and writes each one's yearly result to the Pine Logs (and the best ones
+// to a table). Fills follow TradingView's own broker emulator: a bar whose open is nearer its high goes up first.
+//@version=6
+indicator("VOL GRID · VZR/VTR settings test", shorttitle="VOLGRID", overlay=true)
+riskUsd = input.float(20.0, "Risk per trade ($)", minval=1)
+f_spec() =>
+    switch syminfo.ticker
+        "VOLATILITY_10_1S_INDEX" => array.from(0.377, 0.5, 0.01)
+        "VOLATILITY_10_INDEX" => array.from(0.2015, 0.5, 0.01)
+        "VOLATILITY_15_1S_INDEX" => array.from(0.7423, 0.2, 0.01)
+        "VOLATILITY_15_INDEX" => array.from(5.7759, 0.1, 0.01)
+        "VOLATILITY_25_1S_INDEX" => array.from(80.99, 0.005, 0.001)
+        "VOLATILITY_25_INDEX" => array.from(0.2808, 0.5, 0.01)
+        "VOLATILITY_30_1S_INDEX" => array.from(0.949, 0.2, 0.01)
+        "VOLATILITY_30_INDEX" => array.from(13.4953, 0.05, 0.01)
+        "VOLATILITY_50_1S_INDEX" => array.from(58.682, 0.005, 0.001)
+        "VOLATILITY_50_INDEX" => array.from(0.0208, 4.0, 0.01)
+        "VOLATILITY_75_1S_INDEX" => array.from(1.378, 0.05, 0.001)
+        "VOLATILITY_75_INDEX" => array.from(14.638, 0.01, 0.001)
+        "VOLATILITY_90_1S_INDEX" => array.from(4.1873, 0.1, 0.01)
+        "VOLATILITY_90_INDEX" => array.from(61.6798, 0.05, 0.01)
+        "VOLATILITY_100_1S_INDEX" => array.from(0.455, 1.0, 0.01)
+        "VOLATILITY_100_INDEX" => array.from(0.299, 1.0, 0.01)
+        "VOLATILITY_150_1S_INDEX" => array.from(0.065, 1.0, 0.001)
+        "VOLATILITY_250_1S_INDEX" => array.from(0.00468, 10.0, 0.001)
+        "VOLATILITY_5_1S_INDEX" => array.from(1.846, 0.05, 0.01)
+        "VOLATILITY_5_INDEX" => array.from(1.82, 0.05, 0.01)
+        => array.from(0.0, 0.01, 0.01)
+spec = f_spec()
+costPx  = array.get(spec, 0)
+minLot  = array.get(spec, 1)
+lotStep = array.get(spec, 2)
+volPct = str.tonumber(array.get(str.split(syminfo.ticker, "_"), 1))
+swapYr = na(volPct) ? 0.0 : volPct / 10.0
+f_qty(rr) => math.max(minLot, math.floor(riskUsd / rr / lotStep + 1e-9) * lotStep)
+
+piv = 3
+keepN = 6
+atr = ta.rma(ta.tr(true), 14)
+pdh = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_on)
+pdl = request.security(syminfo.tickerid, "D", low[1], lookahead=barmerge.lookahead_on)
+pwh = request.security(syminfo.tickerid, "W", high[1], lookahead=barmerge.lookahead_on)
+pwl = request.security(syminfo.tickerid, "W", low[1], lookahead=barmerge.lookahead_on)
+dCl = request.security(syminfo.tickerid, "D", close[1], lookahead=barmerge.lookahead_on)
+dEm = request.security(syminfo.tickerid, "D", ta.ema(close, 20)[1], lookahead=barmerge.lookahead_on)
+e50 = ta.ema(close, 50)
+e20 = ta.ema(close, 20)
+dTrend = math.sign(dCl - dEm)
+t4 = math.sign(close - e50)
+lo6 = ta.lowest(low, 6)
+hi6 = ta.highest(high, 6)
+
+var float[] ph = array.new_float()
+var float[] pl = array.new_float()
+f_levels(isRes) =>
+    float[] a = array.copy(isRes ? ph : pl)
+    if not na(pdh)
+        array.push(a, pdh)
+        array.push(a, pdl)
+    if not na(pwh)
+        array.push(a, pwh)
+        array.push(a, pwl)
+    a
+rng = high - low
+upW = high - math.max(open, close)
+dnW = math.min(open, close) - low
+engS = close < open and close[1] > open[1] and close <= open[1] and open >= close[1]
+engB = close > open and close[1] < open[1] and close >= open[1] and open <= close[1]
+float sellLv = na
+float buyLv = na
+float nextSup = na
+float nextRes = na
+R = f_levels(true)
+S = f_levels(false)
+for x in R
+    if high >= x - 0.1 * atr and close < x and close[1] < x
+        sellLv := na(sellLv) ? x : math.max(sellLv, x)
+    if x > close
+        nextRes := na(nextRes) ? x : math.min(nextRes, x)
+for x in S
+    if low <= x + 0.1 * atr and close > x and close[1] > x
+        buyLv := na(buyLv) ? x : math.min(buyLv, x)
+    if x < close
+        nextSup := na(nextSup) ? x : math.max(nextSup, x)
+zSell = not na(sellLv) and rng > 0 and (upW >= 0.5 * rng or engS)
+zBuy  = not na(buyLv) and rng > 0 and (dnW >= 0.5 * rng or engB)
+upDir = e20 > e50 and dTrend == 1
+dnDir = e20 < e50 and dTrend == -1
+tBuy  = bar_index >= 60 and upDir and low <= e20 and close > e20 and close > open
+tSell = bar_index >= 60 and dnDir and high >= e20 and close < e20 and close < open
+
+// ---- the settings: 0-59 VZR (tp x hold x be x trend), 60-75 VTR (tp x hold x be) ----
+N = 76
+f_tp(i) => i < 60 ? array.get(array.from(0.5, 1.0, 1.5, 2.0, -1.0), i % 5) : array.get(array.from(1.0, 1.5, 2.0, 3.0), (i - 60) % 4)
+f_hold(i) => (i < 60 ? int(i / 5) % 2 : int((i - 60) / 4) % 2) == 0 ? 6 : 30
+f_be(i) => (i < 60 ? int(i / 10) % 2 : int((i - 60) / 8)) == 1
+f_tr(i) => i < 60 ? int(i / 20) : 0
+f_name(i) =>
+    tp = f_tp(i)
+    (i < 60 ? "VZR " : "VTR ") + (tp < 0 ? "zone" : str.tostring(tp) + "R") + (f_hold(i) == 6 ? " day" : " week") + (f_be(i) ? " BE" : "") + (f_tr(i) == 1 ? " dTrend" : f_tr(i) == 2 ? " 4Htrend" : "")
+
+var int[] pos = array.new_int(N, 0)
+var float[] en = array.new_float(N, 0.0)
+var float[] cur = array.new_float(N, 0.0)
+var float[] tg = array.new_float(N, 0.0)
+var float[] rrA = array.new_float(N, 0.0)
+var float[] lt = array.new_float(N, 0.0)
+var int[] eb = array.new_int(N, 0)
+var int[] et = array.new_int(N, 0)
+var bool[] bd = array.new_bool(N, false)
+var float[] net = array.new_float(N * 3, 0.0)
+var int[] cnt = array.new_int(N * 3, 0)
+var int[] wn = array.new_int(N * 3, 0)
+var float[] eq = array.new_float(N, 0.0)
+var float[] pk = array.new_float(N, 0.0)
+var float[] dd = array.new_float(N, 0.0)
+
+f_book(i, px) =>
+    s = array.get(pos, i)
+    l = array.get(lt, i)
+    e = array.get(en, i)
+    days = (time_close - array.get(et, i)) / 86400000.0
+    p = s * (px - e) * l - costPx * l - swapYr / 100.0 / 365.0 * e * days * l
+    y = math.max(0, math.min(2, year(time) - 2024))
+    array.set(net, i * 3 + y, array.get(net, i * 3 + y) + p)
+    array.set(cnt, i * 3 + y, array.get(cnt, i * 3 + y) + 1)
+    if p > 0
+        array.set(wn, i * 3 + y, array.get(wn, i * 3 + y) + 1)
+    q = array.get(eq, i) + p
+    array.set(eq, i, q)
+    array.set(pk, i, math.max(array.get(pk, i), q))
+    array.set(dd, i, math.max(array.get(dd, i), array.get(pk, i) - q))
+    array.set(pos, i, 0)
+
+var int t0 = time
+highFirst = (high - open) < (open - low)
+for i = 0 to N - 1
+    s = array.get(pos, i)
+    if s != 0 and bar_index > array.get(eb, i)
+        stp = array.get(cur, i)
+        tgt = array.get(tg, i)
+        float px = na
+        if s == 1
+            if open <= stp
+                px := open
+            else if open >= tgt
+                px := open
+            else
+                hs = low <= stp
+                ht = high >= tgt
+                if hs and ht
+                    px := highFirst ? tgt : stp
+                else if hs
+                    px := stp
+                else if ht
+                    px := tgt
+        else
+            if open >= stp
+                px := open
+            else if open <= tgt
+                px := open
+            else
+                hs = high >= stp
+                ht = low <= tgt
+                if hs and ht
+                    px := highFirst ? stp : tgt
+                else if hs
+                    px := stp
+                else if ht
+                    px := tgt
+        if not na(px)
+            f_book(i, px)
+        else
+            e = array.get(en, i)
+            if f_be(i) and not array.get(bd, i) and s * ((s == 1 ? high : low) - e) >= array.get(rrA, i)
+                array.set(cur, i, e + s * costPx)
+                array.set(bd, i, true)
+            if bar_index - array.get(eb, i) >= f_hold(i)
+                f_book(i, close)
+                array.set(pos, i, 2)   // flat after a time exit: no new entry on this bar
+    // ---- entries ----
+    if array.get(pos, i) == 2
+        array.set(pos, i, 0)
+    else if array.get(pos, i) == 0
+        int side = 0
+        float ext = na
+        float nz = na
+        if i < 60
+            tr = f_tr(i)
+            if zSell and (tr == 0 or (tr == 1 ? dTrend == -1 : t4 == -1))
+                side := -1
+                ext := math.max(high, sellLv)
+                nz := nextSup
+            else if zBuy and (tr == 0 or (tr == 1 ? dTrend == 1 : t4 == 1))
+                side := 1
+                ext := math.min(low, buyLv)
+                nz := nextRes
+        else
+            if tBuy
+                side := 1
+                ext := lo6
+            else if tSell
+                side := -1
+                ext := hi6
+        if side != 0
+            stp = ext - side * 0.1 * atr
+            r = side * (close - stp)
+            if r < 0.3 * atr
+                stp := close - side * 0.3 * atr
+                r := 0.3 * atr
+            ok = r <= 3 * atr
+            rr = r + costPx / 2
+            tp = f_tp(i)
+            tgt = close + side * tp * rr
+            if tp < 0
+                if na(nz)
+                    ok := false
+                else
+                    rz = side * (nz - close) / rr
+                    ok := ok and rz >= 1.0
+                    tgt := close + side * math.min(rz, 5.0) * rr
+            if ok
+                array.set(pos, i, side)
+                array.set(en, i, close)
+                array.set(cur, i, stp)
+                array.set(tg, i, tgt)
+                array.set(rrA, i, rr)
+                array.set(lt, i, f_qty(rr))
+                array.set(eb, i, bar_index)
+                array.set(et, i, time_close)
+                array.set(bd, i, false)
+
+// ---- swing levels ----
+if bar_index >= 2 * piv
+    if high[piv] == ta.highest(high, 2 * piv + 1)
+        array.push(ph, high[piv])
+    if low[piv] == ta.lowest(low, 2 * piv + 1)
+        array.push(pl, low[piv])
+if array.size(ph) > 0
+    for i = array.size(ph) - 1 to 0
+        if close > array.get(ph, i)
+            array.remove(ph, i)
+if array.size(pl) > 0
+    for i = array.size(pl) - 1 to 0
+        if close < array.get(pl, i)
+            array.remove(pl, i)
+while array.size(ph) > keepN
+    array.shift(ph)
+while array.size(pl) > keepN
+    array.shift(pl)
+
+// ---- report ----
+if barstate.islastconfirmedhistory
+    log.info("GRID " + syminfo.ticker + " from " + str.format_time(t0, "yyyy-MM-dd") + " cost " + str.tostring(costPx) + " minlot " + str.tostring(minLot))
+    float[] score = array.new_float(N, -1e9)
+    for i = 0 to N - 1
+        n = array.get(cnt, i * 3) + array.get(cnt, i * 3 + 1) + array.get(cnt, i * 3 + 2)
+        w = array.get(wn, i * 3) + array.get(wn, i * 3 + 1) + array.get(wn, i * 3 + 2)
+        tot = array.get(net, i * 3) + array.get(net, i * 3 + 1) + array.get(net, i * 3 + 2)
+        log.info("G|" + str.tostring(i) + "|" + f_name(i) + "|n=" + str.tostring(n) + "|win=" + str.tostring(n > 0 ? 100.0 * w / n : 0, "#.0") +
+             "|y24=" + str.tostring(array.get(net, i * 3), "#") + "/" + str.tostring(array.get(cnt, i * 3)) +
+             "|y25=" + str.tostring(array.get(net, i * 3 + 1), "#") + "/" + str.tostring(array.get(cnt, i * 3 + 1)) +
+             "|y26=" + str.tostring(array.get(net, i * 3 + 2), "#") + "/" + str.tostring(array.get(cnt, i * 3 + 2)) +
+             "|all=" + str.tostring(tot, "#") + "|dd=" + str.tostring(array.get(dd, i), "#"))
+        good = n >= 40 and array.get(net, i * 3 + 1) > 0 and array.get(net, i * 3 + 2) > 0 and (array.get(cnt, i * 3) < 10 or array.get(net, i * 3) > 0)
+        if good
+            array.set(score, i, tot / math.max(array.get(dd, i), 1.0))
+    var table tb = table.new(position.top_right, 7, 11, bgcolor=color.new(#0b1424, 0), border_width=1, border_color=color.new(#555555, 50))
+    hd = array.from("Setting", "Trades", "Win %", "2024 $", "2025 $", "2026 $", "Max DD $")
+    for c = 0 to 6
+        table.cell(tb, c, 0, array.get(hd, c), text_color=color.white, text_size=size.small)
+    for r = 1 to 10
+        best = array.max(score)
+        if best <= -1e8
+            break
+        i = array.indexof(score, best)
+        array.set(score, i, -1e9)
+        n = array.get(cnt, i * 3) + array.get(cnt, i * 3 + 1) + array.get(cnt, i * 3 + 2)
+        w = array.get(wn, i * 3) + array.get(wn, i * 3 + 1) + array.get(wn, i * 3 + 2)
+        table.cell(tb, 0, r, f_name(i), text_color=color.white, text_size=size.small, text_halign=text.align_left)
+        table.cell(tb, 1, r, str.tostring(n), text_color=color.white, text_size=size.small)
+        table.cell(tb, 2, r, str.tostring(100.0 * w / n, "#.0"), text_color=color.white, text_size=size.small)
+        for k = 0 to 2
+            v = array.get(net, i * 3 + k)
+            table.cell(tb, 3 + k, r, str.tostring(v, "#,##0"), text_color=v >= 0 ? color.lime : color.red, text_size=size.small)
+        table.cell(tb, 6, r, str.tostring(array.get(dd, i), "#,##0"), text_color=color.orange, text_size=size.small)

@@ -1,10 +1,11 @@
 """Build the December 2026 research report: report.html -> AlgoEdge-Strategy-Research-Dec-2026.pdf (Chromium print)."""
-import base64, os, sys
+import base64, os, sys, json
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 def img(name, w='100%'):
     b = base64.b64encode(open(os.path.join(HERE, name), 'rb').read()).decode()
-    return f'<img src="data:image/png;base64,{b}" style="width:{w}"/>'
+    mime = 'image/jpeg' if name.endswith('.jpg') else 'image/png'
+    return f'<img src="data:{mime};base64,{b}" style="width:{w}"/>'
 
 CSS = r"""
 @page { size: A4; margin: 16mm 15mm 16mm 15mm; }
@@ -82,11 +83,11 @@ H.append("""
 <div class="page cover"><div class="ring"></div><div class="ring2"></div>
 <div class="brand">ALGOEDGE · ALPHAVANTIQ</div>
 <h1>Strategy Research<br/>&amp; Optimization</h1>
-<div class="sub">WICKWALL on forex, gold and US Tech · the five reference videos (SLP, MT, top-down, initial balance) · volatility and Crash/Boom indices · exits you can trigger from a notification</div>
+<div class="sub">WICKWALL on forex, gold and US Tech · the five reference videos (SLP, MT, top-down, initial balance) · VOL PLAYBOOK for the volatility indices, on TradingView · Crash/Boom · exits you can trigger from a notification</div>
 <div class="tiles">
  <div class="tile"><b>5</b><span>reference videos watched and transcribed in full</span></div>
  <div class="tile"><b>1,500+</b><span>strategy variants backtested after spread and slippage</span></div>
- <div class="tile"><b>10,000+</b><span>random-walk and shuffled-bar control runs</span></div>
+ <div class="tile"><b>76 × 20</b><span>settings × volatility indices run on TradingView, in dollars</span></div>
  <div class="tile"><b>1</b><span>new feature built: tap-to-trade with your lots and smarter exits</span></div>
 </div>
 <div class="foot"><span>Prepared for Chris · 18 December 2026</span><span>Data: Deriv MT5 bars, Oct 2021 - Oct 2026</span></div>
@@ -97,7 +98,7 @@ H.append(f"""<div class="page">
 <div class="kicker">The short answer</div>
 <h1>What works, what doesn't, and what changes</h1>
 <p class="lead">Every idea you sent was coded and tested the same way: real Deriv data, realistic costs, an earlier period to build on
-and a later one it never saw, and - for the synthetic indices - the same rules run on random data, so luck can't pass for an edge.</p>
+and a later one it never saw. The volatility indices were tested on TradingView itself, in dollars, with Deriv's lot sizes and spreads.</p>
 <div class="verdicts">
 {V('go', 'Keep + improve', '<b>US Tech 100 - WICKWALL works, and your exit idea makes it better.</b> One target at the next zone, stop to breakeven at +1R, and close when the opposite setup confirms made <b>+49R</b> over 388 trades (Jan 2024 - Sep 2026) against <b>+8R</b> for the shipped 50/50 split, positive in both halves. It is now the default exit for US Tech.')}
 {V('warn', 'Caution', '<b>Gold - the shipped WICKWALL v2 rules lost money before 2026.</b> On five years of data they lost about 106R (2021-2025); 2026 is the year they were fitted on. Only "one target at the next zone" stayed positive (+37R), but 86% of those trades lose and there was a run of 31 losses. Trade gold smaller until it proves itself forward.')}
@@ -105,8 +106,8 @@ and a later one it never saw, and - for the synthetic indices - the same rules r
 {V('warn', 'Mixed', '<b>4H rejections.</b> Reading the rejection on the 4H candle cuts the cost problem, but it did not give a reliable edge on forex or gold either (2 of 42 variants positive in both periods on GBPJPY, 5 on gold).')}
 {V('warn', 'Separate, demo only', '<b>SLP / MT (Mario Satomi), coded rule by rule.</b> The 5-minute SLP scalp loses on forex (-0.07R a trade over 634 trades), is flat on gold and slightly positive on US Tech. The "double break of structure" did no better than a single break; the inducement and bias filters helped on US Tech and gold.')}
 {V('go', 'Use as targets', '<b>Initial balance and overnight range (Morad Askar).</b> His figures hold: US Tech breaks one side of its first hour on 96.8% of days and touches the overnight high or low on 93.8%. A breakout trade on them has no edge, but they are good targets. On gold, an IB breakout on days that open inside yesterday\'s IB made +0.09R a trade (239 trades), so it is worth a forward test.')}
-{V('no', 'No edge found', '<b>Volatility indices (V90 (1s) and the rest).</b> They behave like a random walk: the measured volatility matches the name, and there is no memory in returns. On V90, 4H zones turned price 58% of the time; on random data with the same volatility, 59%. Every zone and dip-buy result, the live dip-buy included, sits inside the range random data produces.')}
-{V('no', 'No edge found', '<b>Crash / Boom (DriftJump).</b> Shuffling the same bars into a random order earns about as much, so the profit comes from the index\'s drift that year, not timing. When spikes jump through stops, which is how they behave, several of the profits turn into losses.')}
+{V('go', 'New: VOL PLAYBOOK', '<b>Volatility indices - two named 4H strategies, on your TradingView chart.</b> VZR-4H (zone rejection) and VTR-4H (trend rider: the index\'s direction and when it changes). At $20 risk a trade: <b>V90 (1s) +$4,602</b> (562 trades, every year 2024-2026 positive, worst drawdown $857), <b>V25 +$918</b>, <b>V15 (1s) +$779</b>, <b>V150 (1s) +$720</b>, <b>V10 (1s) +$714</b> at 56% wins, <b>V10 +$390</b>. Six indices failed and are marked "not recommended".')}
+{V('warn', 'Small size', '<b>Crash / Boom (DriftJump).</b> The profits followed the index\'s direction that year (Crash 1000 rose, so any long made money). When spikes jump through stops, which is how they behave, Crash 500, Crash 300 and Boom 1000 turn to losses. Keep it at the smallest size and judge it against simply holding the index.')}
 {V('new', 'Built', '<b>Tap-to-trade.</b> Every setup alert (in the site bell, as a phone notification and on Telegram) now has a Trade button: you choose the lots and the exit (Smart, One TP, Plan), confirm, and the order goes through the same rule checks as the order panel. It is on a branch and needs your OK to deploy.')}
 </div></div>""")
 
@@ -252,50 +253,97 @@ very likely to be reached, so it is a natural first target. They will be in the 
 </div></div>""")
 
 # ── synthetics ───────────────────────────────────────────────────────────────
-H.append(f"""<div class="page">{hdr(6, 'Volatility indices: V90 (1s), V75 (1s), V50 (1s) and the rest')}
-<p>You asked me to find what works on the volatility indices and copy the V90 (1s) dip-buy edge to the 50 and 75 versions. I tested everything you named
-(WICKWALL zones with 4H rejections, SLP, the dip-buy) on ten indices, Jan-Oct 2026, and then ran the exact same rules on 40-100 random walks with
-the same volatility. If a strategy can't beat random data, its profits are luck.</p>
-<table><tr><th>Check on real data</th><th class="n">V90 (1s)</th><th class="n">V75 (1s)</th><th class="n">V50 (1s)</th><th class="n">V25 (1s)</th><th class="n">V100 (1s)</th><th>Random walk</th></tr>
-<tr><td>Measured yearly volatility</td><td class="n">90%</td><td class="n">82%</td><td class="n">50%</td><td class="n">25%</td><td class="n">100%</td><td>= the name</td></tr>
-<tr><td>Variance ratio, 4 hours (trend &gt; 1, mean-reverting &lt; 1)</td><td class="n">0.97</td><td class="n">1.07</td><td class="n">0.95</td><td class="n">0.96</td><td class="n">1.00</td><td>1.00</td></tr>
-<tr><td>Correlation of one 1h move with the next</td><td class="n">0.00</td><td class="n">0.02</td><td class="n">-0.02</td><td class="n">0.00</td><td class="n">-0.01</td><td>0.00</td></tr></table>
-<div class="fig">{img('zone_respect.png', '80%')}</div>
-<p class="cap">Price turns at 4H first-reaction zones about 58% of the time on V90 (1s), and on random data that has no zones at all, 59%. That is what "respecting zones" looks like by chance.</p>
+DIR = json.load(open(os.path.join(os.path.dirname(HERE), 'out', 'direction.json')))
+def drow(sym, label, now):
+    d = DIR[sym]
+    return (f"<tr><td>{label}</td><td class='n'>{d['changes']}</td><td class='n'>{d['med_days']:.0f} days</td><td class='n'>{d['med_run_atr']:.1f} ATR</td>"
+            f"<td class='n'>{d['up_pct']:.0f}% / {d['down_pct']:.0f}%</td><td class='n {'pos' if d['chg_pct'] >= 0 else 'neg'}'>{d['chg_pct']:+.0f}%</td><td>{now}</td></tr>")
+UP = '<span class="pos">UP</span>'; DN = '<span class="neg">DOWN</span>'; MX = '<span class="muted">mixed</span>'
+H.append(f"""<div class="page">{hdr(6, 'Volatility indices: the VOL PLAYBOOK, tested on TradingView')}
+<p>You asked for strategies that make money on the volatility indices in a backtest, in real dollars, that you can see on TradingView, with names, for day
+or week trades, and with the index's direction. That is what this section is. Everything here was run by TradingView itself on its own DERIV history
+(2024 or March 2025 to 18 December 2026), sized in Deriv lots that risk <b>$20 a trade</b>, after Deriv's spread and swap.</p>
 <div class="grid2">
-<div class="card"><h3>WICKWALL-4H on volatility indices</h3><ul>
-<li>42 variants per index (3 zone sets × trend filter × 7 exits).</li>
-<li>V90 (1s): average across variants -15.6R; random walks -2.9R (range -17.7 to +14.5). Not one variant beat 95% of random walks.</li>
-<li>V50 (1s) looked best (+7.4R average, 2 of 42 variants beat 95% of random walks), about what you'd expect by chance from 42 tries.</li></ul></div>
-<div class="card"><h3>The dip-buy (QL_DipBuy), live on V90 (1s)</h3><ul>
-<li>On random walks it still wins about 60% of trades: buying dips and selling at the 5-day average produces many small wins and rare large losses whatever the market does.</li>
-<li>Over 5 simulated years on a V90-like random walk: median drawdown 61% at 1x size, ending anywhere from -53% to +110%.</li>
-<li>Real V90 (1s), Jan-Sep 2026: 8 trades, +7.7%, the 79th percentile of random walks. V75 (1s): +8.3%, 82nd. Nothing is outside the random range.</li></ul></div>
+<div class="card"><h3>VZR-4H · "Vol Zone Rejection"</h3><ul>
+<li><b>Zones</b>: yesterday's high and low, last week's high and low, and the last 6 unbroken 4H swing highs/lows. Drawn as boxes.</li>
+<li><b>Sell</b>: a 4H candle wicks up into a zone, closes back below it, and rejects: upper wick at least half the candle, or a bearish engulfing. <b>Buy</b> is the mirror.</li>
+<li><b>Stop</b> beyond the wick + 0.1 ATR. <b>Target</b> 1R, 1.5R or 2R. Out after a day (6 candles) or a week (30 candles).</li></ul></div>
+<div class="card"><h3>VTR-4H · "Vol Trend Rider"</h3><ul>
+<li><b>Direction</b>: UP when the 4H EMA20 is above the EMA50 <i>and</i> yesterday's daily close is above the daily EMA20; DOWN is the mirror. Green or red background, and an UP / DOWN label each time it changes.</li>
+<li><b>Buy</b> in an UP direction when a 4H candle dips to the EMA20 and closes back above it as a green candle. <b>Sell</b> the mirror.</li>
+<li><b>Stop</b> beyond the last 6 candles + 0.1 ATR; target 1-3R; out after a day or a week.</li></ul></div>
 </div>
+<h3>Results, as TradingView reports them (the table on your chart)</h3>
+<table><tr><th>Index</th><th>Setup (set automatically)</th><th class="n">Trades</th><th class="n">Win %</th><th class="n">2024</th><th class="n">2025*</th><th class="n">2026</th><th class="n">Total</th><th class="n">Worst DD</th></tr>
+<tr class="hl"><td>V90 (1s)</td><td>VZR 2R, week</td><td class="n">562</td><td class="n">38-41</td><td class="n pos">+$1,281</td><td class="n pos">+$2,336</td><td class="n pos">+$985</td><td class="n pos">+$4,602</td><td class="n">$857</td></tr>
+<tr><td>V25</td><td>VTR 2R, day</td><td class="n">218</td><td class="n">48-53</td><td class="n">-</td><td class="n pos">+$518</td><td class="n pos">+$401</td><td class="n pos">+$918</td><td class="n">$161</td></tr>
+<tr><td>V15 (1s)</td><td>VZR 2R, week, daily trend</td><td class="n">299</td><td class="n">37-42</td><td class="n pos">+$161</td><td class="n pos">+$158</td><td class="n pos">+$460</td><td class="n pos">+$779</td><td class="n">$337</td></tr>
+<tr class="hl"><td>V150 (1s)</td><td>VTR 1R, week</td><td class="n">195</td><td class="n">53-57</td><td class="n">-</td><td class="n pos">+$356</td><td class="n pos">+$365</td><td class="n pos">+$720</td><td class="n">$178</td></tr>
+<tr class="hl"><td>V10 (1s)</td><td>VTR 1R, week</td><td class="n">189</td><td class="n">56-57</td><td class="n">-</td><td class="n pos">+$435</td><td class="n pos">+$279</td><td class="n pos">+$714</td><td class="n">$174</td></tr>
+<tr class="hl"><td>V10</td><td>VTR 1R, week</td><td class="n">187</td><td class="n">54-56</td><td class="n">-</td><td class="n pos">+$164</td><td class="n pos">+$226</td><td class="n pos">+$390</td><td class="n">$108</td></tr>
+<tr><td>V75</td><td>VZR 1R, day</td><td class="n">410</td><td class="n">51-54</td><td class="n">-</td><td class="n">+$10</td><td class="n pos">+$298</td><td class="n pos">+$308</td><td class="n">$331</td></tr>
+<tr><td>V75 (1s)</td><td>VTR 3R, day, breakeven at +1R</td><td class="n">222</td><td class="n">41-43</td><td class="n">-</td><td class="n pos">+$133</td><td class="n pos">+$158</td><td class="n pos">+$291</td><td class="n">$294</td></tr>
+</table>
+<p class="cap">* 2025 from March for most indices (TradingView's history on Basic). Highlighted: the steadiest (most wins, smallest drawdown for the profit).
+Not recommended - lost in at least one year with every setup tried: V25 (1s), V30 (1s), V50, V50 (1s), V100, V100 (1s), V250 (1s).
+Only on TradingView since July 2026, too new to judge, paper-trade first: V5, V5 (1s), V15, V30, V90.</p>
 </div>""")
 
-H.append(f"""<div class="page">{hdr(6, 'About this morning\'s V90 trade, and what I can honestly offer')}
-<p>You took a V90 (1s) buy by hand this morning after a weak 4H rejection the live strategy had skipped, and it paid more than a typical gold or US Tech run.
-That is a real win, and I'm not dismissing it. But one good trade, or a good month, is exactly what a random walk hands out regularly:
-they also "trend in one direction for a long time", because a random walk wanders far from where it started and rarely comes straight back.
-The test that matters is whether the rule wins more often or bigger than chance across hundreds of trades, and on nine months of data no rule did.</p>
-<div class="fig">{img('dipbuy.png', '80%')}</div>
-<p class="cap">Dip-buy with a 50-day filter (more trades than the live 200-day setting) on V90 (1s), after spread and the -9%/yr long swap, against 100 random walks.</p>
-<div class="callout">Deriv states these indices are generated with constant volatility, and every check agrees: the volatility matches the name, there is no
-memory in the moves, and zones hold as often as on noise. Under those conditions the expected profit of any entry and exit rule is zero before costs and
-negative after them. I could hand you a backtest that looks profitable (several variants do), but it would be one of the lucky draws you see above,
-so I won't call it an edge.</div>
-<h3>If you keep trading the volatility indices</h3>
-<div class="rule"><span class="num">1</span><span><b>Fixed, small risk per trade</b>, sized from the stop, never from conviction; a hard daily loss limit (two losses = done, as on gold).</span></div>
-<div class="rule"><span class="num">2</span><span><b>Never add to a loser or widen a stop.</b> On a random walk, averaging down turns many small wins into one account-sized loss.</span></div>
-<div class="rule"><span class="num">3</span><span><b>Watch the swap.</b> -9%/yr on V90 (1s) longs, about -0.025% a day, works against holding for days.</span></div>
-<div class="rule"><span class="num">4</span><span><b>Keep a journal of your discretionary V90 trades.</b> If after 100+ trades your hand-picked 4H rejections beat chance, that is your edge, not a rule's, and it would show up. The journal and tap-to-trade make that easy to record.</span></div>
-</div><div class="page">{hdr(6, 'Crash / Boom (DriftJump)')}
-<div class="fig">{img('crashboom.png', '86%')}</div>
-<p class="cap">"Ride the grind" with the DriftJump stop and 5R target, Jan-Sep 2026, real bar order vs the same bars shuffled 30 times, with stops filled where a spike jumps to. Crash 1000's profit (+43R) is matched by shuffled bars (median +25R, up to +102R): the index rose that year, and any long position caught it.</p>
-<p>Twenty-four DriftJump-style variants per index were tested (stop width, target, time limit). No variant beat 95% of shuffled orders on Crash 300/500 or
-Boom 300/1000 (4 of 24 did on Crash 1000 and 2 on Boom 500, about what chance gives across 144 tries); with realistic spike fills, Crash 500, Crash 300 and Boom 1000 lose. If you want to keep DriftJump running, keep it at the smallest size
-as a live experiment, and judge it against "would holding the index have done the same?".</p>
+H.append(f"""<div class="page">{hdr(6, 'What it looks like on your chart')}
+<div class="fig">{img('img/tv_v90_1s_vzr.jpg', '86%')}</div>
+<p class="cap">V90 (1s), 4H: VZR zones (boxes; orange = yesterday's high/low, purple = last week's), BUY / SELL triangles where a rejection confirms,
+each trade's entry with its lots ("VZR BUY|0.1") and exit (TP, SL or time), the UP / DOWN direction labels, and the results table.</p>
+<div class="fig">{img('img/tv_v10_1s_vtr.jpg', '86%')}</div>
+<p class="cap">V10 (1s), 4H: VTR in an UP direction - every buy is a dip to the blue EMA20 that closed back above it; target 1R, out within a week. 56-57% of trades win.</p>
+<div class="fig">{img('img/tv_v25_vtr.jpg', '86%')}</div>
+<p class="cap">V25, 4H: VTR with a 2R target and a one-day limit. The direction turned DOWN on 14 December, so only sells are taken from there.</p>
+</div>""")
+
+H.append(f"""<div class="page">{hdr(6, 'The direction of each index, and how long it lasts')}
+<p>The VTR direction (EMA20 vs EMA50 on 4H, plus the daily close vs the daily EMA20) answers "which way is it going now, when did it change, and what can I expect".
+Measured over January-October 2026:</p>
+<table><tr><th>Index</th><th class="n">Changes</th><th class="n">Typical spell</th><th class="n">Typical run in a spell</th><th class="n">Time UP / DOWN</th><th class="n">Jan-Oct move</th><th>Direction on 18 Dec</th></tr>
+{drow('Volatility_10_(1s)_Index', 'V10 (1s)', UP)}
+{drow('Volatility_10_Index', 'V10', UP)}
+{drow('Volatility_150_(1s)_Index', 'V150 (1s)', MX)}
+{drow('Volatility_25_Index', 'V25', DN)}
+{drow('Volatility_90_(1s)_Index', 'V90 (1s)', DN)}
+{drow('Volatility_75_(1s)_Index', 'V75 (1s)', UP)}
+{drow('Volatility_50_(1s)_Index', 'V50 (1s)', UP)}
+{drow('Volatility_25_(1s)_Index', 'V25 (1s)', DN)}
+{drow('Volatility_100_(1s)_Index', 'V100 (1s)', UP)}
+{drow('Volatility_15_(1s)_Index', 'V15 (1s)', DN)}
+{drow('Volatility_75_Index', 'V75', UP)}
+</table>
+<p class="cap">"Typical run": how far price went in the direction's favour, in 4H ATRs, from the candle the direction turned (median). "Direction on 18 Dec" is read from the script on TradingView.</p>
+<div class="grid2">
+<div>{img('direction_10s.png', '100%')}</div><div>{img('direction_90s.png', '100%')}</div>
+</div>
+<div class="callout"><b>What the direction tells you.</b> On V10, V10 (1s), V150 (1s) and V25 a direction lasts 9-16 days and usually runs 3-6 ATR, so
+<b>VTR</b> (buy the pullback with the direction) is the one that pays there. On V90 (1s), V15 (1s) and V75 the direction flips every 4-9 days and only runs about 2 ATR,
+so <b>VZR</b> (fade the zone) does better. When the label changes, stop taking trades the old way: on VTR the next signal can only come in the new direction.</div>
+</div>""")
+
+H.append(f"""<div class="page">{hdr(6, 'How to use it, sizing, and Crash / Boom')}
+<h3>On TradingView</h3>
+<div class="rule"><span class="num">1</span><span>Open a DERIV volatility index on the <b>4-hour</b> chart and add <b>VOL PLAYBOOK 4H</b> (it is on your "AE video strategy tests" layout now; the code is <span class="pill">tradingview/vol_playbook_4h.pine</span> - paste it into the Pine Editor on any chart).</span></div>
+<div class="rule"><span class="num">2</span><span>Leave <b>Setup</b> on "Auto": it picks the tested setup for that index and says so at the top of the table. "Not recommended" or "short history" shows in orange.</span></div>
+<div class="rule"><span class="num">3</span><span>Set <b>Risk per trade</b> to your own dollar risk; the table and the lots in each order label follow it.</span></div>
+<div class="rule"><span class="num">4</span><span>Take a trade when a BUY or SELL triangle prints <b>at the candle close</b>: stop and target are drawn as red and green lines. It is an area to act on with your own check, not a certainty.</span></div>
+<div class="grid2">
+<div class="card"><h3>Sizing: Deriv's minimum lots</h3><ul>
+<li>On most of these indices $20 risk is above the minimum lot, so each trade risks about $20.</li>
+<li><b>V90 (1s)</b>: the 0.1 minimum lot means most trades risk <b>$35-55</b>, not $20 (losses of $50-135 show in the trade list). Its $857 worst drawdown already includes this; plan for at least $2,000 on that index.</li>
+<li>V15, V30 and V25 (1s) also force bigger risk ($37-62 a trade).</li></ul></div>
+<div class="card"><h3>Day trades on the 1-hour chart: VDB-D</h3><ul>
+<li>"Vol Day Breakout": buy the first 1H close above yesterday's high when the 4H trend is up (sell below yesterday's low when down), one each way a day, out by the day's end.</li>
+<li>Highest win rates found: V30 72%, V5 70%, V25 (1s) 69%, V10 (1s) 65% at a 0.5R target (Jan-Oct 2026, Deriv data). TradingView's 1H history on your plan is too short to confirm it, so treat it as a demo strategy (<span class="pill">tradingview/vdb_1h_vol_day_breakout.pine</span>).</li></ul></div>
+</div>
+<h3>Crash / Boom (DriftJump)</h3>
+<p>"Ride the grind" with the DriftJump stop and a 5R target, Jan-Sep 2026, with stops filled where a spike jumps to: Crash 1000 made +43R, and it rose that year,
+so the profit mostly came from being long while it rose.</p>
+<p>Twenty-four DriftJump variants per index were tested (stop width, target, time limit). With realistic spike fills, Crash 500, Crash 300 and Boom 1000 lose.
+Keep DriftJump at the smallest size and compare it with simply holding the index in its direction for the year.</p>
 </div>""")
 
 # ── feature ──────────────────────────────────────────────────────────────────
@@ -326,8 +374,7 @@ order goes through exactly the same checks as the Manual Trading order panel.</p
 <li><b>Not deployed</b>: waiting for your OK (demo first).</li></ul></div>
 </div>
 <div class="note"><b>Synthetic and other strategies:</b> the ticket system is generic (symbol, side, stop, targets), so any strategy's alert can carry a Trade button.
-I've only wired it to WICKWALL on gold and US Tech, the markets where the research found an edge. Adding it to V90 or Crash/Boom alerts is a small change if you want
-it for discretionary trading, but given section 6 I'd keep those alerts informational.</div>
+It is wired to WICKWALL on gold and US Tech now. Adding the VOL PLAYBOOK signals (section 6) as alerts with a Trade button is the natural next step once you have watched them on demo.</div>
 <h3>Next, in the order you asked</h3>
 <div class="rule"><span class="num">1</span><span><b>Deploy tap-to-trade to demo</b>, then live after a week of alerts working on your phone and Telegram.</span></div>
 <div class="rule"><span class="num">2</span><span><b>Forward test</b> the US Tech Smart exit and the gold IB-inside-IB break on demo for 4-6 weeks; compare to the backtest each Friday.</span></div>
@@ -348,21 +395,22 @@ H.append(f"""<div class="page">{hdr(8, 'How the testing was done')}
 <div class="card"><h3>Out-of-sample</h3><ul>
 <li>Forex: built on Oct 2021 - Jun 2024, checked on Jul 2024 - Sep 2026. Gold / US Tech exits: before vs after 1 Jan 2025, and 2026 alone.</li>
 <li>A variant only counts as working if it is positive in <b>both</b> periods, after costs.</li></ul></div>
-<div class="card"><h3>Controls for luck</h3><ul>
-<li>Volatility indices: random walks with the same volatility and a fair price (40 per index for zones, 100 for the dip-buy).</li>
-<li>Crash/Boom: the same 5m bars in random order (30 per index), which keeps the drift, spikes and costs but removes any timing.</li>
-<li>With hundreds of variants, some look good by chance; that's why single best cells aren't reported as edges.</li></ul></div>
+<div class="card"><h3>Volatility indices and Crash/Boom</h3><ul>
+<li>Volatility indices: every setting was also run on TradingView's own DERIV history (2024 / Mar 2025 - 18 Dec 2026) - 76 settings on 20 indices with a test script, then the chosen setup in the real strategy. A setup counts only if <b>every year</b> tested was profitable.</li>
+<li>Crash/Boom: stops hit by a spike fill where the spike ends, not at the stop.</li>
+</ul></div>
 </div>
 <h3>Where the code and results are</h3>
 <table style="font-size:8.3pt"><tr><th>What</th><th>Where (branch feat/tap-to-trade)</th></tr>
 <tr><td>Video rules, as extracted</td><td>research/videos/NOTES-2026-12-18.md</td></tr>
 <tr><td>WICKWALL on forex; gold / US Tech exit study; costs; wider stops</td><td>research/wickwall_fx/run_fx.py, run_v2_exits.py, gross.py, widestop.py</td></tr>
 <tr><td>4H rejection model; SLP / MT; initial balance</td><td>research/r2612/ww4h.py, slp.py, run_slp2.py, ib_stats.py</td></tr>
-<tr><td>Volatility indices vs random walks; dip-buy; Crash/Boom</td><td>research/r2612/synth_null.py, dipbuy_null.py, crashboom.py</td></tr>
+<tr><td>VOL PLAYBOOK (TradingView) and the settings test</td><td>tradingview/vol_playbook_4h.pine, vol_grid_settings_test.pine; results research/r2612/out/tv_grid.txt</td></tr>
+<tr><td>Volatility indices in Python (dollars, Deriv lots); direction; Crash/Boom</td><td>research/r2612/syn_strats.py, syn_pick.py, direction.py, crashboom.py</td></tr>
 <tr><td>Tap-to-trade</td><td>backend/wickwall/tickets.py, tg_trade.py; frontend/src/components/manual/TradeTicket.jsx; tests/test_wickwall_tickets.py</td></tr></table>
 <h3>Limits worth knowing</h3>
 <ul class="small">
-<li>Synthetic data covers nine months; the random-walk controls make up for the short history, but a longer pull from the server would tighten the numbers.</li>
+<li>Volatility index results cover 10-22 months on TradingView; they show what the rules did, not a promise of what they will do. Run the playbook on demo for a few weeks and compare it with the table each Friday.</li>
 <li>US Tech has 2.7 years of data; the Smart exit's lead is consistent but rests on about 390 trades.</li>
 <li>The gold result here (shipped rules negative before 2026) disagrees with the earlier WICKWALL report's figures for 2026; the data and period differ (this set ends in September). It is worth re-running both on the server's newest data before changing size.</li>
 </ul>

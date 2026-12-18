@@ -1,0 +1,163 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// VDB-D · Vol Day Breakout (AlgoEdge, Dec 2026) - day trades on a DERIV volatility index, on the 1-hour chart.
+// Same rules as research/r2612/syn_strats.py (vdb_signals + simulate, day exit).
+// BUY the first 1H close above yesterday's high while the last closed 4H candle is above its EMA50 (SELL mirrored,
+// below yesterday's low). One buy and one sell at most per day. Stop: the lower of yesterday's low and the last 5 lows
+// (i.e. beyond the breakout's base) - 0.1 ATR, 0.3-3 ATR; target a multiple of the risk; out at the day's close.
+//@version=6
+strategy("VDB-D · Vol Day Breakout", shorttitle="VDB-D", overlay=true, initial_capital=100000, currency=currency.USD,
+     process_orders_on_close=true, pyramiding=0, margin_long=0.1, margin_short=0.1)
+tpR     = input.float(1.0, "Target, R multiple", minval=0.25, step=0.25)
+beR     = input.float(0.0, "Breakeven once +R (0 = off)", minval=0, step=0.5)
+riskUsd = input.float(20.0, "Risk per trade ($)", minval=1)
+costIn  = input.float(0.0, "Round-trip spread (price units), other symbols", minval=0)
+minLotIn  = input.float(0.1, "Minimum lot, other symbols", minval=0.001)
+lotStepIn = input.float(0.01, "Lot step, other symbols", minval=0.001)
+// Deriv contract specs (round-trip spread in price, minimum lot, lot step), from the platform's MT5 symbol data
+useSpec = input.bool(true, "Use this symbol's Deriv spread and lot sizes")
+f_spec() =>
+    switch syminfo.ticker
+        "VOLATILITY_10_1S_INDEX" => array.from(0.377, 0.5, 0.01)
+        "VOLATILITY_10_INDEX" => array.from(0.2015, 0.5, 0.01)
+        "VOLATILITY_15_1S_INDEX" => array.from(0.7423, 0.2, 0.01)
+        "VOLATILITY_15_INDEX" => array.from(5.7759, 0.1, 0.01)
+        "VOLATILITY_25_1S_INDEX" => array.from(80.99, 0.005, 0.001)
+        "VOLATILITY_25_INDEX" => array.from(0.2808, 0.5, 0.01)
+        "VOLATILITY_30_1S_INDEX" => array.from(0.949, 0.2, 0.01)
+        "VOLATILITY_30_INDEX" => array.from(13.4953, 0.05, 0.01)
+        "VOLATILITY_50_1S_INDEX" => array.from(58.682, 0.005, 0.001)
+        "VOLATILITY_50_INDEX" => array.from(0.0208, 4.0, 0.01)
+        "VOLATILITY_75_1S_INDEX" => array.from(1.378, 0.05, 0.001)
+        "VOLATILITY_75_INDEX" => array.from(14.638, 0.01, 0.001)
+        "VOLATILITY_90_1S_INDEX" => array.from(4.1873, 0.1, 0.01)
+        "VOLATILITY_90_INDEX" => array.from(61.6798, 0.05, 0.01)
+        "VOLATILITY_100_1S_INDEX" => array.from(0.455, 1.0, 0.01)
+        "VOLATILITY_100_INDEX" => array.from(0.299, 1.0, 0.01)
+        "VOLATILITY_150_1S_INDEX" => array.from(0.065, 1.0, 0.001)
+        "VOLATILITY_250_1S_INDEX" => array.from(0.00468, 10.0, 0.001)
+        "VOLATILITY_5_1S_INDEX" => array.from(1.846, 0.05, 0.01)
+        "VOLATILITY_5_INDEX" => array.from(1.82, 0.05, 0.01)
+        => array.from(-1.0, -1.0, -1.0)
+spec = f_spec()
+known = array.get(spec, 0) >= 0
+costPx  = useSpec and known ? array.get(spec, 0) : costIn
+minLot  = useSpec and known ? array.get(spec, 1) : minLotIn
+lotStep = useSpec and known ? array.get(spec, 2) : lotStepIn
+// lots that risk riskUsd over the stop, rounded down to the step, never below the broker's minimum
+f_qty(rr) => math.max(minLot, math.floor(riskUsd / rr / lotStep) * lotStep)
+// TradingView can only fill whole multiples of the symbol's minimum contract, which on some DERIV symbols is larger
+// than Deriv's MT5 minimum lot; the order then trades TradingView's minimum and the table rescales the result to
+// the Deriv lot size carried in the order comment ("VZR SELL|0.025").
+f_tvqty(q) => math.max(syminfo.mincontract, math.ceil(q / syminfo.mincontract) * syminfo.mincontract)
+atr = ta.rma(ta.tr(true), 14)
+pdh = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_on)
+pdl = request.security(syminfo.tickerid, "D", low[1], lookahead=barmerge.lookahead_on)
+c4 = request.security(syminfo.tickerid, "240", close[1], lookahead=barmerge.lookahead_on)
+e4 = request.security(syminfo.tickerid, "240", ta.ema(close, 50)[1], lookahead=barmerge.lookahead_on)
+tr4 = math.sign(c4 - e4)
+newDay = ta.change(time("D")) != 0
+var bool didB = false
+var bool didS = false
+if newDay
+    didB := false
+    didS := false
+lastBar = time_close >= time_close("D")
+buySig = tr4 == 1 and close > pdh and close[1] <= pdh and not didB and not lastBar
+sellSig = tr4 == -1 and close < pdl and close[1] >= pdl and not didS and not lastBar
+var float stopPx = na
+var float tgtPx = na
+var float entryPx = na
+var float rrPx = na
+var int entryBar = na
+var bool beDone = false
+f_try(s) =>
+    ext = s == 1 ? math.max(pdl, ta.lowest(low, 5)) : math.min(pdh, ta.highest(high, 5))
+    stp = ext - s * 0.1 * atr
+    r = s * (close - stp)
+    if r < 0.3 * atr
+        stp := close - s * 0.3 * atr
+        r := 0.3 * atr
+    rr = r + costPx / 2
+    [r <= 3 * atr, stp, close + s * tpR * rr, rr]
+[okB, stB, tgB, rrB] = f_try(1)
+[okS, stS, tgS, rrS] = f_try(-1)
+if buySig
+    didB := true
+if sellSig
+    didS := true
+if strategy.position_size == 0 and barstate.isconfirmed
+    if buySig and okB
+        strategy.entry("VDB B", strategy.long, qty=f_tvqty(f_qty(rrB)), comment="VDB BUY|" + str.tostring(f_qty(rrB)))
+        stopPx := stB
+        tgtPx := tgB
+        entryPx := close
+        rrPx := rrB
+        entryBar := bar_index
+        beDone := false
+    else if sellSig and okS
+        strategy.entry("VDB S", strategy.short, qty=f_tvqty(f_qty(rrS)), comment="VDB SELL|" + str.tostring(f_qty(rrS)))
+        stopPx := stS
+        tgtPx := tgS
+        entryPx := close
+        rrPx := rrS
+        entryBar := bar_index
+        beDone := false
+if strategy.position_size != 0
+    sd = strategy.position_size > 0 ? 1 : -1
+    if beR > 0 and not beDone and bar_index > entryBar and sd * ((sd == 1 ? high : low) - entryPx) >= beR * rrPx
+        stopPx := entryPx + sd * costPx
+        beDone := true
+    strategy.exit("x", stop=stopPx, limit=tgtPx, comment_loss=beDone ? "BE" : "SL", comment_profit="TP")
+    if time_close >= time_close("D") and bar_index >= entryBar
+        strategy.close_all(comment="day end")
+plot(pdh, "Prev day high", color=color.new(#f47230, 0), style=plot.style_stepline)
+plot(pdl, "Prev day low", color=color.new(#f47230, 0), style=plot.style_stepline)
+plotshape(buySig, "VDB buy", shape.triangleup, location.belowbar, color.new(#008a17, 0), size=size.tiny, text="VDB")
+plotshape(sellSig, "VDB sell", shape.triangledown, location.abovebar, color.new(#ec4647, 0), size=size.tiny, text="VDB")
+plot(strategy.position_size != 0 ? stopPx : na, "Stop", color=color.new(#ec4647, 0), style=plot.style_linebr)
+plot(strategy.position_size != 0 ? tgtPx : na, "Target", color=color.new(#00b894, 0), style=plot.style_linebr)
+
+// ---- results by year in Deriv lots, after the spread: this table is the result to read. TradingView's own report
+// trades its minimum contract on some symbols and does not charge the spread, so it can differ. ----
+if (barstate.islastconfirmedhistory or barstate.islast)
+    var table tb = table.new(position.bottom_right, 5, 6, bgcolor=color.new(#0b1424, 10), border_width=1, border_color=color.new(#555555, 50))
+    yrs = array.from(2024, 2025, 2026)
+    float eq = 0.0
+    float peak = 0.0
+    float dd = 0.0
+    float[] net = array.new_float(3, 0.0)
+    int[] cnt = array.new_int(3, 0)
+    int[] win = array.new_int(3, 0)
+    for i = 0 to math.max(strategy.closedtrades - 1, 0)
+        if strategy.closedtrades == 0
+            break
+        parts = str.split(strategy.closedtrades.entry_comment(i), "|")
+        tvq = math.abs(strategy.closedtrades.size(i))
+        lots = array.size(parts) > 1 ? str.tonumber(array.get(parts, 1)) : tvq
+        p = strategy.closedtrades.profit(i) / tvq * lots - costPx * lots
+        eq += p
+        peak := math.max(peak, eq)
+        dd := math.max(dd, peak - eq)
+        y = year(strategy.closedtrades.exit_time(i))
+        k = array.indexof(yrs, y)
+        if k >= 0
+            array.set(net, k, array.get(net, k) + p)
+            array.set(cnt, k, array.get(cnt, k) + 1)
+            if p > 0
+                array.set(win, k, array.get(win, k) + 1)
+    hd = array.from("Year", "Trades", "Win %", "Net $", "Max DD $")
+    for c = 0 to 4
+        table.cell(tb, c, 0, array.get(hd, c), text_color=color.white, text_size=size.small)
+    for r = 0 to 2
+        n = array.get(cnt, r)
+        table.cell(tb, 0, r + 1, str.tostring(array.get(yrs, r)), text_color=color.white, text_size=size.small)
+        table.cell(tb, 1, r + 1, str.tostring(n), text_color=color.white, text_size=size.small)
+        table.cell(tb, 2, r + 1, n > 0 ? str.tostring(100.0 * array.get(win, r) / n, "#.0") : "-", text_color=color.white, text_size=size.small)
+        v = array.get(net, r)
+        table.cell(tb, 3, r + 1, str.tostring(v, "#,##0"), text_color=v >= 0 ? color.lime : color.red, text_size=size.small)
+    table.cell(tb, 0, 4, "All", text_color=color.white, text_size=size.small)
+    table.cell(tb, 1, 4, str.tostring(strategy.closedtrades), text_color=color.white, text_size=size.small)
+    table.cell(tb, 3, 4, str.tostring(eq, "#,##0"), text_color=eq >= 0 ? color.lime : color.red, text_size=size.small)
+    table.cell(tb, 4, 4, str.tostring(dd, "#,##0"), text_color=color.orange, text_size=size.small)
+    table.cell(tb, 0, 5, syminfo.ticker + " · cost " + str.tostring(costPx) + " · min lot " + str.tostring(minLot), text_color=color.gray, text_size=size.tiny)
+    table.merge_cells(tb, 0, 5, 4, 5)
