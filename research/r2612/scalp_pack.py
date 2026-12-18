@@ -15,7 +15,7 @@ for f in sorted(glob.glob(os.path.join(D, '*.json'))):
         if k.startswith('best') and k.endswith('medium') or k.startswith('default|500|medium') or k.startswith('best|500|low'):
             e += [v.get('wk'), v.get('mo'), v.get('eqw')]
         runs[k] = e
-    out[r['sym']] = dict(A1=round(r['A1'], 6), spr=round(r['spread'], 6), ticks=r['ticks'], kept=r['kept'], ok=r['best_ok'], sets=r['sets'],
+    out[r['sym']] = dict(A1=round(r['A1'], 6), spr=round(r['spread'], 6), ticks=r['ticks'], kept=r['kept'], vmin=r.get('vmin'), pv1=r.get('pv1'), ok=r['best_ok'], sets=r['sets'],
                          top=s1s[:8], dflt=[x for x in s1 if x[0] == 1.0 and x[1] == 4 and x[2] == 20 and x[3] == 0 and x[4] == 0],
                          npos=sum(1 for x in s1 if x[7] > 0 and x[8] > 0 and x[9] == 0), nall=len(s1),
                          byk={str(k): round(sum(x[6] for x in s1 if x[0] == k) / max(1, sum(1 for x in s1 if x[0] == k)), 1) for k in sorted({x[0] for x in s1})},
