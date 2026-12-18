@@ -238,7 +238,7 @@ def summary(tr, blows, mdd, mo_open, bal0, lot, full=False):
     return r
 
 KS = [0.5, 1.0, 2.0, 4.0]; MS = [2, 4, 8]; LVS = [5, 20]; BOTHS = [False, True]; RESETS = [0, 24]
-BALS = [200, 500, 700, 1000]; RISKS = {'low': 0.05, 'medium': 0.15, 'high': 0.40, 'very high': 1.00}
+BALS = [200, 500, 700, 1000]; RISKS = {'low': 1, 'medium': 2, 'high': 5, 'very high': 10}   # lot = multiple of Deriv's minimum lot
 
 def main(sym):
     t0 = time.time()
@@ -265,15 +265,14 @@ def main(sym):
     else:
         df['sc'] = df.net / df.dd.clip(lower=1e-9); best = df.sort_values('net', ascending=False).iloc[0]
     sets = {'best': (best.k, int(best.m), int(best.lv), bool(best.both), int(best.rs)), 'default': (1.0, 4, 20, False, 0)}
-    res = dict(sym=sym, A1=A1, spread=spr, ticks=raw, kept=int(len(T)), pv1=pv1, vmin=vmin, vstep=vstep, best_ok=bool(len(ok)),
+    res = dict(sym=sym, A1=A1, spread=spr, ticks=raw, kept=int(len(T)), pv1=pv1, vmin=vmin, vstep=vstep, best_ok=bool(len(ok)), tiers='lotx',
                s1=s1, sets={k: list(v) for k, v in sets.items()}, runs={})
     for sn, (k, m, lv, both, rs) in sets.items():
-        grid_risk_per_lot = lv * m * k * A1 * pv1
         for bal in BALS:
             for rn, rf in RISKS.items():
-                lot = max(vmin, math.floor(rf * bal / grid_risk_per_lot / vstep + 1e-9) * vstep)
+                lot = round(round(vmin * rf / vstep) * vstep, 6)
                 tr, bl, dd, mo = run(T, B, A, A1, k, m, lv, both, rs, lot, pv1, float(bal))
-                full = (rn == 'medium') or (rn == 'low' and sn == 'best')
+                full = rn in ('low', 'medium')
                 res['runs'][f'{sn}|{bal}|{rn}'] = summary(tr, bl, dd, mo, float(bal), lot, full)
     res['secs'] = round(time.time() - t0)
     json.dump(res, open(os.path.join(OUT, safe(sym) + '.json'), 'w'))

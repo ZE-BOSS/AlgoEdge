@@ -111,6 +111,22 @@ def verdict(sym):
         return 'warn', 'Profitable only at low risk; at medium risk the account blew or a half-year lost.'
     return 'warn', 'The best setting worked at the minimum lot on $1,000 but not at $500 with medium risk.'
 
+def safe_lots(sym):
+    """Lot at which the best setting's worst drawdown (found at the minimum lot on $1,000) is half the balance."""
+    p = P[sym]
+    if not p['b1'] or not p['vmin'] or p['b1'][5] <= 0: return None
+    per = p['b1'][5] / p['vmin']
+    return {bal: (0.5 * bal / per) for bal in BALS}
+
+def lots_txt(sym):
+    sl = safe_lots(sym); p = P[sym]
+    if not sl: return ''
+    parts = []
+    for bal, l in sl.items():
+        parts.append(f"${bal:,}: {'too small' if l < p['vmin'] else f'{l:.2f}'.rstrip('0').rstrip('.')}")
+    return ("Lot that would have kept the year's worst drawdown to half the account (best setting): " + ', '.join(parts) +
+            f". The minimum lot needs about <b>${2 * p['b1'][5]:,.0f}</b>.")
+
 def page_pair(sym):
     p = P[sym]; A1 = p['A1']
     b = R(sym, 'best|500|medium'); d5 = R(sym, 'default|500|medium')
@@ -140,7 +156,7 @@ def page_pair(sym):
     return f"""<div class="page"><div class="hdr"><h2>{sym}</h2><span>{fam(sym)} · per pair</span></div>
 <div class="box {kind} small"><b>{vt}</b> Best setting: {setting_txt(p['sets']['best'], A1)}. Median spread {p['spr']:.4g}, 1-minute range {A1:.4g}
 ({p['spr'] / A1 * 100:.0f}% of it), {p['ticks'] / 1e6:.1f} million ticks. {p['npos']} of {p['nall']} settings made money in both halves without blowing $1,000 at the minimum lot.
-{f"At the minimum lot ({p['vmin']:g}) the best setting's deepest drawdown over the year was <b>${p['b1'][5]:,.0f}</b>: an account smaller than that cannot ride it out, whatever risk level is chosen." if p['b1'] else ''}</div>
+{f"At the minimum lot ({p['vmin']:g}) the best setting's deepest drawdown over the year was <b>${p['b1'][5]:,.0f}</b>: an account smaller than that cannot ride it out, whatever risk level is chosen. " + lots_txt(sym) if p['b1'] else ''}</div>
 {chart(sym)}
 <h3>Month by month · $500 account, medium risk</h3>
 <table><tr><th>Setting</th>{mhead}</tr><tr><td>Best</td>{mrow}</tr><tr><td>Default</td>{drow}</tr></table>

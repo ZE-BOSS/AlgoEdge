@@ -32,7 +32,7 @@ for f in sorted(glob.glob(os.path.join(D, '*.json'))):
         e = enc(v); sig = json.dumps(e)
         runs[k] = seen.get(sig, e)
         if isinstance(runs[k], list): seen.setdefault(sig, k)
-    b = r['runs'].get('best|500|medium', {}); d = r['runs'].get('default|500|medium', {})
+    b = r['runs'].get('best|500|low', {}); d = r['runs'].get('default|500|low', {})
     out[r['sym']] = dict(m=[round(r['A1'], 6), round(r['spread'], 6), r['ticks'], r.get('vmin'), int(r['best_ok']),
                             sum(1 for x in s1 if x[7] > 0 and x[8] > 0 and x[9] == 0), len(s1)],
                          s=r['sets'], b1=row(r['sets']['best']), d1=row(r['sets']['default']), r=runs,
