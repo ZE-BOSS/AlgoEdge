@@ -4,17 +4,38 @@ import numpy as np, pandas as pd
 import matplotlib; matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 HERE = os.path.dirname(os.path.abspath(__file__))
-P = json.load(open(os.path.join(HERE, 'out', 'scalp', 'packed.json')))
-KEYS = ['lot', 'n', 'win', 'net', 'blown', 'dd', 'pf', 'max_open', 'wd', 'ww', 'wm', 'ld', 'lw', 'lm', 'nd', 'nw', 'nm', 'h1', 'h2', 'bd',
-        'first_blow', 'wd_d', 'ww_d', 'wm_d', 'wk', 'mo', 'eqw']
+import datetime as dt
+NUM = ['lot', 'n', 'win', 'net', 'blown', 'dd', 'wd', 'ww', 'wm', 'ld', 'lw', 'lm', 'nd', 'nw', 'nm', 'h1', 'h2', 'bd', 'pf', 'max_open']
+DATES = ['first_blow', 'wd_d', 'ww_d', 'wm_d']
 BALS = [200, 500, 700, 1000]; RISKS = ['low', 'medium', 'high', 'very high']
 RISK_TXT = {'low': '5%', 'medium': '15%', 'high': '40%', 'very high': '100%'}
 WEEKS = pd.date_range('2026-01-04', '2026-12-20', freq='W-SUN')
 MONTHS = pd.date_range('2026-01-01', '2026-12-01', freq='MS')
 
+def _date(k, v):
+    if v is None or v < 0: return None
+    if k == 'wm_d': return dt.date(2026, v, 1).strftime('%B')
+    return (dt.date(2026, 1, 1) + dt.timedelta(days=v - 1)).strftime('%d %b')
+
+def _load():
+    raw = json.load(open(os.path.join(HERE, 'out', 'scalp', 'packed.json')))
+    P = {}
+    for sym, x in raw.items():
+        runs = {}
+        for k, e in x['r'].items():
+            if isinstance(e, str): e = x['r'][e]
+            d = dict(zip(NUM, e[:len(NUM)])); d.update({kk: _date(kk, vv) for kk, vv in zip(DATES, e[len(NUM):])})
+            runs[k] = d
+        b = runs.get('best|500|medium'); dd = runs.get('default|500|medium')
+        if b: b.update(wk=x['wk'], eqw=x['eq'], mo=x['mo'])
+        if dd: dd.update(mo=x['dmo'], wk=x.get('dwk'))
+        A1, spr, ticks, vmin, ok, npos, nall = x['m']
+        P[sym] = dict(A1=A1, spr=spr, ticks=ticks, vmin=vmin, ok=bool(ok), npos=npos, nall=nall, sets=x['s'], b1=x['b1'], d1=x['d1'], runs=runs)
+    return P
+P = _load()
+
 def R(sym, key):
-    v = P[sym]['runs'].get(key)
-    return dict(zip(KEYS, v)) if v else None
+    return P[sym]['runs'].get(key)
 
 def fam(sym):
     for f in ('Volatility', 'Crash', 'Boom', 'Jump', 'Multi Step', 'Step'):
@@ -44,7 +65,7 @@ def chart(sym, which='best'):
     r = R(sym, f'{which}|500|medium')
     if not r or not r.get('wk'): return ''
     wk = r['wk']; eq = r.get('eqw') or []
-    fig, ax = plt.subplots(figsize=(7.4, 1.6))
+    fig, ax = plt.subplots(figsize=(7.4, 1.45))
     x = np.arange(len(wk))
     ax.bar(x, wk, color=['#008a17' if v >= 0 else '#ec4647' for v in wk], width=0.8)
     ax.axhline(0, color='#888', lw=0.6)
@@ -117,8 +138,9 @@ def page_pair(sym):
     dmo = (d5 or {}).get('mo') or []
     drow = ''.join(f"<td class='n {cls(v)}'>{money(v)}</td>" for v in dmo)
     return f"""<div class="page"><div class="hdr"><h2>{sym}</h2><span>{fam(sym)} · per pair</span></div>
-<div class="box {kind}"><b>{vt}</b> Best setting: {setting_txt(p['sets']['best'], A1)}. Median spread {p['spr']:.4g}, 1-minute range {A1:.4g}
-({p['spr'] / A1 * 100:.0f}% of it), {p['ticks'] / 1e6:.1f} million ticks. {p['npos']} of {p['nall']} settings made money in both halves without blowing $1,000 at the minimum lot.</div>
+<div class="box {kind} small"><b>{vt}</b> Best setting: {setting_txt(p['sets']['best'], A1)}. Median spread {p['spr']:.4g}, 1-minute range {A1:.4g}
+({p['spr'] / A1 * 100:.0f}% of it), {p['ticks'] / 1e6:.1f} million ticks. {p['npos']} of {p['nall']} settings made money in both halves without blowing $1,000 at the minimum lot.
+{f"At the minimum lot ({p['vmin']:g}) the best setting's deepest drawdown over the year was <b>${p['b1'][5]:,.0f}</b>: an account smaller than that cannot ride it out, whatever risk level is chosen." if p['b1'] else ''}</div>
 {chart(sym)}
 <h3>Month by month · $500 account, medium risk</h3>
 <table><tr><th>Setting</th>{mhead}</tr><tr><td>Best</td>{mrow}</tr><tr><td>Default</td>{drow}</tr></table>

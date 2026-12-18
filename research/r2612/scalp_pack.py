@@ -1,25 +1,44 @@
 """Pack the server's scalper study results compactly for transfer: prints base64(gzip(json)) in 180-char lines,
-page by page (python scalp_pack.py PAGE, 30 lines a page; PAGE 0 prints the number of pages)."""
-import os, sys, json, glob, gzip, base64
-D = '/opt/algoedge/research_out/scalp_syn'
-KEYS = ['lot', 'n', 'win', 'net', 'blown', 'dd', 'pf', 'max_open', 'wd', 'ww', 'wm', 'ld', 'lw', 'lm', 'nd', 'nw', 'nm', 'h1', 'h2', 'bd']
+page by page (python scalp_pack.py PAGE, 30 lines a page; PAGE 0 prints the number of pages).
+v2: integers only, identical runs stored once, series only for the headline run."""
+import os, sys, json, glob, gzip, base64, datetime as dt
+D = os.environ.get('SCALP_OUT', '/opt/algoedge/research_out/scalp_syn')
+NUM = ['lot', 'n', 'win', 'net', 'blown', 'dd', 'wd', 'ww', 'wm', 'ld', 'lw', 'lm', 'nd', 'nw', 'nm', 'h1', 'h2', 'bd', 'pf', 'max_open']
 DATES = ['first_blow', 'wd_d', 'ww_d', 'wm_d']
+
+def doy(s):
+    if not s: return -1
+    if len(s) == 7: return int(s[5:7])                     # month 'YYYY-MM' -> month number
+    return dt.date.fromisoformat(s).timetuple().tm_yday
+
+def enc(v):
+    e = []
+    for k in NUM:
+        x = v.get(k)
+        e.append(None if x is None else (round(x, 3) if k in ('lot', 'pf') else int(round(x))))
+    return e + [doy(v.get(k)) for k in DATES]
+
 out = {}
 for f in sorted(glob.glob(os.path.join(D, '*.json'))):
     r = json.load(open(f))
     s1 = r['s1']
-    s1s = sorted(s1, key=lambda x: (x[7] > 0 and x[8] > 0 and x[9] == 0, x[6] / max(x[10], 1e-9)), reverse=True)
-    runs = {}
+    def row(st):
+        for x in s1:
+            if [round(a, 4) for a in x[:5]] == [round(a, 4) for a in st]:
+                return [int(x[5]), int(round(x[6])), int(round(x[7])), int(round(x[8])), int(x[9]), int(round(x[10])), round(x[11], 1)]
+        return None
+    runs, seen = {}, {}
     for k, v in r['runs'].items():
-        e = [v.get(x) for x in KEYS] + [v.get(x) for x in DATES]
-        if k.startswith('best') and k.endswith('medium') or k.startswith('default|500|medium') or k.startswith('best|500|low'):
-            e += [v.get('wk'), v.get('mo'), v.get('eqw')]
-        runs[k] = e
-    out[r['sym']] = dict(A1=round(r['A1'], 6), spr=round(r['spread'], 6), ticks=r['ticks'], kept=r['kept'], vmin=r.get('vmin'), pv1=r.get('pv1'), ok=r['best_ok'], sets=r['sets'],
-                         top=s1s[:8], dflt=[x for x in s1 if x[0] == 1.0 and x[1] == 4 and x[2] == 20 and x[3] == 0 and x[4] == 0],
-                         npos=sum(1 for x in s1 if x[7] > 0 and x[8] > 0 and x[9] == 0), nall=len(s1),
-                         byk={str(k): round(sum(x[6] for x in s1 if x[0] == k) / max(1, sum(1 for x in s1 if x[0] == k)), 1) for k in sorted({x[0] for x in s1})},
-                         runs=runs)
+        e = enc(v); sig = json.dumps(e)
+        runs[k] = seen.get(sig, e)
+        if isinstance(runs[k], list): seen.setdefault(sig, k)
+    b = r['runs'].get('best|500|medium', {}); d = r['runs'].get('default|500|medium', {})
+    out[r['sym']] = dict(m=[round(r['A1'], 6), round(r['spread'], 6), r['ticks'], r.get('vmin'), int(r['best_ok']),
+                            sum(1 for x in s1 if x[7] > 0 and x[8] > 0 and x[9] == 0), len(s1)],
+                         s=r['sets'], b1=row(r['sets']['best']), d1=row(r['sets']['default']), r=runs,
+                         wk=[int(round(x)) for x in b.get('wk') or []], eq=[int(round(x)) for x in b.get('eqw') or []],
+                         mo=[int(round(x)) for x in b.get('mo') or []], dmo=[int(round(x)) for x in d.get('mo') or []],
+                         dwk=[int(round(x)) for x in d.get('wk') or []])
 b = base64.b64encode(gzip.compress(json.dumps(out, separators=(',', ':')).encode(), 9)).decode()
 lines = [b[i:i + 180] for i in range(0, len(b), 180)]
 pages = (len(lines) + 29) // 30
