@@ -1,0 +1,85 @@
+
+## Satomi intraday (4H OB double-BOS > 1H MSS), daily+4H structure
+                          2.0|day|1  3.0|week|1  per_wk  win
+asset                                                       
+AUDUSD                         -0.7         1.1     NaN  NaN
+EURJPY                          7.9         4.2     NaN  NaN
+EURUSD                          4.4        10.5     NaN  NaN
+GBPJPY                          0.2        -7.0     NaN  NaN
+GBPUSD                         -8.6        -8.7     NaN  NaN
+USDJPY                          NaN         NaN     NaN  NaN
+XAUUSD                          NaN         NaN     NaN  NaN
+US_Tech_100                     NaN         NaN     NaN  NaN
+US_SP_500                       NaN         NaN     NaN  NaN
+Volatility_90_(1s)_Index        NaN         NaN     NaN  NaN
+Volatility_75_(1s)_Index        NaN         NaN     NaN  NaN
+Volatility_50_(1s)_Index        NaN         NaN     NaN  NaN
+Volatility_10_(1s)_Index        NaN         NaN     NaN  NaN
+
+## Satomi sniper (4H OB double-BOS > 15m MSS), daily+4H structure
+                          2.0|day|1  3.0|week|1  z|day|0  per_wk   win
+asset                                                                 
+AUDUSD                         -1.8         6.2     -1.9    0.06  0.33
+EURJPY                          9.4        12.2      5.5    0.04  0.46
+EURUSD                         -3.6        -4.3     -8.5    0.12  0.26
+GBPJPY                         -5.4        -4.1     -2.9    0.08  0.24
+GBPUSD                        -14.1       -11.0     -5.8    0.06  0.19
+USDJPY                         -1.0        -4.4      NaN     NaN   NaN
+US_SP_500                      -2.7        -0.7      NaN     NaN   NaN
+Volatility_50_(1s)_Index       -4.2        -5.2      0.8    0.26  0.30
+XAUUSD                         -2.9         1.5     -3.2    0.06  0.38
+US_Tech_100                     NaN         NaN      NaN     NaN   NaN
+Volatility_90_(1s)_Index        NaN         NaN      NaN     NaN   NaN
+Volatility_75_(1s)_Index        NaN         NaN      NaN     NaN   NaN
+Volatility_10_(1s)_Index        NaN         NaN      NaN     NaN   NaN
+
+## Satomi scalper (4H OB double-BOS > 5m MSS), daily+4H structure
+                          2.0|day|1  3.0|week|1  z|day|0  per_wk   win
+asset                                                                 
+AUDUSD                          1.7         3.4      0.0    0.15  0.29
+EURJPY                          8.5        10.9      7.3    0.07  0.32
+EURUSD                         -0.1         2.0    -19.7    0.22  0.21
+GBPJPY                        -26.9       -35.1    -33.1    0.19  0.12
+GBPUSD                        -10.8       -15.6     -8.7    0.15  0.25
+USDJPY                         -0.1         3.4     -2.9    0.06  0.25
+US_SP_500                      -0.3        -3.0      NaN     NaN   NaN
+US_Tech_100                     3.0        -0.3      NaN     NaN   NaN
+Volatility_10_(1s)_Index        2.3         6.3      4.5    0.26  0.40
+Volatility_50_(1s)_Index       -4.5        -7.3     -0.1    0.38  0.27
+Volatility_75_(1s)_Index       -1.4         0.6     -4.5    0.26  0.10
+Volatility_90_(1s)_Index       -7.8        -8.5     -6.8    0.36  0.14
+XAUUSD                          0.4         1.8     -6.3    0.12  0.25
+
+## tradinggeek sniper (4H OB+FVG > 15m star/double top), daily EMA
+                          2.0|day|1  3.0|week|1  z|day|0  per_wk   win
+asset                                                                 
+AUDUSD                         -0.8         0.3     -1.8    0.04  0.40
+EURJPY                         -9.5        -9.5    -10.9    0.04  0.00
+EURUSD                         -3.6        -1.6      NaN     NaN   NaN
+GBPJPY                         -4.7        -2.7      NaN     NaN   NaN
+GBPUSD                         -8.0        -5.0     -2.7    0.05  0.23
+USDJPY                         -0.5         1.5      NaN     NaN   NaN
+US_SP_500                       1.6         4.6      NaN     NaN   NaN
+XAUUSD                          4.3         8.4      7.6    0.06  0.53
+US_Tech_100                     NaN         NaN      NaN     NaN   NaN
+Volatility_90_(1s)_Index        NaN         NaN      NaN     NaN   NaN
+Volatility_75_(1s)_Index        NaN         NaN      NaN     NaN   NaN
+Volatility_50_(1s)_Index        NaN         NaN      NaN     NaN   NaN
+Volatility_10_(1s)_Index        NaN         NaN      NaN     NaN   NaN
+
+## tradinggeek sniper, double top/bottom version
+                          2.0|day|1  3.0|week|1  z|day|0  per_wk   win
+asset                                                                 
+AUDUSD                        -16.6       -12.6      8.1    0.24  0.30
+EURJPY                        -19.6       -20.8    -30.3    0.30  0.18
+EURUSD                        -18.6       -15.2    -17.2    0.27  0.22
+GBPJPY                        -27.3       -23.7    -11.3    0.24  0.23
+GBPUSD                        -13.0       -16.6    -15.6    0.27  0.25
+USDJPY                         -3.9       -11.1    -11.4    0.21  0.28
+US_SP_500                     -11.9       -15.6    -21.2    0.23  0.13
+US_Tech_100                   -10.1       -10.0    -17.9    0.26  0.14
+Volatility_10_(1s)_Index        4.5         3.7      9.6    0.26  0.40
+Volatility_75_(1s)_Index       -6.2        -5.2      NaN     NaN   NaN
+Volatility_90_(1s)_Index       -1.8        -1.7     -5.4    0.61  0.21
+XAUUSD                          1.0        -6.1      5.8    0.35  0.29
+Volatility_50_(1s)_Index        NaN         NaN      NaN     NaN   NaN

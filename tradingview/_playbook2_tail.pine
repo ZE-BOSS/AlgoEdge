@@ -1,0 +1,233 @@
+
+// ---- VTR: direction and pullbacks ----
+e20 = ta.ema(close, 20)
+e50 = ta.ema(close, 50)
+lo6 = ta.lowest(low, 6)
+hi6 = ta.highest(high, 6)
+upDir = e20 > e50 and dE == 1
+dnDir = e20 < e50 and dE == -1
+dirNow = upDir ? 1 : dnDir ? -1 : 0
+tBuy  = bar_index >= 60 and upDir and low <= e20 and close > e20 and close > open
+tSell = bar_index >= 60 and dnDir and high >= e20 and close < e20 and close < open
+
+// ---- the setup for this index ----
+f_preset() =>
+    switch syminfo.ticker
+__PRESETS__
+        => array.from(0.0, 6.0, 7.0, 0.0, 2.0, 30.0, 0.0, 0.0)
+pre = f_preset()
+auto = modeIn == "Auto: tested setup for this index"
+engine = auto ? int(array.get(pre, 0)) : modeIn == "VTR-4H trend rider (manual)" ? 1 : 0
+trg    = auto ? int(array.get(pre, 1)) : array.indexof(array.from("touch", "wick", "pin", "engulf", "star", "double bottom/top", "any rejection", "QL dip"), trigIn)
+zm     = auto ? int(array.get(pre, 2)) : zoneIn == "4H swing highs/lows" ? 1 : zoneIn == "day/week high-low" ? 2 : zoneIn == "order block + FVG" ? 4 : 7
+fc     = auto ? int(array.get(pre, 3)) : array.indexof(array.from("none", "daily EMA20", "daily structure", "4H structure", "4H EMA20/50", "daily + 4H structure", "daily EMA + 4H structure"), trendIn)
+tpR    = auto ? array.get(pre, 4) : tpModeIn == "Next zone" ? -1.0 : tpRIn
+holdBars = auto ? int(array.get(pre, 5)) : holdIn == "Day (6 bars)" ? 6 : 30
+useBE  = auto ? array.get(pre, 6) == 1 : beIn
+grade  = auto ? int(array.get(pre, 7)) : -1
+trigNames = array.from("touch", "wick", "pin bar", "engulfing", "star", "double bottom/top", "any rejection", "QL dip")
+zoneName = zm == 1 ? "4H swing zones" : zm == 2 ? "day/week levels" : zm == 4 ? "OB+FVG" : "all zones"
+filtNames = array.from("", " · daily EMA", " · daily structure", " · 4H structure", " · 4H EMA", " · daily+4H structure", " · daily EMA+4H structure")
+setupName = engine == 1 ? "VTR-4H trend rider · " + str.tostring(tpR) + "R" + (holdBars == 6 ? " day" : " week") + (useBE ? " +BE" : "") : "ZONE-4H " + array.get(trigNames, math.max(0, trg)) + " at " + zoneName + array.get(filtNames, math.max(0, fc)) + " · " + (tpR < 0 ? "next zone" : str.tostring(tpR) + "R") + (holdBars == 6 ? " day" : " week") + (useBE ? " +BE" : "")
+f_tvqty(q) => math.max(syminfo.mincontract, math.ceil(q / syminfo.mincontract) * syminfo.mincontract)
+
+// ---- signal on this candle ----
+int side = 0
+float ext = na
+float nzz = na
+if engine == 1
+    if tBuy
+        side := 1
+        ext := lo6
+    else if tSell
+        side := -1
+        ext := hi6
+else if trg == 7
+    if f_zoneOk(zm, qS1, qS2, qS4) and qdipS and f_trendOk(fc, -1)
+        side := -1
+        ext := (na(lvS) ? high : math.max(high, lvS)) + 0.15 * atr
+        nzz := nzS
+    else if f_zoneOk(zm, qB1, qB2, qB4) and qdipB and f_trendOk(fc, 1)
+        side := 1
+        ext := (na(lvB) ? low : math.min(low, lvB)) - 0.15 * atr
+        nzz := nzB
+else
+    if f_zoneOk(zm, zS1, zS2, zS4) and f_trigOk(trg, wkS, pnS, egS, starS, dbS) and f_trendOk(fc, -1)
+        side := -1
+        ext := starS ? math.max(high, high[1]) : high
+        nzz := nzS
+    else if f_zoneOk(zm, zB1, zB2, zB4) and f_trigOk(trg, wkB, pnB, egB, starB, dbB) and f_trendOk(fc, 1)
+        side := 1
+        ext := starB ? math.min(low, low[1]) : low
+        nzz := nzB
+float stpP = na
+float tgtP = na
+float rrP = na
+bool okP = false
+if side != 0
+    stpP := ext - side * 0.1 * atr
+    r = side * (close - stpP)
+    if r < 0.3 * atr
+        stpP := close - side * 0.3 * atr
+        r := 0.3 * atr
+    okP := r <= 3 * atr
+    rrP := r + costPx / 2
+    tgtP := close + side * tpR * rrP
+    if tpR < 0
+        if na(nzz)
+            okP := false
+        else
+            rz = side * (nzz - close) / rrP
+            okP := okP and rz >= 1.0
+            tgtP := close + side * math.min(rz, 5.0) * rrP
+
+var float stopPx = na
+var float tgtPx = na
+var float entryPx = na
+var float rrPx = na
+var int entryBar = na
+var bool beDone = false
+tag = engine == 1 ? "VTR" : "ZONE"
+if strategy.position_size == 0 and barstate.isconfirmed and side != 0 and okP
+    q = f_qty(rrP)
+    strategy.entry(tag + (side == 1 ? " B" : " S"), side == 1 ? strategy.long : strategy.short, qty=f_tvqty(q),
+         comment=tag + (side == 1 ? " BUY|" : " SELL|") + str.tostring(q))
+    stopPx := stpP
+    tgtPx := tgtP
+    entryPx := close
+    rrPx := rrP
+    entryBar := bar_index
+    beDone := false
+if strategy.position_size != 0
+    s = strategy.position_size > 0 ? 1 : -1
+    if useBE and not beDone and bar_index > entryBar and s * ((s == 1 ? high : low) - entryPx) >= rrPx
+        stopPx := entryPx + s * costPx
+        beDone := true
+    strategy.exit("x", stop=stopPx, limit=tgtPx, comment_loss=beDone ? "BE" : "SL", comment_profit="TP")
+    if bar_index - entryBar >= holdBars
+        strategy.close_all(comment="time")
+
+// ---- update zones with this bar (used from the next bar on) ----
+if bar_index >= 6
+    if high[3] == ta.highest(high, 7)
+        array.push(ph, high[3])
+    if low[3] == ta.lowest(low, 7)
+        array.push(pl, low[3])
+if array.size(ph) > 0
+    for k = array.size(ph) - 1 to 0
+        if close > array.get(ph, k)
+            array.remove(ph, k)
+if array.size(pl) > 0
+    for k = array.size(pl) - 1 to 0
+        if close < array.get(pl, k)
+            array.remove(pl, k)
+while array.size(ph) > 6
+    array.shift(ph)
+while array.size(pl) > 6
+    array.shift(pl)
+if bar_index >= 2
+    if close[2] < open[2] and low - high[2] >= 0.25 * atr and close[1] > open[1]
+        array.push(dB, low[2])
+        array.push(dT, high[2])
+    if close[2] > open[2] and low[2] - high >= 0.25 * atr and close[1] < open[1]
+        array.push(sB, low[2])
+        array.push(sT, high[2])
+if array.size(dB) > 0
+    for k = array.size(dB) - 1 to 0
+        if close < array.get(dB, k)
+            array.remove(dB, k)
+            array.remove(dT, k)
+if array.size(sB) > 0
+    for k = array.size(sB) - 1 to 0
+        if close > array.get(sT, k)
+            array.remove(sB, k)
+            array.remove(sT, k)
+while array.size(dB) > 6
+    array.shift(dB)
+    array.shift(dT)
+while array.size(sB) > 6
+    array.shift(sB)
+    array.shift(sT)
+
+// ---- drawing ----
+plot(showDW ? pdh : na, "Prev day high", color=color.new(#f47230, 0), style=plot.style_stepline)
+plot(showDW ? pdl : na, "Prev day low", color=color.new(#f47230, 0), style=plot.style_stepline)
+plot(showDW ? pwh : na, "Prev week high", color=color.new(#6a4ce2, 0), style=plot.style_stepline, linewidth=2)
+plot(showDW ? pwl : na, "Prev week low", color=color.new(#6a4ce2, 0), style=plot.style_stepline, linewidth=2)
+plot(showDir ? e20 : na, "EMA20", color=color.new(#257de0, 30))
+plot(showDir ? e50 : na, "EMA50", color=color.new(#f2a600, 30))
+bgcolor(showDir and upDir ? color.new(#008a17, 93) : showDir and dnDir ? color.new(#ec4647, 93) : na, title="Direction")
+var int lastDir = 0
+if dirNow != 0 and dirNow != lastDir
+    lastDir := dirNow
+    if showDir
+        label.new(bar_index, dirNow == 1 ? low - atr : high + atr, dirNow == 1 ? "UP" : "DOWN", style=dirNow == 1 ? label.style_label_up : label.style_label_down,
+             color=dirNow == 1 ? color.new(#008a17, 20) : color.new(#ec4647, 20), textcolor=color.white, size=size.tiny)
+plotshape(side == -1 and okP, "Sell signal", shape.triangledown, location.abovebar, color.new(#ec4647, 0), size=size.small, text="SELL")
+plotshape(side == 1 and okP, "Buy signal", shape.triangleup, location.belowbar, color.new(#008a17, 0), size=size.small, text="BUY")
+plot(strategy.position_size != 0 ? stopPx : na, "Stop", color=color.new(#ec4647, 0), style=plot.style_linebr)
+plot(strategy.position_size != 0 ? tgtPx : na, "Target", color=color.new(#00b894, 0), style=plot.style_linebr)
+var box[] boxes = array.new_box()
+if (barstate.islastconfirmedhistory or barstate.islast) and showZ
+    while array.size(boxes) > 0
+        box.delete(array.pop(boxes))
+    for y in ph
+        array.push(boxes, box.new(bar_index - 40, y + 0.1 * atr, bar_index + 15, y - 0.1 * atr, border_color=color.new(#ec4647, 40), bgcolor=color.new(#ec4647, 85)))
+    for y in pl
+        array.push(boxes, box.new(bar_index - 40, y + 0.1 * atr, bar_index + 15, y - 0.1 * atr, border_color=color.new(#008a17, 40), bgcolor=color.new(#008a17, 85)))
+    if array.size(dB) > 0
+        for k = 0 to array.size(dB) - 1
+            array.push(boxes, box.new(bar_index - 25, array.get(dT, k), bar_index + 15, array.get(dB, k), border_color=color.new(#00b894, 20), bgcolor=color.new(#00b894, 75), text="OB+FVG", text_size=size.tiny, text_color=color.white))
+    if array.size(sB) > 0
+        for k = 0 to array.size(sB) - 1
+            array.push(boxes, box.new(bar_index - 25, array.get(sT, k), bar_index + 15, array.get(sB, k), border_color=color.new(#ff6b6b, 20), bgcolor=color.new(#ff6b6b, 75), text="OB+FVG", text_size=size.tiny, text_color=color.white))
+if (barstate.islastconfirmedhistory or barstate.islast) and timeframe.in_seconds() != 14400
+    label.new(bar_index, high, "VOL PLAYBOOK is built for the 4-hour chart", color=color.new(#f2a600, 0), textcolor=color.black)
+
+// ---- results by year in Deriv lots after the spread ----
+if barstate.islastconfirmedhistory or barstate.islast
+    var table tb = table.new(position.bottom_right, 5, 8, bgcolor=color.new(#0b1424, 0), border_width=1, border_color=color.new(#555555, 50))
+    yrs = array.from(2024, 2025, 2026)
+    float eq = 0.0
+    float peak = 0.0
+    float dd = 0.0
+    float[] net = array.new_float(3, 0.0)
+    int[] cnt = array.new_int(3, 0)
+    int[] win = array.new_int(3, 0)
+    if strategy.closedtrades > 0
+        for i = 0 to strategy.closedtrades - 1
+            parts = str.split(strategy.closedtrades.entry_comment(i), "|")
+            tvq = math.abs(strategy.closedtrades.size(i))
+            lots = array.size(parts) > 1 ? str.tonumber(array.get(parts, 1)) : tvq
+            p = strategy.closedtrades.profit(i) / tvq * lots - costPx * lots
+            eq += p
+            peak := math.max(peak, eq)
+            dd := math.max(dd, peak - eq)
+            k = array.indexof(yrs, year(strategy.closedtrades.exit_time(i)))
+            if k >= 0
+                array.set(net, k, array.get(net, k) + p)
+                array.set(cnt, k, array.get(cnt, k) + 1)
+                if p > 0
+                    array.set(win, k, array.get(win, k) + 1)
+    table.cell(tb, 0, 0, setupName, text_color=color.white, text_size=size.small, bgcolor=color.new(#1f3b63, 0))
+    table.merge_cells(tb, 0, 0, 4, 0)
+    hd = array.from("Year", "Trades", "Win %", "Net $", "Max DD $")
+    for c = 0 to 4
+        table.cell(tb, c, 1, array.get(hd, c), text_color=color.white, text_size=size.small)
+    for r = 0 to 2
+        n = array.get(cnt, r)
+        table.cell(tb, 0, r + 2, str.tostring(array.get(yrs, r)), text_color=color.white, text_size=size.small)
+        table.cell(tb, 1, r + 2, str.tostring(n), text_color=color.white, text_size=size.small)
+        table.cell(tb, 2, r + 2, n > 0 ? str.tostring(100.0 * array.get(win, r) / n, "#.0") : "-", text_color=color.white, text_size=size.small)
+        v = array.get(net, r)
+        table.cell(tb, 3, r + 2, str.tostring(v, "#,##0"), text_color=v >= 0 ? color.lime : color.red, text_size=size.small)
+    table.cell(tb, 0, 5, "All", text_color=color.white, text_size=size.small)
+    table.cell(tb, 1, 5, str.tostring(strategy.closedtrades), text_color=color.white, text_size=size.small)
+    table.cell(tb, 3, 5, str.tostring(eq, "#,##0"), text_color=eq >= 0 ? color.lime : color.red, text_size=size.small)
+    table.cell(tb, 4, 5, str.tostring(dd, "#,##0"), text_color=color.orange, text_size=size.small)
+    note = grade == 2 ? "Tested: profitable in each year tested" : grade == 1 ? "Paper-trade first: short history or a fragile result" : grade == 0 ? "Nothing passed on this index: not recommended" : "Manual settings"
+    table.cell(tb, 0, 6, note, text_color=grade == 2 ? color.lime : color.orange, text_size=size.tiny)
+    table.merge_cells(tb, 0, 6, 4, 6)
+    dirTxt = dirNow == 1 ? "Direction now: UP" : dirNow == -1 ? "Direction now: DOWN" : "Direction now: mixed"
+    table.cell(tb, 0, 7, dirTxt + " · " + syminfo.ticker + " · min lot " + str.tostring(minLot), text_color=color.gray, text_size=size.tiny)
+    table.merge_cells(tb, 0, 7, 4, 7)

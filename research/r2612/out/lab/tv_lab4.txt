@@ -1,0 +1,31 @@
+# TradingView 4H component lab (JS on TV bars, 2024-01-31 .. 2026-12-18), Deriv lots $20 risk, spread+swap, TV fill emulation.
+# key: trig zone(1 sw4,2 pdw,4 obf,7 any) filt(0 none,1 dEMA,2 dStruct,3 4Hstruct,4 4H EMA,5 d+4H struct,6 dEMA+4Hstruct) tp(R,-1 zone) hold(6 day,30 week) be ; n ; win% ; $2024/$2025/$2026 ; maxDD$
+VOLATILITY_90_1S_INDEX NP 117 TOP touch_1_0_2_30_0 n675 w37 1299/2536/1069 dd740 , touch_1_0_3_30_0 n577 w30 1270/2606/847 dd755 , dbl_2_0_2_30_0 n347 w39 1464/2129/174 dd648 , dbl_2_2_1.5_30_0 n185 w44 684/834/677 dd382 , dbl_2_2_1.5_30_1 n188 w37 663/693/584 dd346 , dbl_2_0_1_30_0 n413 w54 1199/1110/513 dd539
+ comp $/trade: t:touch=-0.3 t:wick=-1.7 t:pin=-4.6 t:engulf=2.4 t:star=7.5 t:dbl=0.9 t:rej=-0.5 t:ql=-1.2 | z:1=-0.0 z:2=0.3 z:4=-4.3 z:7=-1.3 | f:0=0.9 f:1=-2.9 f:2=0.4 f:3=-0.6 f:4=-2.1 f:5=-0.9 f:6=-2.7 | x:1/6=-1.8 x:1/30=-0.2 x:1.5/6=-2.0 x:1.5/30=-0.1 x:2/6=-1.7 x:2/30=0.8 x:3/6=-1.4 x:3/30=0.7 x:-1/6=-1.4 x:-1/30=-0.6
+ Pine LAB part1 check matched JS (2025/2026 identical).
+FINAL picks (A best net/DD with >=1.5 trades/wk, B high win >=55% with >=1/wk, C >=2.5/wk); all tested years positive. f = trades/week, w = win %.
+V10_1S wk79 | A touch_1_1_1_30_0 f2.5 w63 0/273/664 dd104 | B same | C touch_1_1_1_6_0 f2.5 w61 0/239/624 dd110
+V10 wk93 | A rej_7_2_3_6_0 f2.4 w44 0/597/461 dd192 | B dbl_7_4_1_30_0 f1.3 w62 0/185/356 dd104 | C touch_2_4_3_30_0 f3.8 w30 0/527/471 dd305
+V15_1S wk155 | A dbl_2_0_3_30_0 f2.1 w32 992/53/504 dd287 | B - | C touch_2_0_3_30_0 f5.6 w29 1222/137/544 dd591
+V15 wk21 | A rej_2_0_1.5_6_0 f4.0 w55 0/0/1299 dd172
+V25_1S wk93 | A dbl_1_0_2_6_1 f1.8 w40 0/698/312 dd267 | B dbl_1_0_1_6_0 f1.9 w56 0/188/354 dd259 | C touch_1_0_3_6_0 f4.3 w35 0/315/1003 dd410
+V25 wk93 | A touch_1_3_1.5_30_1 f1.5 w44 0/308/198 dd161 | B touch_1_6_1_30_0 f1.3 w62 0/219/287 dd85 | C dbl_7_0_1.5_30_0 f2.8 w44 0/269/101 dd211  (v1 VTR 2R day +518/+401 dd161 better)
+V30_1S wk155 | A touch_4_2_1_6_0 f1.7 w54 28/71/173 dd201 | C ql_2_2_3_30_1 f3.5 w20 266/31/26 dd452  (only 23 combos passed: fragile)
+V30 wk21 | A wick_2_0_1.5_30_0 f3.3 w49 0/0/728 dd257 | B dbl_7_1_1.5_6_0 f1.3 w61 0/0/589 dd133
+V50_1S wk93 | A rej_7_3_1.5_30_0 f2.4 w45 0/160/370 dd141 | C touch_7_4_3_30_1 f6.0 w21 0/165/717 dd405
+V50 wk93 | A pin_2_0_2_6_1 f2.2 w33 0/227/339 dd208 | B pin_2_4_1_30_0 f1.3 w56 0/29/216 dd85 | C wick_2_0_3_6_1 f3.5 w28 0/195/373 dd246
+V75_1S wk93 | A ql_2_3_1.5_6_1 f2.7 w45 0/213/528 dd210 | B ql_2_3_1_30_0 f2.7 w57 0/300/233 dd161
+V75 wk93 | A dbl_2_0_3_6_0 f2.5 w45 0/613/355 dd260 | B dbl_2_3_1_30_0 f1.2 w66 0/439/276 dd134 | C dbl_7_0_3_6_1 f3.1 w37 0/719/312 dd280
+V90 wk21 | A touch_4_4_2_6_1 f1.5 w41 0/0/2165 dd455 | B touch_4_4_1_6_0 f1.6 w58 0/0/1087 dd428
+V100_1S wk93 | A wick_7_1_1.5_30_0 f2.1 w45 0/118/566 dd329 | C wick_7_0_1_6_0 f4.5 w55 0/432/333 dd373
+V100 wk93 | A ql_4_0_1_30_0 f2.1 w57 0/1155/108 dd246 | B ql_4_1_1_6_0 f1.0 w62 0/699/177 dd112 | C ql_7_1_3_6_1 f4.1 w27 0/637/463 dd371
+V150_1S wk93 | A rej_7_4_1_6_0 f2.6 w57 0/386/288 dd126 | B wick_7_6_1_6_0 f1.3 w60 0/422/120 dd83
+V5_1S wk21 | A touch_4_0_-1_6_1 f2.4 w35 0/0/269 dd61 | B ql_4_0_1_30_0 f1.7 w63 0/0/165 dd59
+V5 wk21 | A dbl_2_0_1.5_30_0 f2.9 w53 0/0/371 dd68 | B dbl_2_2_1.5_30_0 f1.1 w63 0/0/255 dd40
+V90_1S wk150 | A touch_1_0_2_30_0 f4.5 w37 1299/2536/1069 dd740
+combos passing (of 4032): V10_1S:798 V10:565 V15_1S:187 V25_1S:176 V25:215 V30_1S:23 V50_1S:256 V50:151 V75_1S:139 V75:180 V100_1S:198 V100:184 V150_1S:308 V90_1S:117
+POOLED components (indices with >=50 weeks), $/trade and % of combos profitable:
+ confirmations: engulf +0.5/50% dbl +0.3/55% star +0.2/46% rej -0.4/48% wick -0.5/48% touch -0.7/34% pin -0.8/45% QL dip -0.8/33%
+ zones: sw4 -0.3/50% obf -0.5/45% pdw -0.6/42% any -0.6/42%
+ trend: 4Hstruct -0.4/49% d+4H struct -0.4/48% none -0.4/42% dStruct -0.5/42% dEMA+4Hstruct -0.5/47% 4H EMA -0.8/44% dEMA -0.9/42%
+ exits: 3R week 0.0/51% 2R week -0.2/49% 1.5R week -0.4/47% 1R week -0.5/45% ... next zone -0.8 to -1.0/40%

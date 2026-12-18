@@ -1,0 +1,422 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// LAB 4H (AlgoEdge, Dec 2026) - research helper. Runs the 4H component combinations picked in Python
+// (research/r2612/lab.py; list in research/r2612/out/lab/pine_combos.csv) side by side on TradingView's own history,
+// in Deriv lots risking $20 after spread and swap, and writes each one's yearly result to the Pine Logs.
+//   confirmations: 0 touch, 1 wick, 2 pin, 3 engulf, 4 star, 5 double bottom/top, 6 any rejection, 7 QL dip at the zone
+//   zones (bits): 1 4H swing highs/lows, 2 previous day/week high-low, 4 4H order block + fair value gap
+//   trend: 0 none, 1 daily EMA20, 2 daily structure, 3 4H structure, 4 4H EMA20/50, 5 daily+4H structure, 6 daily EMA+4H structure
+//@version=6
+indicator("LAB 4H · component combos test", shorttitle="LAB4H", overlay=true)
+riskUsd = input.float(20.0, "Risk per trade ($)", minval=1)
+f_spec() =>
+    switch syminfo.ticker
+        "VOLATILITY_10_1S_INDEX" => array.from(0.377, 0.5, 0.01)
+        "VOLATILITY_10_INDEX" => array.from(0.2015, 0.5, 0.01)
+        "VOLATILITY_15_1S_INDEX" => array.from(0.7423, 0.2, 0.01)
+        "VOLATILITY_15_INDEX" => array.from(5.7759, 0.1, 0.01)
+        "VOLATILITY_25_1S_INDEX" => array.from(80.99, 0.005, 0.001)
+        "VOLATILITY_25_INDEX" => array.from(0.2808, 0.5, 0.01)
+        "VOLATILITY_30_1S_INDEX" => array.from(0.949, 0.2, 0.01)
+        "VOLATILITY_30_INDEX" => array.from(13.4953, 0.05, 0.01)
+        "VOLATILITY_50_1S_INDEX" => array.from(58.682, 0.005, 0.001)
+        "VOLATILITY_50_INDEX" => array.from(0.0208, 4.0, 0.01)
+        "VOLATILITY_75_1S_INDEX" => array.from(1.378, 0.05, 0.001)
+        "VOLATILITY_75_INDEX" => array.from(14.638, 0.01, 0.001)
+        "VOLATILITY_90_1S_INDEX" => array.from(4.1873, 0.1, 0.01)
+        "VOLATILITY_90_INDEX" => array.from(61.6798, 0.05, 0.01)
+        "VOLATILITY_100_1S_INDEX" => array.from(0.455, 1.0, 0.01)
+        "VOLATILITY_100_INDEX" => array.from(0.299, 1.0, 0.01)
+        "VOLATILITY_150_1S_INDEX" => array.from(0.065, 1.0, 0.001)
+        "VOLATILITY_250_1S_INDEX" => array.from(0.00468, 10.0, 0.001)
+        "VOLATILITY_5_1S_INDEX" => array.from(1.846, 0.05, 0.01)
+        "VOLATILITY_5_INDEX" => array.from(1.82, 0.05, 0.01)
+        => array.from(0.0, 0.01, 0.01)
+spec = f_spec()
+costPx  = array.get(spec, 0)
+minLot  = array.get(spec, 1)
+lotStep = array.get(spec, 2)
+volPct = str.tonumber(array.get(str.split(syminfo.ticker, "_"), 1))
+swapYr = na(volPct) ? 0.0 : volPct / 10.0
+f_qty(rr) => math.max(minLot, math.floor(riskUsd / rr / lotStep + 1e-9) * lotStep)
+
+// ---- trend: structure bias = direction of the last close beyond a confirmed 2-bar swing ----
+f_bias() =>
+    var int b = 0
+    var float lh = na
+    var float ll = na
+    if bar_index >= 4
+        if high[2] == ta.highest(high, 5)
+            lh := high[2]
+        if low[2] == ta.lowest(low, 5)
+            ll := low[2]
+    if not na(lh) and close > lh
+        b := 1
+        lh := na
+    if not na(ll) and close < ll
+        b := -1
+        ll := na
+    b
+atr = ta.rma(ta.tr(true), 14)
+pdh = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_on)
+pdl = request.security(syminfo.tickerid, "D", low[1], lookahead=barmerge.lookahead_on)
+pwh = request.security(syminfo.tickerid, "W", high[1], lookahead=barmerge.lookahead_on)
+pwl = request.security(syminfo.tickerid, "W", low[1], lookahead=barmerge.lookahead_on)
+dCl = request.security(syminfo.tickerid, "D", close[1], lookahead=barmerge.lookahead_on)
+dEm = request.security(syminfo.tickerid, "D", ta.ema(close, 20)[1], lookahead=barmerge.lookahead_on)
+dMs = request.security(syminfo.tickerid, "D", f_bias()[1], lookahead=barmerge.lookahead_on)
+hMs = f_bias()
+dE = math.sign(dCl - dEm)
+hE = math.sign(ta.ema(close, 20) - ta.ema(close, 50))
+f_trendOk(code, s) =>
+    switch code
+        0 => true
+        1 => dE == s
+        2 => dMs == s
+        3 => hMs == s
+        4 => hE == s
+        5 => dMs == s and hMs == s
+        6 => dE == s and hMs == s
+        => false
+
+// ---- zones known before this bar ----
+var float[] ph = array.new_float()
+var float[] pl = array.new_float()
+var float[] dB = array.new_float()
+var float[] dT = array.new_float()
+var float[] sB = array.new_float()
+var float[] sT = array.new_float()
+rng = high - low
+body = math.abs(close - open)
+upW = high - math.max(open, close)
+dnW = math.min(open, close) - low
+r2 = ta.rsi(close, 2)
+cr = r2 + nz(r2[1])
+down3 = close < close[1] and close[1] < close[2] and close[2] < close[3]
+up3 = close > close[1] and close[1] > close[2] and close[2] > close[3]
+// entry-TF swings for the double bottom / top
+var int[] eqI = array.new_int()
+var float[] eqL = array.new_float()
+var int[] epI = array.new_int()
+var float[] epH = array.new_float()
+if bar_index >= 4
+    if low[2] == ta.lowest(low, 5)
+        array.push(eqI, bar_index - 2)
+        array.push(eqL, low[2])
+    if high[2] == ta.highest(high, 5)
+        array.push(epI, bar_index - 2)
+        array.push(epH, high[2])
+f_dbl(isBuy) =>
+    bool ok = false
+    n = isBuy ? array.size(eqI) : array.size(epI)
+    if n > 0
+        for k = n - 1 to math.max(0, n - 8)
+            qi = isBuy ? array.get(eqI, k) : array.get(epI, k)
+            v = isBuy ? array.get(eqL, k) : array.get(epH, k)
+            d = bar_index - qi
+            if d >= 6 and d <= 60 and math.abs(v - (isBuy ? low : high)) <= 0.3 * atr
+                ok := true
+    ok and (isBuy ? close > open : close < open)
+
+// supports / resistances: [level, bit]
+float[] supL = array.new_float()
+int[] supB = array.new_int()
+float[] resL = array.new_float()
+int[] resB = array.new_int()
+for x in pl
+    array.push(supL, x)
+    array.push(supB, 1)
+for x in ph
+    array.push(resL, x)
+    array.push(resB, 1)
+if not na(pdh)
+    array.push(supL, pdl)
+    array.push(supB, 2)
+    array.push(supL, pdh)
+    array.push(supB, 2)
+    array.push(resL, pdh)
+    array.push(resB, 2)
+    array.push(resL, pdl)
+    array.push(resB, 2)
+if not na(pwh)
+    array.push(supL, pwl)
+    array.push(supB, 2)
+    array.push(supL, pwh)
+    array.push(supB, 2)
+    array.push(resL, pwh)
+    array.push(resB, 2)
+    array.push(resL, pwl)
+    array.push(resB, 2)
+
+bool zB1 = false
+bool zB2 = false
+bool zB4 = false
+bool zS1 = false
+bool zS2 = false
+bool zS4 = false
+bool qB1 = false
+bool qB2 = false
+bool qB4 = false
+bool qS1 = false
+bool qS2 = false
+bool qS4 = false
+float lvB = na
+float lvS = na
+float nzB = na
+float nzS = na
+if array.size(supL) > 0
+    for k = 0 to array.size(supL) - 1
+        lv = array.get(supL, k)
+        b = array.get(supB, k)
+        if low <= lv + 0.1 * atr and close > lv and close[1] > lv
+            zB1 := zB1 or b == 1
+            zB2 := zB2 or b == 2
+            lvB := na(lvB) ? lv : math.min(lvB, lv)
+        if low <= lv + 0.1 * atr and close > lv - 0.3 * atr and close[1] > lv
+            qB1 := qB1 or b == 1
+            qB2 := qB2 or b == 2
+        if lv < close
+            nzS := na(nzS) ? lv : math.max(nzS, lv)
+if array.size(resL) > 0
+    for k = 0 to array.size(resL) - 1
+        lv = array.get(resL, k)
+        b = array.get(resB, k)
+        if high >= lv - 0.1 * atr and close < lv and close[1] < lv
+            zS1 := zS1 or b == 1
+            zS2 := zS2 or b == 2
+            lvS := na(lvS) ? lv : math.max(lvS, lv)
+        if high >= lv - 0.1 * atr and close < lv + 0.3 * atr and close[1] < lv
+            qS1 := qS1 or b == 1
+            qS2 := qS2 or b == 2
+        if lv > close
+            nzB := na(nzB) ? lv : math.min(nzB, lv)
+if array.size(dB) > 0
+    for k = 0 to array.size(dB) - 1
+        bot = array.get(dB, k)
+        top = array.get(dT, k)
+        if low <= top and close > bot and close[1] > top
+            zB4 := true
+            lvB := na(lvB) ? bot : math.min(lvB, bot)
+        if low <= top and close > bot - 0.3 * atr and close[1] > top
+            qB4 := true
+        if top < close
+            nzS := na(nzS) ? top : math.max(nzS, top)
+if array.size(sB) > 0
+    for k = 0 to array.size(sB) - 1
+        bot = array.get(sB, k)
+        top = array.get(sT, k)
+        if high >= bot and close < top and close[1] < bot
+            zS4 := true
+            lvS := na(lvS) ? top : math.max(lvS, top)
+        if high >= bot and close < top + 0.3 * atr and close[1] < bot
+            qS4 := true
+        if bot > close
+            nzB := na(nzB) ? bot : math.min(nzB, bot)
+// confirmations
+starB = close[2] < open[2] and math.abs(close[2] - open[2]) >= 0.5 * (high[2] - low[2]) and body[1] <= 0.5 * math.abs(close[2] - open[2]) and close > open and close > (open[2] + close[2]) / 2
+starS = close[2] > open[2] and math.abs(close[2] - open[2]) >= 0.5 * (high[2] - low[2]) and body[1] <= 0.5 * math.abs(close[2] - open[2]) and close < open and close < (open[2] + close[2]) / 2
+wkB = dnW >= 0.5 * rng
+pnB = dnW >= 0.6 * rng and body <= 0.3 * rng
+egB = close > open and close[1] < open[1] and close >= open[1] and open <= close[1]
+dbB = f_dbl(true)
+wkS = upW >= 0.5 * rng
+pnS = upW >= 0.6 * rng and body <= 0.3 * rng
+egS = close < open and close[1] > open[1] and close <= open[1] and open >= close[1]
+dbS = f_dbl(false)
+qdipB = down3 or cr < 35 or (close - low) <= 0.2 * rng
+qdipS = up3 or cr > 165 or (high - close) <= 0.2 * rng
+f_trigOk(code, wk, pn, eg, st, db) =>
+    switch code
+        0 => true
+        1 => wk
+        2 => pn
+        3 => eg
+        4 => st
+        5 => db
+        6 => wk or pn or eg or st
+        => false
+f_zoneOk(zm, a1, a2, a4) => (zm == 1 and a1) or (zm == 2 and a2) or (zm == 4 and a4) or (zm == 7 and (a1 or a2 or a4))
+
+// ---- the combinations ----
+N = 50
+cTrig = array.from(7, 0, 7, 0, 0, 7, 2, 7, 2, 2, 7, 7, 0, 7, 7, 2, 2, 7, 0, 7, 2, 7, 5, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0, 0, 2, 0, 5, 7, 7, 0, 6, 6, 6, 6, 6, 6, 1, 6, 7, 7)
+cZone = array.from(7, 1, 7, 1, 1, 2, 7, 7, 2, 2, 7, 7, 1, 7, 7, 2, 7, 1, 7, 7, 7, 7, 7, 2, 1, 1, 7, 4, 7, 7, 7, 4, 2, 7, 7, 1, 7, 2, 2, 1, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1)
+cFilt = array.from(3, 1, 3, 1, 1, 3, 0, 0, 0, 0, 0, 4, 2, 0, 2, 0, 0, 0, 4, 2, 0, 0, 0, 0, 0, 2, 0, 0, 2, 5, 4, 0, 5, 6, 0, 0, 0, 3, 0, 2, 1, 3, 1, 1, 3, 2, 5, 6, 3, 5)
+cTp = array.from(2.0, 2.0, 2.0, 2.0, 1.5, 2.0, 1.5, -1.0, 2.0, 3.0, -1.0, 3.0, 2.0, -1.0, 3.0, 2.0, 1.5, 3.0, 2.0, -1.0, 2.0, -1.0, 2.0, 1.5, 3.0, 1.5, 1.5, 2.0, 3.0, 3.0, 3.0, 3.0, 2.0, -1.0, 3.0, -1.0, 1.5, 1.5, -1.0, 1.5, 1.5, 1.5, 1.5, 1.0, 1.0, 1.0, 2.0, 1.5, 3.0, 2.0)
+cHold = array.from(6, 6, 30, 30, 30, 6, 30, 6, 30, 6, 30, 6, 6, 30, 6, 6, 6, 30, 30, 30, 30, 6, 30, 30, 30, 30, 30, 30, 30, 6, 30, 30, 30, 30, 30, 6, 30, 30, 6, 30, 30, 6, 30, 30, 30, 6, 30, 30, 30, 30)
+cBe = array.from(0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0)
+
+var int[] pos = array.new_int(N, 0)
+var float[] en = array.new_float(N, 0.0)
+var float[] cur = array.new_float(N, 0.0)
+var float[] tg = array.new_float(N, 0.0)
+var float[] rrA = array.new_float(N, 0.0)
+var float[] lt = array.new_float(N, 0.0)
+var int[] eb = array.new_int(N, 0)
+var int[] et = array.new_int(N, 0)
+var bool[] bd = array.new_bool(N, false)
+var float[] net = array.new_float(N * 3, 0.0)
+var int[] cnt = array.new_int(N * 3, 0)
+var int[] wn = array.new_int(N * 3, 0)
+var float[] eq = array.new_float(N, 0.0)
+var float[] pk = array.new_float(N, 0.0)
+var float[] dd = array.new_float(N, 0.0)
+f_book(i, px) =>
+    s = array.get(pos, i)
+    l = array.get(lt, i)
+    e = array.get(en, i)
+    days = (time_close - array.get(et, i)) / 86400000.0
+    p = s * (px - e) * l - costPx * l - swapYr / 100.0 / 365.0 * e * days * l
+    y = math.max(0, math.min(2, year(time) - 2024))
+    array.set(net, i * 3 + y, array.get(net, i * 3 + y) + p)
+    array.set(cnt, i * 3 + y, array.get(cnt, i * 3 + y) + 1)
+    if p > 0
+        array.set(wn, i * 3 + y, array.get(wn, i * 3 + y) + 1)
+    q = array.get(eq, i) + p
+    array.set(eq, i, q)
+    array.set(pk, i, math.max(array.get(pk, i), q))
+    array.set(dd, i, math.max(array.get(dd, i), array.get(pk, i) - q))
+    array.set(pos, i, 0)
+var int t0 = time
+highFirst = (high - open) < (open - low)
+for i = 0 to N - 1
+    s = array.get(pos, i)
+    if s != 0 and bar_index > array.get(eb, i)
+        stp = array.get(cur, i)
+        tgt = array.get(tg, i)
+        float px = na
+        if s == 1
+            if open <= stp
+                px := open
+            else if open >= tgt
+                px := open
+            else
+                hs = low <= stp
+                ht = high >= tgt
+                px := hs and ht ? (highFirst ? tgt : stp) : hs ? stp : ht ? tgt : na
+        else
+            if open >= stp
+                px := open
+            else if open <= tgt
+                px := open
+            else
+                hs = high >= stp
+                ht = low <= tgt
+                px := hs and ht ? (highFirst ? stp : tgt) : hs ? stp : ht ? tgt : na
+        if not na(px)
+            f_book(i, px)
+        else
+            e = array.get(en, i)
+            if array.get(cBe, i) == 1 and not array.get(bd, i) and s * ((s == 1 ? high : low) - e) >= array.get(rrA, i)
+                array.set(cur, i, e + s * costPx)
+                array.set(bd, i, true)
+            if bar_index - array.get(eb, i) >= array.get(cHold, i)
+                f_book(i, close)
+                array.set(pos, i, 2)
+    if array.get(pos, i) == 2
+        array.set(pos, i, 0)
+    else if array.get(pos, i) == 0
+        trg = array.get(cTrig, i)
+        zm = array.get(cZone, i)
+        fc = array.get(cFilt, i)
+        int side = 0
+        float ext = na
+        float nzz = na
+        if trg == 7
+            if f_zoneOk(zm, qS1, qS2, qS4) and qdipS and f_trendOk(fc, -1)
+                side := -1
+                ext := (na(lvS) ? high : math.max(high, lvS)) + 0.15 * atr
+                nzz := nzS
+            else if f_zoneOk(zm, qB1, qB2, qB4) and qdipB and f_trendOk(fc, 1)
+                side := 1
+                ext := (na(lvB) ? low : math.min(low, lvB)) - 0.15 * atr
+                nzz := nzB
+        else
+            if f_zoneOk(zm, zS1, zS2, zS4) and f_trigOk(trg, wkS, pnS, egS, starS, dbS) and f_trendOk(fc, -1)
+                side := -1
+                ext := starS ? math.max(high, high[1]) : high
+                nzz := nzS
+            else if f_zoneOk(zm, zB1, zB2, zB4) and f_trigOk(trg, wkB, pnB, egB, starB, dbB) and f_trendOk(fc, 1)
+                side := 1
+                ext := starB ? math.min(low, low[1]) : low
+                nzz := nzB
+        if side != 0
+            stp = ext - side * 0.1 * atr
+            r = side * (close - stp)
+            if r < 0.3 * atr
+                stp := close - side * 0.3 * atr
+                r := 0.3 * atr
+            ok = r <= 3 * atr
+            rr = r + costPx / 2
+            tp = array.get(cTp, i)
+            tgt = close + side * tp * rr
+            if tp < 0
+                if na(nzz)
+                    ok := false
+                else
+                    rz = side * (nzz - close) / rr
+                    ok := ok and rz >= 1.0
+                    tgt := close + side * math.min(rz, 5.0) * rr
+            if ok
+                array.set(pos, i, side)
+                array.set(en, i, close)
+                array.set(cur, i, stp)
+                array.set(tg, i, tgt)
+                array.set(rrA, i, rr)
+                array.set(lt, i, f_qty(rr))
+                array.set(eb, i, bar_index)
+                array.set(et, i, time_close)
+                array.set(bd, i, false)
+
+// ---- update zones with this bar (used from the next bar on) ----
+if bar_index >= 6
+    if high[3] == ta.highest(high, 7)
+        array.push(ph, high[3])
+    if low[3] == ta.lowest(low, 7)
+        array.push(pl, low[3])
+if array.size(ph) > 0
+    for k = array.size(ph) - 1 to 0
+        if close > array.get(ph, k)
+            array.remove(ph, k)
+if array.size(pl) > 0
+    for k = array.size(pl) - 1 to 0
+        if close < array.get(pl, k)
+            array.remove(pl, k)
+while array.size(ph) > 6
+    array.shift(ph)
+while array.size(pl) > 6
+    array.shift(pl)
+if bar_index >= 2
+    if close[2] < open[2] and low - high[2] >= 0.25 * atr and close[1] > open[1]
+        array.push(dB, low[2])
+        array.push(dT, high[2])
+    if close[2] > open[2] and low[2] - high >= 0.25 * atr and close[1] < open[1]
+        array.push(sB, low[2])
+        array.push(sT, high[2])
+if array.size(dB) > 0
+    for k = array.size(dB) - 1 to 0
+        if close < array.get(dB, k)
+            array.remove(dB, k)
+            array.remove(dT, k)
+if array.size(sB) > 0
+    for k = array.size(sB) - 1 to 0
+        if close > array.get(sT, k)
+            array.remove(sB, k)
+            array.remove(sT, k)
+while array.size(dB) > 6
+    array.shift(dB)
+    array.shift(dT)
+while array.size(sB) > 6
+    array.shift(sB)
+    array.shift(sT)
+
+if barstate.islastconfirmedhistory
+    log.info("GRID " + syminfo.ticker + " from " + str.format_time(t0, "yyyy-MM-dd") + " cost " + str.tostring(costPx) + " minlot " + str.tostring(minLot))
+    for i = 0 to N - 1
+        n = array.get(cnt, i * 3) + array.get(cnt, i * 3 + 1) + array.get(cnt, i * 3 + 2)
+        w = array.get(wn, i * 3) + array.get(wn, i * 3 + 1) + array.get(wn, i * 3 + 2)
+        tot = array.get(net, i * 3) + array.get(net, i * 3 + 1) + array.get(net, i * 3 + 2)
+        log.info("G|" + str.tostring(i) + "|c|n=" + str.tostring(n) + "|win=" + str.tostring(n > 0 ? 100.0 * w / n : 0, "#.0") +
+             "|y24=" + str.tostring(array.get(net, i * 3), "#") + "/" + str.tostring(array.get(cnt, i * 3)) +
+             "|y25=" + str.tostring(array.get(net, i * 3 + 1), "#") + "/" + str.tostring(array.get(cnt, i * 3 + 1)) +
+             "|y26=" + str.tostring(array.get(net, i * 3 + 2), "#") + "/" + str.tostring(array.get(cnt, i * 3 + 2)) +
+             "|all=" + str.tostring(tot, "#") + "|dd=" + str.tostring(array.get(dd, i), "#"))

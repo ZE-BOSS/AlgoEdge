@@ -1,0 +1,103 @@
+Best total R per confirmation (>=1 trade/wk, both halves positive, at most 1 losing year) - forex, gold, indices
+trig          dbl  engulf   mss   pin    ql   rej  star  touch   wick
+sym                                                                  
+AUDUSD       36.0     NaN   NaN  24.0   NaN   NaN   NaN    NaN   18.0
+EURJPY        NaN     NaN   NaN  35.0  35.0  89.0   NaN    NaN  107.0
+EURUSD       52.0    38.0  23.0   NaN   NaN  32.0   NaN    NaN   25.0
+GBPJPY        NaN    19.0   NaN   NaN  19.0   NaN   NaN    NaN    NaN
+GBPUSD        NaN     NaN  29.0  43.0  35.0   9.0  30.0    NaN    NaN
+USDJPY        6.0    30.0  36.0  23.0   NaN  44.0   NaN   45.0   55.0
+US_SP_500    46.0     NaN  22.0   NaN   NaN   NaN   NaN   24.0    NaN
+US_Tech_100   5.0    15.0  27.0  20.0  29.0   NaN  16.0   28.0    NaN
+XAUUSD       27.0     NaN  77.0  68.0   NaN  66.0   NaN   22.0   45.0
+
+by zone
+zone          any  dbos   obf    pdw   sw4
+sym                                       
+AUDUSD       24.0   NaN   NaN   36.0  18.0
+EURJPY       90.0  23.0  35.0  107.0  24.0
+EURUSD       52.0  23.0   NaN   38.0  32.0
+GBPJPY       19.0  13.0   NaN   19.0  10.0
+GBPUSD       28.0   NaN  35.0   43.0   NaN
+USDJPY       55.0  37.0   NaN   42.0  45.0
+US_SP_500    46.0   NaN   NaN   33.0   NaN
+US_Tech_100  27.0  29.0   NaN   27.0  17.0
+XAUUSD       77.0   NaN  22.0   68.0  27.0
+
+by entry TF
+E            300    900    3600   14400
+sym                                    
+AUDUSD         NaN    NaN    NaN   36.0
+EURJPY         NaN   35.0   23.0  107.0
+EURUSD        23.0    NaN   38.0   52.0
+GBPJPY         NaN    NaN   19.0   19.0
+GBPUSD         NaN   35.0    NaN   43.0
+USDJPY         NaN    NaN   36.0   55.0
+US_SP_500      NaN    NaN   22.0   46.0
+US_Tech_100    8.0   29.0   27.0   28.0
+XAUUSD         NaN    6.0   77.0   66.0
+
+by trend filter
+filt         d_ema  d_ms  h4_e  h4_ms   none    td   td2
+sym                                                     
+AUDUSD        24.0   NaN  19.0    NaN   36.0   NaN   NaN
+EURJPY         NaN  24.0   NaN   58.0  107.0  31.0  37.0
+EURUSD         NaN  38.0   NaN    NaN   52.0   NaN   NaN
+GBPJPY        19.0   NaN  19.0    NaN   13.0   NaN   NaN
+GBPUSD        29.0   9.0  30.0    NaN   43.0   NaN  29.0
+USDJPY        45.0  40.0  28.0    NaN   55.0  32.0  18.0
+US_SP_500      NaN  22.0   5.0   13.0   46.0   6.0  24.0
+US_Tech_100   27.0  27.0  17.0   20.0   29.0   NaN  16.0
+XAUUSD        25.0  26.0  77.0   68.0   46.0  69.0  61.0
+
+avg R per trade, all configs, by trig
+trig           dbl  engulf    mss    pin     ql    rej   star  touch   wick
+sym                                                                        
+AUDUSD      -0.143  -0.162 -0.206 -0.099 -0.110 -0.127 -0.117 -0.198 -0.125
+EURJPY      -0.110  -0.102 -0.098 -0.125 -0.062 -0.086 -0.168 -0.136 -0.080
+EURUSD      -0.111  -0.157 -0.090 -0.048 -0.097 -0.104 -0.079 -0.131 -0.093
+GBPJPY      -0.197  -0.124 -0.155 -0.145 -0.103 -0.154 -0.122 -0.190 -0.163
+GBPUSD      -0.133  -0.102 -0.149 -0.136 -0.102 -0.131 -0.043 -0.174 -0.142
+USDJPY      -0.097  -0.050 -0.054 -0.063 -0.123 -0.051 -0.100 -0.134 -0.054
+US_SP_500   -0.058  -0.102 -0.083 -0.062 -0.117 -0.062 -0.020 -0.101 -0.071
+US_Tech_100 -0.148  -0.140 -0.094 -0.106 -0.109 -0.117  0.016 -0.128 -0.124
+XAUUSD      -0.039  -0.044 -0.015 -0.001 -0.092 -0.011 -0.047 -0.109 -0.018
+
+avg R per trade, all configs, by zone
+zone           any   dbos    obf    pdw    sw4
+sym                                           
+AUDUSD      -0.169 -0.064 -0.243 -0.168 -0.083
+EURJPY      -0.116 -0.047 -0.094 -0.127 -0.126
+EURUSD      -0.125 -0.026 -0.176 -0.121 -0.055
+GBPJPY      -0.150 -0.133 -0.173 -0.154 -0.149
+GBPUSD      -0.135 -0.129 -0.088 -0.149 -0.135
+USDJPY      -0.097 -0.076 -0.098 -0.096 -0.030
+US_SP_500   -0.078  0.003 -0.136 -0.078 -0.083
+US_Tech_100 -0.085  0.005 -0.259 -0.073 -0.122
+XAUUSD      -0.051 -0.017 -0.020 -0.062 -0.048
+
+avg R per trade, all configs, by filt
+filt         d_ema   d_ms   h4_e  h4_ms   none     td    td2
+sym                                                         
+AUDUSD      -0.134 -0.163 -0.141 -0.154 -0.151 -0.154 -0.122
+EURJPY      -0.148 -0.114 -0.118 -0.075 -0.112 -0.046 -0.113
+EURUSD      -0.105 -0.085 -0.105 -0.129 -0.087 -0.093 -0.105
+GBPJPY      -0.132 -0.166 -0.118 -0.139 -0.118 -0.216 -0.184
+GBPUSD      -0.105 -0.101 -0.125 -0.158 -0.120 -0.155 -0.135
+USDJPY      -0.071 -0.042 -0.086 -0.108 -0.068 -0.101 -0.087
+US_SP_500   -0.045 -0.072 -0.103 -0.082 -0.082 -0.100 -0.066
+US_Tech_100 -0.117 -0.088 -0.098 -0.141 -0.081 -0.131 -0.125
+XAUUSD      -0.059 -0.071 -0.055 -0.002 -0.088 -0.007  0.006
+
+avg R per trade, all configs, by E
+E            300    900    3600   14400
+sym                                    
+AUDUSD      -0.282 -0.222 -0.124 -0.068
+EURJPY      -0.196 -0.160 -0.101 -0.035
+EURUSD      -0.216 -0.170 -0.077 -0.037
+GBPJPY      -0.256 -0.207 -0.101 -0.133
+GBPUSD      -0.209 -0.160 -0.134 -0.076
+USDJPY      -0.125 -0.150 -0.068 -0.007
+US_SP_500   -0.157 -0.123 -0.071 -0.023
+US_Tech_100 -0.113 -0.103 -0.112 -0.117
+XAUUSD      -0.116 -0.066 -0.070  0.027
