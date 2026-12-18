@@ -5,6 +5,7 @@ import sys, os, json, numpy as np, pandas as pd
 from common import load_m5, cost_for, stats, sim_path, C
 from data import resample
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'out')
+GAP = os.getenv('GAP', '1') == '1'
 
 def ema(x, n): return pd.Series(x).ewm(span=n, adjust=False).mean().values
 
@@ -24,6 +25,23 @@ def dja_signals(o, h, l, c, side, sep=0.2, pull=1.0, cool=5, k_spike=3.0):
     sig[:60] = False
     return sig, A
 
+def sim_gap(arr, k0, e, side, stop, tgt, cost, hold):
+    """Single target, no BE. A stop hit inside a SPIKE bar fills at the spike's end (the bar's extreme), not at the
+    stop: on Crash/Boom a spike is one jump that gaps through stops."""
+    o, h, l, c, t = arr
+    r = side * (e - stop) + cost / 2
+    en = min(len(c), k0 + 1 + hold)
+    for i in range(k0 + 1, en):
+        if side == 1 and l[i] <= stop:
+            px = l[i] if (o[i] - l[i]) > 0.5 * (e - stop) else stop
+            return (px - e - cost) / r, i
+        if side == -1 and h[i] >= stop:
+            px = h[i] if (h[i] - o[i]) > 0.5 * (stop - e) else stop
+            return (e - px - cost) / r, i
+        if (side == 1 and h[i] >= tgt) or (side == -1 and l[i] <= tgt):
+            return (side * (tgt - e) - cost) / r, i
+    return (side * (c[en - 1] - e) - cost) / r, en - 1
+
 def run_grid(o, h, l, c, t, side, cost):
     arr = (o, h, l, c, t); sig, A = dja_signals(o, h, l, c, side)
     idx = np.flatnonzero(sig); out = {}
@@ -39,9 +57,13 @@ def run_grid(o, h, l, c, t, side, cost):
                     e = c[i]; stop = (lo20[i] - slb * A[i]) if side == 1 else (hi20[i] + slb * A[i])
                     r = side * (e - stop)
                     if not np.isfinite(r) or r <= 0: continue
-                    res = sim_path(arr, i, e, side, stop, [(1.0, e + side * tpR * (r + cost / 2))], cost, be_at=None, hold=hold)
-                    if res is None: continue
-                    R.append(res[0]); busy = res[2]; day_n[d] = day_n.get(d, 0) + 1
+                    if GAP:
+                        Rv, xi = sim_gap(arr, i, e, side, stop, e + side * tpR * (r + cost / 2), cost, hold)
+                    else:
+                        res = sim_path(arr, i, e, side, stop, [(1.0, e + side * tpR * (r + cost / 2))], cost, be_at=None, hold=hold)
+                        if res is None: continue
+                        Rv, xi = res[0], res[2]
+                    R.append(Rv); busy = xi; day_n[d] = day_n.get(d, 0) + 1
                 out[f'sl{slb}|tp{tpR}|h{hold}'] = R
     return out
 
@@ -74,4 +96,4 @@ if __name__ == '__main__':
         r['null'] = {k: [round(float(q), 1) for q in np.percentile(v, [5, 50, 95])] for k, v in nul.items()}
         r['pctile'] = {k: round(float((np.array(nul[k]) < sum(real[k])).mean()), 2) for k in real}
         res[sym] = r; print(sym, 'done', flush=True)
-        json.dump(res, open(os.path.join(OUT, 'crashboom.json'), 'w'), indent=1)
+        json.dump(res, open(os.path.join(OUT, 'crashboom_gap.json' if GAP else 'crashboom.json'), 'w'), indent=1)
