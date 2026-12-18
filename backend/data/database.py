@@ -89,6 +89,7 @@ async def init_db():
             "ALTER TABLE wickwall_trades ADD COLUMN key_confirmation VARCHAR(80);",
             "ALTER TABLE wickwall_trades ADD COLUMN weak_confirmation VARCHAR(80);",
             "ALTER TABLE wickwall_trades ADD COLUMN loss_reason TEXT;",
+            "ALTER TABLE wickwall_trades ADD COLUMN exit_mode VARCHAR(12);",
             "ALTER TABLE wickwall_settings ADD COLUMN review_utc VARCHAR(5);",
             "ALTER TABLE wickwall_settings ADD COLUMN last_review VARCHAR(10);",
             "ALTER TABLE wickwall_settings ADD COLUMN ui JSON;",

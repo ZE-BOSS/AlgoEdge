@@ -8,6 +8,7 @@ import { qk } from '../../services/servers';
 import { askPermission, notifySupported } from '../../services/systemNotify';
 import { AMBER, GREEN, RED, muted } from './common';
 import useNarrow from './useNarrow';
+import TradeTicket from './TradeTicket';
 
 const COLOR = { error: RED, warning: AMBER, success: GREEN, info: 'var(--text-secondary, #8b949e)' };
 const ago = (iso) => {
@@ -18,6 +19,7 @@ const ago = (iso) => {
 export default function NotificationBell() {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [ticket, setTicket] = useState(null);
   const narrow = useNarrow();
   const [perm, setPerm] = useState(() => (notifySupported() ? Notification.permission : 'unsupported'));
   const box = useRef(null);
@@ -38,6 +40,7 @@ export default function NotificationBell() {
   const iphone = typeof navigator !== 'undefined' && /iPhone|iPad/.test(navigator.userAgent);
   return (
     <div ref={box} style={{ position: 'relative' }}>
+      {ticket && <TradeTicket token={ticket} onClose={() => setTicket(null)} />}
       <button className="btn btn-sm btn-secondary" onClick={() => setOpen(!open)} aria-label="Notifications" style={{ position: 'relative' }}>
         {unread ? <BellRing size={15} /> : <Bell size={15} />}
         {!!unread && <span style={{ position: 'absolute', top: -6, right: -6, background: RED, color: '#fff', borderRadius: 9, fontSize: 10.5, minWidth: 17, height: 17,
@@ -68,6 +71,10 @@ export default function NotificationBell() {
                 <span style={{ ...muted, fontSize: 11.5, whiteSpace: 'nowrap' }}>{n.time ? ago(n.time) : ''}</span>
               </div>
               {n.body && <div style={{ fontSize: 12.5, whiteSpace: 'pre-line', marginTop: 2, ...muted }}>{n.body}</div>}
+              {n.data?.ticket && (
+                <button className="btn btn-sm btn-primary" style={{ marginTop: 6 }} onClick={() => { setTicket(n.data.ticket); setOpen(false); }}>
+                  Trade it {n.data.side ? `(${n.data.side})` : ''}</button>
+              )}
             </div>
           ))}
         </div>

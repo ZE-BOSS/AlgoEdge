@@ -24,6 +24,7 @@ import Journal from '../components/manual/Journal';
 import Debrief from '../components/manual/Debrief';
 import RulesPanel, { RulesChip } from '../components/manual/RulesPanel';
 import NotificationBell from '../components/manual/NotificationBell';
+import TradeTicket from '../components/manual/TradeTicket';
 import useNarrow from '../components/manual/useNarrow';
 import ZoneMethod from '../components/manual/ZoneMethod';
 import { AMBER, BLUE, GREEN, RED, copyText, dp, errText, fmt, input, money, muted, when } from '../components/manual/common';
@@ -425,6 +426,14 @@ export default function ManualTrading() {
   const [tf, setTf] = usePref('tf', 'M15');
   const [tab, setTab] = usePref('tab', 'zones');
   const [levels, setLevels] = useState(null);
+  // a phone / desktop notification for a setup opens this page with ?ticket=...: show the one-tap trade dialog
+  const [tapTicket, setTapTicket] = useState(() => {
+    try { return new URLSearchParams(window.location.search).get('ticket'); } catch { return null; }
+  });
+  const closeTicket = () => {
+    setTapTicket(null);
+    try { const u = new URL(window.location.href); u.searchParams.delete('ticket'); window.history.replaceState(null, '', u.toString()); } catch { /* old browser */ }
+  };
   const [showRejected, setShowRejected] = usePref('showRejected', false);
   const [discuss, setDiscuss] = useState(null);
   const [draft, setDraft] = useState({ side: 'BOTH', a: '', b: '', days: 10, note: '', picking: false });
@@ -581,6 +590,7 @@ export default function ManualTrading() {
         <span style={{ flex: 1 }} />
         <RulesChip symbol={symbol} onClick={() => rulesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })} />
         <NotificationBell />
+        {tapTicket && <TradeTicket token={tapTicket} onClose={closeTicket} />}
         <button className="btn btn-sm btn-secondary" title={alertsOn ? 'Telegram alerts are on: click to turn off' : 'Telegram alerts are off: click to turn on'}
                 onClick={() => wickwall.saveSettings({ alerts: !alertsOn }).then(() => qc.invalidateQueries({ queryKey: qk('ww-status') }))}>
           {alertsOn ? <Bell size={14} /> : <BellOff size={14} />}{narrow ? null : alertsOn ? ' Telegram on' : ' Telegram off'}</button>

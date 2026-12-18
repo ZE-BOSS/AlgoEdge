@@ -17,7 +17,8 @@ export default function useWickwallFeed() {
     let last = null;
     const key = () => `ww-feed-last:${activeServerId() || 'default'}`;
     const show = (n) => add({
-      type: TYPE[n.level] || 'info', title: n.title, message: n.body || '', tag: `ww-${n.id}`, url: '/manual-trading',
+      type: TYPE[n.level] || 'info', title: n.title, message: n.body || '', tag: `ww-${n.id}`,
+      url: n.data?.ticket ? `/manual-trading?ticket=${encodeURIComponent(n.data.ticket)}` : '/manual-trading',
       duration: n.level === 'error' || n.level === 'warning' ? 20000 : 10000, system: LOUD.has(n.kind),
     });
     const run = async () => {

@@ -646,6 +646,7 @@ class OrderIn(BaseModel):
     entry_reason: str | None = None          # why you are taking it, in your words
     key_confirmation: str | None = None      # the confirmation that mattered most
     weak_confirmation: str | None = None     # the one that mattered least / you were unsure of
+    exit_mode: str | None = None             # plan | smart | zone (tickets.py); None = plan
 
 
 @router.post("/order")
@@ -655,14 +656,22 @@ async def order(body: OrderIn, user: User = Depends(get_current_user)):
 
     Once MT5 has filled anything, this answers ok: the journal is written afterwards and a failure there is
     reported as a warning, never as an error that would invite a second click."""
+    return await place_order(user.id, body)
+
+
+async def place_order(user_id: str, body: OrderIn) -> dict:
+    """The order path shared by the order panel and tap-to-trade tickets (raises HTTPException when refused)."""
+    from backend.wickwall.tickets import EXIT_MODES
+    if body.exit_mode is not None and body.exit_mode not in EXIT_MODES:
+        raise HTTPException(400, "exit_mode must be plan, smart or zone")
     sym = _sym(body.symbol)
     if body.lots <= 0:
         raise HTTPException(400, "lots must be above zero")
     side = body.side.upper()
     rules_warn = None
     try:
-        rules_ = DSC.rules(await _settings(user.id))
-        why = DSC.check(await DSC.state(user.id, rules_), sym, side)
+        rules_ = DSC.rules(await _settings(user_id))
+        why = DSC.check(await DSC.state(user_id, rules_), sym, side)
     except Exception as e:                     # the rules could not be read: do not block the trade over it
         logger.warning(f"[WICKWALL] rules check failed: {e}")
         rules_, why, rules_warn = dict(DSC.DEFAULTS), [], "today's rules could not be checked"
@@ -670,7 +679,7 @@ async def order(body: OrderIn, user: User = Depends(get_current_user)):
         raise HTTPException(423, "Your rules say no trade now: " + "; ".join(why))
     if rules_["require_reason"] and not (body.entry_reason or "").strip():
         raise HTTPException(400, "Write why you are taking this trade first (one line is enough).")
-    lv = await _levels(user.id, sym, side, body.sl)
+    lv = await _levels(user_id, sym, side, body.sl)
     if not lv.get("ok"):
         raise HTTPException(400, lv.get("error", "cannot price this trade"))
     n = body.n_tps
@@ -690,18 +699,19 @@ async def order(body: OrderIn, user: User = Depends(get_current_user)):
     warnings = list(res.get("notes") or []) + ([rules_warn] if rules_warn else [])
     checks = None
     try:
-        await _settings(user.id)
+        await _settings(user_id)
         group = int(legs[0]["ticket"]) if legs[0].get("ticket") else None
         async with async_session() as s:
-            proto = WickwallTrade(user_id=user.id, source="platform", symbol=sym, side=side, entry=lv["entry"],
+            proto = WickwallTrade(user_id=user_id, source="platform", symbol=sym, side=side, entry=lv["entry"],
                                   sl=lv["sl"])
-            await wickwall_engine._review_entry(s, user.id, proto, int(time.time()))
+            await wickwall_engine._review_entry(s, user_id, proto, int(time.time()))
             checks = proto.checks
         why = {"entry_reason": (body.entry_reason or "").strip() or None,
                "key_confirmation": (body.key_confirmation or "").strip() or None,
                "weak_confirmation": (body.weak_confirmation or "").strip() or None}
         for x in legs:
-            await _journal_leg(user.id, sym, side, x, lv, targets[0] if n > 1 else None, x.get("tp") or tp2, group, proto, why, n)
+            await _journal_leg(user_id, sym, side, x, lv, targets[0] if n > 1 else None, x.get("tp") or tp2, group, proto, why, n,
+                               body.exit_mode)
     except Exception as e:  # the trades are open; only the journal is missing
         logger.exception(f"[WICKWALL] journal write after a filled order failed: {e}")
         warnings.append("the trades are open, but the journal entry was not saved: it will be added within a minute")
@@ -710,7 +720,7 @@ async def order(body: OrderIn, user: User = Depends(get_current_user)):
 
 
 async def _journal_leg(user_id: str, sym: str, side: str, leg: dict, lv: dict, tp1: float | None, target: float, group,
-                       proto, why: dict | None = None, n_tps: int = 2) -> None:
+                       proto, why: dict | None = None, n_tps: int = 2, exit_mode: str | None = None) -> None:
     """Write (or complete, if the engine logged the position first) the journal row for one leg."""
     ticket = leg.get("ticket")
     async with async_session() as s:
@@ -725,6 +735,8 @@ async def _journal_leg(user_id: str, sym: str, side: str, leg: dict, lv: dict, t
         # tp1: the first target (moves the rest to breakeven); tp2: this trade's own target
         row.sl, row.tp1, row.tp2, row.risk_price = lv["sl"], tp1, target, lv["risk_price"]
         row.group_id, row.leg, row.n_tps = group, leg["leg"], n_tps
+        if exit_mode and exit_mode != "plan":
+            row.exit_mode = exit_mode
         for k, v in (why or {}).items():
             if v:
                 setattr(row, k, v)
@@ -985,6 +997,45 @@ def now_day() -> str:
 
 
 # ── Notifications (the site's bell, pop-ups and phone notifications) ────────
+# ── Tap-to-trade tickets (tickets.py) ─────────────────────────────────────────
+@router.get("/tickets/{token}")
+async def ticket(token: str, user: User = Depends(get_current_user)):
+    from backend.wickwall import tickets as TK
+    t = await TK.get(token, user.id)
+    if not t:
+        raise HTTPException(404, "no such setup")
+    out = TK.as_dict(t)
+    try:
+        tk = await L.tick(t.symbol)
+        px = (tk["ask"] if t.side == "BUY" else tk["bid"]) if tk else None
+        out["price"] = px
+        out["fresh"], out["why"] = TK.freshness(t.side, t.entry, t.sl, px, t.expires_at) if t.status == "open" else (False, f"already {t.status}")
+    except Exception:
+        out["price"], out["fresh"], out["why"] = None, t.status == "open", None
+    return out
+
+
+class FireIn(BaseModel):
+    lots: float
+    n_tps: int | None = None
+    exit_mode: str | None = None
+
+
+@router.post("/tickets/{token}/fire")
+async def fire_ticket(token: str, body: FireIn, user: User = Depends(get_current_user)):
+    from backend.wickwall import tickets as TK
+    res = await TK.fire(token, body.lots, user.id, body.n_tps, body.exit_mode, via="site")
+    if not res.get("ok"):
+        raise HTTPException(409, res.get("error") or "not placed")
+    return res
+
+
+@router.post("/tickets/{token}/skip")
+async def skip_ticket(token: str, user: User = Depends(get_current_user)):
+    from backend.wickwall import tickets as TK
+    return {"ok": await TK.skip(token, user.id)}
+
+
 @router.get("/notifications")
 async def notifications(after: int | None = None, limit: int = 50, user: User = Depends(get_current_user)):
     return await NT.recent(user.id, after, min(max(limit, 1), 200))

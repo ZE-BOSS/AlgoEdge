@@ -31,7 +31,9 @@ from backend.wickwall import notify as N
 from backend.wickwall import orders as O
 from backend.wickwall import review as RV
 from backend.wickwall import strategy as S
+from backend.wickwall import tickets as TK
 from backend.wickwall.core import Zone
+from backend.wickwall.tg_trade import tap_trade_bot
 
 logger = get_logger(__name__)
 UTC = timezone.utc
@@ -160,6 +162,10 @@ class WickwallEngine:
             await self._journal(st)          # first, so a TP1 trade that just closed is known to _manage
             await self._manage(st)
             try:
+                await self._manage_smart(st)
+            except Exception as e:
+                logger.warning(f"[WICKWALL] smart exits: {e}")
+            try:
                 await self._rules_alerts(st)
             except Exception as e:
                 logger.warning(f"[WICKWALL] rules alerts: {e}")
@@ -196,9 +202,22 @@ class WickwallEngine:
                                      grade=sig["grade"], valid=sig["valid"], payload=sig, alerted=False)
                 s.add(row)
                 await s.commit()
+                if sig["valid"]:
+                    await self._smart_close(st, sym, sig)      # smart exits: an opposite setup closes the trade
+                token = await TK.create(st.user_id, sym, sig) if sig["valid"] else None
                 if st.alerts and sig["valid"] and sends_market_alerts():
                     title, body, data = signal_card(sym, sig, self._ds.get(st.user_id))
-                    await N.notify(st.user_id, "signal", title, body, "info", data)
+                    if token and not data.get("skip"):
+                        data["ticket"] = token
+                        body += "\nTap Trade to place it at your lots."
+                    carded = False
+                    if token and not data.get("skip"):
+                        try:
+                            carded = await tap_trade_bot.send_ticket(title, body, token, sig["side"],
+                                                                     TK.lot_choices(TK.saved_lots(st.ui, sym)))
+                        except Exception as e:
+                            logger.warning(f"[WICKWALL] tap-to-trade card: {e}")
+                    await N.notify(st.user_id, "signal", title, body, "info", data, telegram=not carded)
                     row.alerted = True
                     await s.commit()
         # price reached one of the trader's zones (the "agreed" list)
@@ -261,6 +280,55 @@ class WickwallEngine:
                         await N.notify(st.user_id, "trade", f"{t.symbol} {t.side}: TP1 taken, stop NOT moved",
                                        f"Could not move the stop to breakeven ({mv.get('error')}). Retrying every minute; "
                                        f"move it yourself if you can.", "error", {"symbol": t.symbol, "ticket": t.ticket})
+
+    async def _manage_smart(self, st):
+        """Smart exit, single-target trades: once price is +1R, stop to breakeven + spread (once)."""
+        from backend.data.database import async_session
+        from backend.wickwall.models import WickwallTrade
+        async with async_session() as s:
+            rows = list((await s.execute(select(WickwallTrade).where(
+                WickwallTrade.user_id == st.user_id, WickwallTrade.status == "OPEN", WickwallTrade.source == "platform",
+                WickwallTrade.exit_mode == "smart", WickwallTrade.leg.is_(None), WickwallTrade.tp1_done.is_(False)))).scalars().all())
+            for t in rows:
+                if not t.ticket or not t.risk_price:
+                    continue
+                tk = await L.tick(t.symbol)
+                if not tk:
+                    continue
+                px = tk["bid"] if t.side == "BUY" else tk["ask"]
+                if not TK.smart_be_due(t.side, t.entry, t.risk_price, px):
+                    continue
+                prof = S.PROFILES.get(S.canonical(t.symbol) or "", {})
+                be = t.entry + (prof.get("spread", 0.0) if t.side == "BUY" else -prof.get("spread", 0.0))
+                mv = await O.set_sltp(int(t.ticket), be, None)
+                if mv.get("success"):
+                    t.tp1_done = True
+                    await s.commit()
+                    if st.alerts:
+                        await N.notify(st.user_id, "trade", f"{t.symbol} {t.side}: +1R, stop to breakeven",
+                                       f"Stop moved to {be:.2f}; the target stays at the next zone. The trade closes early if "
+                                       f"the opposite setup confirms.", "success", {"symbol": t.symbol, "ticket": t.ticket})
+
+    async def _smart_close(self, st, sym: str, sig: dict):
+        """Smart exit: a confirmed setup the other way closes this market's smart trades at market."""
+        from backend.data.database import async_session
+        from backend.wickwall.models import WickwallTrade
+        async with async_session() as s:
+            rows = list((await s.execute(select(WickwallTrade).where(
+                WickwallTrade.user_id == st.user_id, WickwallTrade.status == "OPEN", WickwallTrade.source == "platform",
+                WickwallTrade.symbol == sym, WickwallTrade.exit_mode == "smart"))).scalars().all())
+        for t in rows:
+            if not t.ticket or not TK.closes_on(t.side, sig["side"]):
+                continue
+            res = await O.close(int(t.ticket))
+            if st.alerts:
+                if res.get("success"):
+                    await N.notify(st.user_id, "trade", f"{sym} {t.side} closed: opposite setup",
+                                   f"A {sig['side']} setup just confirmed at {sig['entry']:.2f} ({', '.join(sig.get('confirmations') or [])}), "
+                                   f"so the trade was closed at market (smart exit).", "info", {"symbol": sym, "ticket": t.ticket})
+                else:
+                    await N.notify(st.user_id, "trade", f"{sym} {t.side}: could not close on the opposite setup",
+                                   f"{res.get('error')}. Close it yourself if you agree.", "error", {"symbol": sym, "ticket": t.ticket})
 
     async def _journal(self, st):
         from backend.data.database import async_session

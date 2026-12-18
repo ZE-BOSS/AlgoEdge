@@ -23,3 +23,10 @@ export async function copyText(text) {
     return false;
   }
 }
+
+// Exit modes for an order (backend/wickwall/tickets.py EXIT_MODES)
+export const EXITS = [
+  { key: 'smart', name: 'Smart', text: 'One target at the next zone, breakeven at +1R, closed at market when the opposite setup confirms.' },
+  { key: 'zone', name: 'One TP', text: 'One target at the next zone, nothing else (tested best on gold).' },
+  { key: 'plan', name: 'Plan', text: 'Your take-profits; the rest goes to breakeven once TP1 fills.' },
+];

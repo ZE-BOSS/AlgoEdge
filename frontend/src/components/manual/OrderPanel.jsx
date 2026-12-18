@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Loader2, Minus, Plus, X } from 'lucide-react';
 import { wickwall } from '../../services/api';
 import { confirmOnLive } from '../../services/servers';
-import { AMBER, GREEN, RED, dp, errText, fmt, input, money, muted } from './common';
+import { AMBER, EXITS, GREEN, RED, dp, errText, fmt, input, money, muted } from './common';
 import { Card } from './ui';
 import { getPref, usePref } from './prefs';
 
@@ -32,6 +32,7 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
   const [lots, setLots] = usePref(`lots:${symbol}`, getPref('lots') ?? 0.1);
   const [n, setN] = usePref(`n_tps:${symbol}`, getPref('n_tps') ?? 2);
   const [legLots, setLegLots] = usePref(`legLots:${symbol}:${n}`, BLANKS[n] || BLANKS[2]);
+  const [exitMode, setExitMode] = usePref(`exit:${symbol}`, 'plan');   // plan | smart | zone (TradeTicket.jsx)
   const [sl, setSl] = useState('');
   const [tps, setTps] = useState(() => blank(n));
   const [why, setWhy] = useState({ entry_reason: '', key_confirmation: '', weak_confirmation: '' });
@@ -78,7 +79,7 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
     if (!confirmOnLive(`${side} ${symbol} at market, stop ${fmt(lv.sl, d)}: ${plan.legs.length} trade(s): ${lines}`)) return;
     setBusy(true); setMsg(null);
     try {
-      const { data } = await wickwall.order({ symbol, side, lots: +lots, sl: sl === '' ? null : +sl, n_tps: n,
+      const { data } = await wickwall.order({ symbol, side, lots: +lots, sl: sl === '' ? null : +sl, n_tps: n, exit_mode: exitMode,
         tps: plan.legs.map((x) => x.tp), leg_lots: plan.legs.map((x) => x.lots), ...why });
       const missed = (data.checks || []).filter((c) => c.ok === false).map((c) => c.rule);
       const warn = (data.warnings || []).length ? ` Note: ${data.warnings.join('; ')}.` : '';
@@ -119,6 +120,16 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
               ))}
             </div>
           </div>
+        </div>
+
+        <div style={{ marginTop: 10 }}>
+          {lab('Exit')}
+          <div style={{ display: 'flex', gap: 4, marginTop: 3, flexWrap: 'wrap' }}>
+            {EXITS.map((x) => (
+              <button key={x.key} title={x.text} className={`btn btn-sm ${exitMode === x.key ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setExitMode(x.key)}>{x.name}</button>
+            ))}
+          </div>
+          <div style={{ ...muted, fontSize: 11.5, marginTop: 3 }}>{EXITS.find((x) => x.key === exitMode)?.text}</div>
         </div>
 
         <div style={{ marginTop: 10 }}>

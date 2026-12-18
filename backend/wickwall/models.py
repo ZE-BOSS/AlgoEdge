@@ -106,6 +106,7 @@ class WickwallTrade(Base):
     loss_reason = Column(Text, nullable=True)      # on a loss: what went wrong, in his words
     exit_review = Column(JSON, nullable=True)      # [{rule, ok, detail}] on the exit
     notes = Column(Text, nullable=True)
+    exit_mode = Column(String(12), nullable=True)  # None/"plan": targets + BE after TP1 | "smart": BE at +1R, out on the next opposite setup
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -148,3 +149,26 @@ class WickwallNotification(Base):
     data = Column(JSON, nullable=True)         # e.g. {"symbol": "XAUUSD", "side": "SELL", "entry": 3723.5}
     read = Column(Boolean, default=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class WickwallTicket(Base):
+    """A setup the trader can take with one tap (site bell, phone notification or Telegram button), at his own lots.
+    One ticket per alerted setup; it fires once, and only while the setup is still fresh (tickets.py)."""
+    __tablename__ = "wickwall_tickets"
+    id = Column(BigInteger, primary_key=True, default=generate_id)
+    token = Column(String(24), unique=True, index=True)
+    user_id = Column(String(36), index=True)
+    symbol = Column(String(32))
+    side = Column(String(4))
+    grade = Column(String(4), nullable=True)
+    entry = Column(Float)                          # price at the signal
+    sl = Column(Float)
+    tp1 = Column(Float, nullable=True)
+    tp2 = Column(Float, nullable=True)
+    source = Column(String(16), default="WICKWALL")  # the strategy that raised it
+    expires_at = Column(BigInteger)                # epoch s
+    status = Column(String(10), default="open")    # open | fired | skipped | expired
+    fired_at = Column(DateTime(timezone=True), nullable=True)
+    fired_from = Column(String(10), nullable=True)  # site | telegram
+    result = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())

@@ -265,6 +265,10 @@ async def lifespan(app: FastAPI):
         try:
             from backend.wickwall.engine import wickwall_engine
             wickwall_engine.start()
+            from backend.wickwall.engine import sends_market_alerts as _ww_alerts
+            if _ww_alerts():
+                from backend.wickwall.tg_trade import tap_trade_bot
+                tap_trade_bot.start()   # Telegram lot buttons on setup cards (off if WICKWALL_TG_TRADE=0)
         except Exception as e:
             logger.warning(f"WICKWALL engine not started: {e}")
         # Strategy bot: back on after a restart if it was running before (a Stop keeps it off)
