@@ -8,7 +8,7 @@ import datetime as dt
 NUM = ['lot', 'n', 'win', 'net', 'blown', 'dd', 'wd', 'ww', 'wm', 'ld', 'lw', 'lm', 'nd', 'nw', 'nm', 'h1', 'h2', 'bd', 'pf', 'max_open']
 DATES = ['first_blow', 'wd_d', 'ww_d', 'wm_d']
 BALS = [200, 500, 700, 1000]; RISKS = ['low', 'medium', 'high', 'very high']
-RISK_TXT = {'low': '5%', 'medium': '15%', 'high': '40%', 'very high': '100%'}
+RISK_MULT = {'low': 1, 'medium': 2, 'high': 5, 'very high': 10}
 WEEKS = pd.date_range('2026-01-04', '2026-12-20', freq='W-SUN')
 MONTHS = pd.date_range('2026-01-01', '2026-12-01', freq='MS')
 
@@ -26,11 +26,11 @@ def _load():
             if isinstance(e, str): e = x['r'][e]
             d = dict(zip(NUM, e[:len(NUM)])); d.update({kk: _date(kk, vv) for kk, vv in zip(DATES, e[len(NUM):])})
             runs[k] = d
-        b = runs.get('best|500|medium'); dd = runs.get('default|500|medium')
+        b = runs.get('best|500|low'); dd = runs.get('default|500|low')
         if b: b.update(wk=x['wk'], eqw=x['eq'], mo=x['mo'])
         if dd: dd.update(mo=x['dmo'], wk=x.get('dwk'))
         A1, spr, ticks, vmin, ok, npos, nall = x['m']
-        P[sym] = dict(A1=A1, spr=spr, ticks=ticks, vmin=vmin, ok=bool(ok), npos=npos, nall=nall, sets=x['s'], b1=x['b1'], d1=x['d1'], runs=runs)
+        P[sym] = dict(A1=A1, spr=spr, ticks=ticks, vmin=vmin, ok=bool(ok), npos=npos, nall=nall, sets=x['s'], b1=x['b1'], d1=x['d1'], runs=runs, s1=x.get('s1', []))
     return P
 P = _load()
 
@@ -62,7 +62,7 @@ def img(fig):
     return '<img src="data:image/png;base64,' + base64.b64encode(b.getvalue()).decode() + '" style="width:100%"/>'
 
 def chart(sym, which='best'):
-    r = R(sym, f'{which}|500|medium')
+    r = R(sym, f'{which}|500|low')
     if not r or not r.get('wk'): return ''
     wk = r['wk']; eq = r.get('eqw') or []
     fig, ax = plt.subplots(figsize=(7.4, 1.45))
@@ -75,7 +75,7 @@ def chart(sym, which='best'):
     if eq:
         a2 = ax.twinx(); a2.plot(x[:len(eq)], eq, color='#257de0', lw=1.3); a2.tick_params(axis='y', labelsize=7, colors='#257de0')
         a2.set_ylabel('account $ (blown = back to $500)', fontsize=7, color='#257de0'); a2.spines[['top']].set_visible(False)
-    ax.set_title(f'{short(sym)} · best setting · $500 account, medium risk: weekly result (bars) and balance (line)', fontsize=8.5, loc='left')
+    ax.set_title(f'{short(sym)} · best setting · $500 account at the minimum lot: weekly result (bars) and balance (line)', fontsize=8.5, loc='left')
     return img(fig)
 
 CSS = """
@@ -97,19 +97,41 @@ td { padding: 1mm 1.3mm; border-bottom: 1px solid #edf0f4; } td.n, th.n { text-a
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 3mm; }
 """
 
-def best_of(sym):
-    """The run to headline: best setting, $500, medium risk."""
-    return R(sym, 'best|500|medium')
+HL = 'low'      # headline tier: the minimum lot
+SUMMARY_TXT = ''
+FEEDBACK = ''
+if os.path.exists(os.path.join(HERE, 'scalp_feedback.html')):
+    FEEDBACK = open(os.path.join(HERE, 'scalp_feedback.html')).read()
 
 def verdict(sym):
-    b = R(sym, 'best|500|medium'); lo = R(sym, 'best|500|low')
-    if not P[sym]['ok']:
-        return 'bad', 'No setting made money in both halves of the year without blowing the account at the minimum lot.'
-    if b['blown'] == 0 and b['h1'] > 0 and b['h2'] > 0:
-        return 'good', 'Made money in both halves of the year at $500 and medium risk without blowing the account.'
-    if lo and lo['blown'] == 0 and lo['net'] > 0:
-        return 'warn', 'Profitable only at low risk; at medium risk the account blew or a half-year lost.'
-    return 'warn', 'The best setting worked at the minimum lot on $1,000 but not at $500 with medium risk.'
+    """good = works on $500 at the minimum lot, several settings work, and the June pick still made money afterwards."""
+    p = P[sym]; lo = R(sym, 'best|500|low'); o = oos(sym)
+    if not p['ok']:
+        return 'bad', 'No setting made money in both halves of 2026 without blowing $1,000 at the minimum lot.'
+    on500 = lo and lo['blown'] == 0 and lo['h1'] > 0 and lo['h2'] > 0
+    frag = p['npos'] <= 3
+    held = o is not None and o['h2'] > 0
+    if on500 and not frag and held:
+        return 'good', 'Worked on $500 at the minimum lot in both halves of the year, several settings work, and the setting picked in June kept making money.'
+    why = []
+    if not on500: why.append('$500 at the minimum lot blew or lost a half-year')
+    if frag: why.append(f'only {p["npos"]} of {p["nall"]} settings worked, so it is fragile')
+    if not held: why.append('the setting that looked best in June lost money afterwards')
+    return 'warn', 'Made money in both halves on $1,000 at the minimum lot with its best setting, but ' + '; '.join(why) + '.'
+
+def oos(sym):
+    """Pick the setting with the best January-June result (minimum lot, $1,000), then see what it did July-December."""
+    s1 = P[sym]['s1']
+    if not s1: return None
+    r = max(s1, key=lambda x: x[7])
+    return dict(set=r[:5], h1=r[7], h2=r[8], blown=r[9])
+
+def oos_txt(sym):
+    o = oos(sym)
+    if not o: return ''
+    st = o['set']
+    return (f"Fairness check: the setting with the best January-June ({st[0]:g}x, stop {st[1]}, {st[2]} levels{', both' if st[3] else ''}{', daily re-lay' if st[4] else ''}) "
+            f"made {money(o['h1'])} then and <b>{money(o['h2'])}</b> in July-December.")
 
 def safe_lots(sym):
     """Lot at which the best setting's worst drawdown (found at the minimum lot on $1,000) is half the balance."""
@@ -119,17 +141,16 @@ def safe_lots(sym):
     return {bal: (0.5 * bal / per) for bal in BALS}
 
 def lots_txt(sym):
-    sl = safe_lots(sym); p = P[sym]
-    if not sl: return ''
-    parts = []
-    for bal, l in sl.items():
-        parts.append(f"${bal:,}: {'too small' if l < p['vmin'] else f'{l:.2f}'.rstrip('0').rstrip('.')}")
-    return ("Lot that would have kept the year's worst drawdown to half the account (best setting): " + ', '.join(parts) +
-            f". The minimum lot needs about <b>${2 * p['b1'][5]:,.0f}</b>.")
+    p = P[sym]
+    if not p['b1']: return ''
+    dd = p['b1'][5]
+    return (f"At the minimum lot ({p['vmin']:g}) the best setting's worst drawdown in the year was <b>${dd:,.0f}</b>. A smaller account only survives it if "
+            f"profit has built up first; starting just before it would have blown any account under ${dd:,.0f}. To keep that drawdown under half the account "
+            f"you need about <b>${2 * dd:,.0f}</b> per minimum lot.")
 
 def page_pair(sym):
     p = P[sym]; A1 = p['A1']
-    b = R(sym, 'best|500|medium'); d5 = R(sym, 'default|500|medium')
+    b = R(sym, 'best|500|low'); d5 = R(sym, 'default|500|low')
     kind, vt = verdict(sym)
     mat = []; det = []
     for sn in ('best', 'default'):
@@ -140,13 +161,13 @@ def page_pair(sym):
                 cells += (f"<td class='n muted'>{r['lot']:g}</td><td class='n {cls(r['net'])}'>{money(r['net'])}</td><td class='n {'neg' if r['blown'] else ''}'>{r['blown']}</td>"
                           if r else "<td></td><td></td><td></td>")
             mat.append(f"<tr><td>{'Best' if sn == 'best' else 'Default'}</td><td class='n'>${bal:,}</td>{cells}</tr>")
-            r = R(sym, f'{sn}|{bal}|medium')
+            r = R(sym, f'{sn}|{bal}|low')
             if r:
                 det.append(f"<tr><td>{'Best' if sn == 'best' else 'Default'}</td><td class='n'>${bal:,}</td><td class='n'>{r['n']:,}</td><td class='n'>{r['win']:.0f}%</td>"
                            f"<td class='n {cls(r['net'])}'>{money(r['net'])}</td><td class='n'>{r['blown']}</td><td class='n'>${abs(r['dd']):,.0f}</td>"
                            f"<td class='n {cls(r['wd'])}'>{money(r['wd'])}</td><td class='n {cls(r['ww'])}'>{money(r['ww'])}</td><td class='n {cls(r['wm'])}'>{money(r['wm'])}</td>"
                            f"<td class='n'>{r['ld']}/{r['nd']}</td><td class='n'>{r['lw']}/{r['nw']}</td><td class='n'>{r['lm']}/{r['nm']}</td></tr>")
-    rh = ''.join(f"<th class='n' colspan='3' style='text-align:center'>{rk} ({RISK_TXT[rk]})</th>" for rk in RISKS)
+    rh = ''.join(f"<th class='n' colspan='3' style='text-align:center'>{rk} · {RISK_MULT[rk]}x min = {RISK_MULT[rk] * p['vmin']:g} lot</th>" for rk in RISKS)
     rh2 = "<th class='n'>Lot</th><th class='n'>Net</th><th class='n'>Blown</th>" * 4
     mo = b.get('mo') or []
     mrow = ''.join(f"<td class='n {cls(v)}'>{money(v)}</td>" for v in mo)
@@ -156,17 +177,17 @@ def page_pair(sym):
     return f"""<div class="page"><div class="hdr"><h2>{sym}</h2><span>{fam(sym)} · per pair</span></div>
 <div class="box {kind} small"><b>{vt}</b> Best setting: {setting_txt(p['sets']['best'], A1)}. Median spread {p['spr']:.4g}, 1-minute range {A1:.4g}
 ({p['spr'] / A1 * 100:.0f}% of it), {p['ticks'] / 1e6:.1f} million ticks. {p['npos']} of {p['nall']} settings made money in both halves without blowing $1,000 at the minimum lot.
-{f"At the minimum lot ({p['vmin']:g}) the best setting's deepest drawdown over the year was <b>${p['b1'][5]:,.0f}</b>: an account smaller than that cannot ride it out, whatever risk level is chosen. " + lots_txt(sym) if p['b1'] else ''}</div>
+{lots_txt(sym)} {oos_txt(sym)}</div>
 {chart(sym)}
-<h3>Month by month · $500 account, medium risk</h3>
+<h3>Month by month · $500 account, minimum lot</h3>
 <table><tr><th>Setting</th>{mhead}</tr><tr><td>Best</td>{mrow}</tr><tr><td>Default</td>{drow}</tr></table>
 <h3>Net result and times blown, every account size and risk level (a blown account is replaced by a fresh one; net counts every deposit lost)</h3>
 <table class="small"><tr><th>Setting</th><th class="n">Start</th>{rh}</tr><tr><th></th><th></th>{rh2}</tr>{''.join(mat)}</table>
-<h3>Medium risk in detail</h3>
+<h3>Minimum lot in detail</h3>
 <table class="small"><tr><th>Setting</th><th class="n">Start</th><th class="n">Trades</th><th class="n">Win</th><th class="n">Net</th><th class="n">Blown</th><th class="n">Max DD</th>
 <th class="n">Worst day</th><th class="n">Worst week</th><th class="n">Worst month</th><th class="n">Losing days</th><th class="n">Losing wks</th><th class="n">Losing mths</th></tr>{''.join(det)}</table>
-<p class="muted small" style="margin:0">Best, $500, medium: worst day {b['wd_d']}, worst week ending {b['ww_d']}, worst month {b['wm_d']}.
-Risk = share of the balance lost if every order on one side filled and stopped out; the lot never goes below Deriv's minimum ({p['vmin']:g}), so on small accounts "low" can risk far more than 5%.</p></div>"""
+<p class="muted small" style="margin:0">Best, $500, minimum lot: worst day {b['wd_d']}, worst week ending {b['ww_d']}, worst month {b['wm_d']}.
+Risk levels are lot sizes: low = Deriv's minimum lot ({p['vmin']:g}), medium 2x, high 5x, very high 10x, the same on every account size.</p></div>"""
 
 def main(out_pdf):
     syms = list(P)
@@ -175,22 +196,33 @@ def main(out_pdf):
     # overview
     ov = []
     for s in syms:
-        b = R(s, 'best|500|medium'); d = R(s, 'default|500|medium'); l = R(s, 'best|500|low')
+        p = P[s]; b1 = p['b1'] or [0] * 7; d1 = p['d1'] or [0] * 7; l = R(s, 'best|500|low'); l2 = R(s, 'best|200|low')
         k, _ = verdict(s)
-        tag = {'good': '<span class="pos">works</span>', 'warn': '<span style="color:#8a5a00;font-weight:600">low risk only / weak</span>', 'bad': '<span class="neg">no</span>'}[k]
-        ov.append(f"<tr><td>{short(s)}</td><td>{tag}</td><td class='n {cls(b['net'])}'>{money(b['net'])}</td><td class='n'>{b['blown']}</td><td class='n'>${abs(b['dd']):,.0f}</td>"
-                  f"<td class='n {cls(b['ww'])}'>{money(b['ww'])}</td><td class='n'>{b['lw']}/{b['nw']}</td><td class='n {cls(l['net'] if l else 0)}'>{money(l['net']) if l else '-'}</td>"
-                  f"<td class='n'>{l['blown'] if l else '-'}</td><td class='n {cls(d['net'])}'>{money(d['net'])}</td><td class='n'>{d['blown']}</td></tr>")
+        tag = {'good': '<span class="pos">works</span>', 'warn': '<span style="color:#8a5a00;font-weight:600">risky</span>', 'bad': '<span class="neg">no</span>'}[k]
+        st = p['sets']['best']; o = oos(s)
+        ov.append(f"<tr><td>{short(s)}</td><td>{tag}</td><td class='small' style='white-space:nowrap'>{st[0]:g}x · {st[1]} · {st[2]}{' · both' if st[3] else ''}{' · daily' if st[4] else ''}</td>"
+                  f"<td class='n'>{p['npos']}</td><td class='n'>{p['vmin']:g}</td>"
+                  f"<td class='n {cls(b1[1])}'>{money(b1[1])}</td><td class='n {cls(b1[2])}'>{money(b1[2])}</td><td class='n {cls(b1[3])}'>{money(b1[3])}</td><td class='n'>${b1[5]:,.0f}</td>"
+                  f"<td class='n {cls(l['net'])}'>{money(l['net'])}</td><td class='n {'neg' if l['blown'] else ''}'>{l['blown']}</td><td class='n {cls(l['ww'])}'>{money(l['ww'])}</td>"
+                  f"<td class='n {'neg' if l2['blown'] else ''}'>{l2['blown']}</td>"
+                  f"<td class='n {cls(d1[1])}'>{money(d1[1])}</td><td class='n'>{d1[4]}</td>"
+                  f"<td class='n {cls(o['h2'] if o else 0)}'>{money(o['h2']) if o else '-'}</td></tr>")
     good = [s for s in syms if verdict(s)[0] == 'good']
     H = [f"""<div class="page cover"><div class="brand">ALGOEDGE · ALPHAVANTIQ</div><h1>Scalping Bot on the<br/>synthetic indices</h1>
 <div class="sub">Volatility, Crash, Boom, Step and Jump · every tick from 1 January to 18 December 2026 · $200, $500, $700 and $1,000 accounts at four risk levels ·
 weekly and monthly results, worst day, week and month, and how often each account blows</div>
 <div style="margin-top:30mm;font-size:10pt;color:#aab6c8">Prepared for Chris · 18 December 2026 · Deriv MT5 ticks (demo terminal), real bid/ask spreads</div></div>"""]
     H.append(f"""<div class="page"><div class="hdr"><h2>The short answer</h2><span>Summary</span></div>
-<div class="box {'good' if good else 'bad'}"><b>{len(good)} of {len(syms)} indices</b> made money in both halves of 2026 at $500 and medium risk without blowing the account
-with their best setting{': ' + ', '.join(short(s) for s in good) if good else ''}.</div>
-<table class="small"><tr><th>Index</th><th>Verdict</th><th class="n">Best · $500 med · net</th><th class="n">Blown</th><th class="n">Max DD</th><th class="n">Worst week</th><th class="n">Losing wks</th>
-<th class="n">Best · $500 low · net</th><th class="n">Blown</th><th class="n">Default · $500 med · net</th><th class="n">Blown</th></tr>{''.join(ov)}</table></div>""")
+<div class="box {'good' if good else 'bad'}"><b>{len(good)} of {len(syms)} indices</b> passed every check: money in both halves of 2026 on a $500 account at the
+minimum lot without a blow, more than three of the 96 settings working, and the setting picked in June still making money afterwards{': <b>' + ', '.join(short(s) for s in good) + '</b>' if good else ''}.</div>
+{SUMMARY_TXT}
+<table class="small"><thead><tr><th rowspan="2">Index</th><th rowspan="2">Verdict</th><th rowspan="2">Best setting<br/>step · stop · levels</th><th class="n" rowspan="2">Settings<br/>that worked</th><th class="n" rowspan="2">Min lot</th>
+<th class="n" colspan="4" style="text-align:center">Best · $1,000 · min lot</th><th class="n" colspan="3" style="text-align:center">Best · $500 · min lot</th><th class="n">$200</th><th class="n" colspan="2" style="text-align:center">Default · $1,000</th><th class="n">Picked in June</th></tr>
+<tr><th class="n">Net</th><th class="n">Jan-Jun</th><th class="n">Jul-Dec</th><th class="n">Max DD</th><th class="n">Net</th><th class="n">Blown</th><th class="n">Worst wk</th><th class="n">Blown</th><th class="n">Net</th><th class="n">Blown</th><th class="n">Jul-Dec</th></tr></thead>{''.join(ov)}</table>
+<p class="muted small">Step = grid distance as a multiple of the index's median 1-minute range; stop = stop and trail distance in steps; "daily" = unfilled grid re-laid once a day.
+"Settings that worked" = how many of the 96 combinations made money in both halves of the year without blowing $1,000 at the minimum lot.
+"Picked in June" = the fairness check: take the setting that did best in January-June and look only at what it made afterwards, July-December ($1,000, minimum lot).</p></div>""")
+    if FEEDBACK: H.append(FEEDBACK)
     H.append(METHOD)
     for s in syms:
         H.append(page_pair(s))
@@ -207,7 +239,8 @@ METHOD = """<div class="page"><div class="hdr"><h2>How it was tested</h2><span>M
 the stop trails behind the best price, the side that was taken out is laid again at the new price ("reopen") or both sides move ("both"), a 20% daily loss
 limit closes everything for the day, and the account is blown when equity reaches zero. Synthetics trade 24/7, so there is no session or news pause.</div>
 <div class="box"><b>The data</b>: every tick of each index from 1 Jan to 18 Dec 2026 from Deriv's MT5 (your demo terminal), with the real bid and ask, so the spread
-is paid on every fill exactly as it was quoted. Fills at the order price when the ask/bid reaches it, stops at the tick that crosses them.</div></div>
+is paid on every fill exactly as it was quoted. A stop order fills at its price, or at the first price past it when the index jumps over it (Crash, Boom and
+Jump spikes), and stop-losses close at the tick that crosses them, so gaps cost what they really cost.</div></div>
 <h3>Settings tried on every index (96 per index, $1,000, minimum lot)</h3>
 <table class="small"><tr><th>Setting</th><th>Values</th></tr>
 <tr><td>Grid distance (step)</td><td>0.5, 1, 2, 4 x the index's median 1-minute range (gold's bot default is 1x)</td></tr>
@@ -215,8 +248,7 @@ is paid on every fill exactly as it was quoted. Fills at the order price when th
 <tr><td>Mode</td><td>reopen (default), both</td></tr><tr><td>Unfilled grid</td><td>left where it is (the bot today) or re-laid at the price once a day (new option)</td></tr></table>
 <p>"Best" = the setting that made money in January-June and in July-December without blowing the account, with the most profit for its drawdown.
 "Default" = gold's settings scaled to the index (1x the 1-minute range, stop 4 steps, 20 levels, reopen). Both were then run on <b>$200, $500, $700 and $1,000</b>
-at four risk levels: low 5%, medium 15%, high 40%, very high 100% of the balance at risk if every order on one side filled and stopped out (the lot is never
-below Deriv's minimum). A blown account is replaced with a fresh one of the same size and the test carries on, so "Blown" counts how many times the account
+at four risk levels set by lot size: low = Deriv's minimum lot for the index, medium = 2x, high = 5x, very high = 10x. A blown account is replaced with a fresh one of the same size and the test carries on, so "Blown" counts how many times the account
 would have been lost, and "Net" counts every lost deposit.</p>
 <div class="box warn">These are backtests on past ticks. A grid bot's result depends on every small move, so expect the weekend demo to differ, and judge it
 against these weekly numbers.</div></div>"""

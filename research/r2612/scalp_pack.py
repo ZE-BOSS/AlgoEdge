@@ -38,7 +38,8 @@ for f in sorted(glob.glob(os.path.join(D, '*.json'))):
                          s=r['sets'], b1=row(r['sets']['best']), d1=row(r['sets']['default']), r=runs,
                          wk=[int(round(x)) for x in b.get('wk') or []], eq=[int(round(x)) for x in b.get('eqw') or []],
                          mo=[int(round(x)) for x in b.get('mo') or []], dmo=[int(round(x)) for x in d.get('mo') or []],
-                         dwk=[int(round(x)) for x in d.get('wk') or []])
+                         dwk=[int(round(x)) for x in d.get('wk') or []],
+                         s1=[[x[0], int(x[1]), int(x[2]), int(x[3]), int(x[4]), int(x[5]), int(round(x[6])), int(round(x[7])), int(round(x[8])), int(x[9]), int(round(x[10]))] for x in s1])
 b = base64.b64encode(gzip.compress(json.dumps(out, separators=(',', ':')).encode(), 9)).decode()
 lines = [b[i:i + 180] for i in range(0, len(b), 180)]
 pages = (len(lines) + 29) // 30
