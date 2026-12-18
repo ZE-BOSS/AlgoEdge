@@ -1,0 +1,262 @@
+{
+"Boom 1000 Index": [
+1.0,
+0.2,
+0.01
+],
+"Boom 100 Index": [
+1.0,
+0.1,
+0.01
+],
+"Boom 150 Index": [
+1.0,
+0.5,
+0.01
+],
+"Boom 200 Index": [
+1.0,
+0.1,
+0.01
+],
+"Boom 300 Index": [
+1.0,
+0.5,
+0.01
+],
+"Boom 500 Index": [
+1.0,
+0.2,
+0.01
+],
+"Boom 50 Index": [
+1.0,
+0.1,
+0.01
+],
+"Boom 600 Index": [
+1.0,
+0.2,
+0.01
+],
+"Boom 900 Index": [
+1.0,
+0.2,
+0.01
+],
+"Boom 99 Index": [
+1.0,
+0.1,
+0.01
+],
+"Crash 1000 Index": [
+1.0,
+0.2,
+0.01
+],
+"Crash 100 Index": [
+1.0,
+0.1,
+0.01
+],
+"Crash 150 Index": [
+1.0,
+0.5,
+0.01
+],
+"Crash 200 Index": [
+1.0,
+0.1,
+0.01
+],
+"Crash 300 Index": [
+1.0,
+0.5,
+0.01
+],
+"Crash 500 Index": [
+1.0,
+0.2,
+0.01
+],
+"Crash 50 Index": [
+1.0,
+0.1,
+0.01
+],
+"Crash 600 Index": [
+1.0,
+0.2,
+0.01
+],
+"Crash 900 Index": [
+1.0,
+0.2,
+0.01
+],
+"Crash 99 Index": [
+1.0,
+0.1,
+0.01
+],
+"Jump 100 Index": [
+1.0,
+0.1,
+0.01
+],
+"Jump 10 Index": [
+1.0,
+0.01,
+0.01
+],
+"Jump 25 Index": [
+1.0,
+0.01,
+0.01
+],
+"Jump 50 Index": [
+1.0,
+0.01,
+0.01
+],
+"Jump 75 Index": [
+1.0,
+0.01,
+0.01
+],
+"Multi Step 2 Index": [
+1.0,
+0.1,
+0.01
+],
+"Multi Step 3 Index": [
+1.0,
+0.1,
+0.01
+],
+"Multi Step 4 Index": [
+1.0,
+0.1,
+0.01
+],
+"Step Index 200": [
+10.0,
+0.1,
+0.01
+],
+"Step Index 300": [
+1.0,
+0.1,
+0.01
+],
+"Step Index 400": [
+1.0,
+0.1,
+0.01
+],
+"Step Index 500": [
+10.0,
+0.1,
+0.01
+],
+"Step Index": [
+10.0,
+0.1,
+0.01
+],
+"Volatility 100 (1s) Index": [
+1.0,
+1.0,
+0.01
+],
+"Volatility 100 Index": [
+1.0,
+1.0,
+0.01
+],
+"Volatility 10 (1s) Index": [
+1.0,
+0.5,
+0.01
+],
+"Volatility 10 Index": [
+1.0,
+0.5,
+0.01
+],
+"Volatility 150 (1s) Index": [
+1.0,
+1.0,
+0.001
+],
+"Volatility 15 (1s) Index": [
+1.0,
+0.2,
+0.01
+],
+"Volatility 15 Index": [
+1.0,
+0.1,
+0.01
+],
+"Volatility 25 (1s) Index": [
+1.0,
+0.005,
+0.001
+],
+"Volatility 25 Index": [
+1.0,
+0.5,
+0.01
+],
+"Volatility 30 (1s) Index": [
+1.0,
+0.2,
+0.01
+],
+"Volatility 30 Index": [
+1.0,
+0.05,
+0.01
+],
+"Volatility 50 (1s) Index": [
+1.0,
+0.005,
+0.001
+],
+"Volatility 50 Index": [
+1.0,
+4.0,
+0.01
+],
+"Volatility 5 (1s) Index": [
+1.0,
+0.05,
+0.01
+],
+"Volatility 5 Index": [
+1.0,
+0.05,
+0.01
+],
+"Volatility 75 (1s) Index": [
+1.0,
+0.05,
+0.001
+],
+"Volatility 75 Index": [
+0.01,
+0.01,
+0.001
+],
+"Volatility 90 (1s) Index": [
+1.0,
+0.1,
+0.01
+],
+"Volatility 90 Index": [
+1.0,
+0.05,
+0.01
+]
+}
