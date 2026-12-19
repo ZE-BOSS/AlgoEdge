@@ -229,6 +229,8 @@ export default function ZoneChart({ data, symbol, tf, digits, showRejected, onPi
         if (bull.length) marks.push({ time: b.time, position: 'belowBar', shape: 'circle', color: 'rgba(34,197,94,0.85)', text: bull.map(flowMarkText).join(' ') });
       });
     }
+    // structure labels (SMC ZONES: BOS / CHoCH on the 1H, the setups), from the server as ready-made marks
+    (data.marks || []).filter((m) => m.time >= times[0]).forEach((m) => marks.push({ ...m, time: snapT(m.time) }));
     marks.sort((a, b) => a.time - b.time);
     markersRef.current?.setMarkers(marks);
   }, [data, showRejected, levels, drafts, flow, showFlow, session]);

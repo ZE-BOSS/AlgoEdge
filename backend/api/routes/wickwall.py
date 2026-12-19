@@ -40,6 +40,7 @@ from backend.wickwall import flow as F
 from backend.wickwall import live as L
 from backend.wickwall import orders as O
 from backend.wickwall import playbook as PB
+from backend.wickwall import smc as SMC
 from backend.wickwall import review as RV
 from backend.wickwall import strategy as S
 from backend.wickwall.engine import user_zone_objects, wickwall_engine, zone_dicts
@@ -161,7 +162,13 @@ async def strategies(user: User = Depends(get_current_user)):
              "instruments": [{"symbol": x["symbol"], "label": x["symbol"].replace(" Index", ""), "rules": [x["name"]],
                               "grade": x["grade"], "grade_note": x["grade_note"], "lot_min": x["lot_min"],
                               "tested": None, "zones": ["4H swing highs/lows", "previous day/week high-low", "4H OB+FVG"]}
-                             for x in PB.instruments()]}]
+                             for x in PB.instruments()]},
+            {"id": "smc", "name": "SMC ZONES", "summary": "Structure only, no indicators: 1H BOS/CHoCH, the 1H zone that caused "
+             "the break (order block + FVG), an alert when price taps it, then the 5m CHoCH and the 5m order block entry "
+             "(the V100 sniper-entry video). You take the entries yourself.",
+             "confirmations": SMC.RULES, "confirmation_options": [], "plan_differences": [], "chart_tf": "H1",
+             "instruments": [{"symbol": x, "label": SMC.label(x), "rules": SMC.RULES[:1], "tested": None, "grade": 0,
+                              "zones": ["1H order block + FVG of each BOS / CHoCH"]} for x in SMC.SYMBOLS]}]
 
 
 @router.get("/status")
@@ -268,11 +275,22 @@ async def chart(symbol: str, tf: str = "M15", count: int = 400, layers: str = ""
             sigs = []
         except Exception as e:
             pb = {"error": str(e)[:200]}
+    smc = None
+    if strategy == "smc" and SMC.has(sym):
+        try:
+            smc = SMC.view(await SMC.scan(sym))
+            zm = {**zm, "auto": smc["zones"]}
+            sigs = []
+        except Exception as e:
+            smc = {"error": str(e)[:200]}
     out_signals = [{"id": x.id, **(x.payload or {})} for x in sigs]
     if pb and not pb.get("error"):
         out_signals = pb.pop("markers")
+    marks, lines = [], (pb or {}).get("lines") or []
+    if smc and not smc.get("error"):
+        marks, lines = smc.pop("marks"), smc.pop("lines")
     return {"symbol": sym, "tf": tf, "bars": bars, "count": n, "cap": CHART_CAP[tf], "wickwall": sym in S.PROFILES,
-            "playbook": pb, "lines": (pb or {}).get("lines") or [],
+            "playbook": pb, "smc": smc, "lines": lines, "marks": marks,
             "flow": F.source_of(sym) is not None, "zones": zm["auto"], "my_zones": zm["mine"],
             "zone_methods": [S.ZONE_METHOD_LABEL[m] for m in _profile(sym)["zones"]], "layers": _layers(layers),
             "signals": out_signals,
@@ -308,6 +326,21 @@ async def playbook(symbol: str, user: User = Depends(get_current_user)):
     v = _playbook_view(await PB.scan(PB.setup(symbol)["symbol"]))
     v.pop("markers", None)
     v["alerts_on"] = PB.setup(symbol)["symbol"] in wickwall_engine.playbook_watch(st)
+    return v
+
+
+@router.get("/smc")
+async def smc_view(symbol: str, user: User = Depends(get_current_user)):
+    """SMC ZONES on one volatility index (the same as the chart's `smc`, without candles)."""
+    if not SMC.has(symbol):
+        raise HTTPException(400, f"SMC ZONES covers {', '.join(SMC.SYMBOLS)}")
+    st = await _settings(user.id)
+    try:
+        v = SMC.view(await SMC.scan(symbol))
+    except ValueError as e:
+        raise HTTPException(503, str(e)) from e
+    v.pop("marks", None)
+    v["alerts_on"] = symbol in wickwall_engine.smc_watch(st)
     return v
 
 

@@ -27,6 +27,7 @@ import RulesPanel, { RulesChip } from '../components/manual/RulesPanel';
 import NotificationBell from '../components/manual/NotificationBell';
 import TradeTicket from '../components/manual/TradeTicket';
 import PlaybookPanel, { PlaybookAlertsList } from '../components/manual/PlaybookPanel';
+import SmcPanel, { SmcAlertsList } from '../components/manual/SmcPanel';
 import useNarrow from '../components/manual/useNarrow';
 import ZoneMethod from '../components/manual/ZoneMethod';
 import { AMBER, BLUE, GREEN, RED, copyText, dp, errText, fmt, input, money, muted, when } from '../components/manual/common';
@@ -292,7 +293,8 @@ function Zones({ symbol, tf, digits, data, flow, showRejected, setShowRejected, 
         <input type="checkbox" style={{ width: 'auto' }} checked={showRejected} onChange={(e) => setShowRejected(e.target.checked)} /> show rejected zones</span>}>
         <p style={{ ...muted, fontSize: 12, margin: '0 0 8px' }}>To discuss a zone in your Claude chat: press <Copy size={11} /> and paste it there, or just tell Claude “check my zones on {symbol}”: it reads them from here.
           {data && !data.wickwall && !data.playbook && <> · <b style={{ color: AMBER }}>WICKWALL is not tested on {symbol}</b>: the algorithm's zones here ({(data.zone_methods || []).join(', ')}) are a starting map only.</>}
-          {data?.playbook && <> · These are VOL PLAYBOOK's zones on the 4H chart (the ones the setups use); the day/week levels are the lines on the chart.</>}</p>
+          {data?.playbook && <> · These are VOL PLAYBOOK's zones on the 4H chart (the ones the setups use); the day/week levels are the lines on the chart.</>}
+          {data?.smc && !data.smc.error && <> · These are SMC ZONES' fresh 1H zones (the order block + FVG of each 1H BOS / CHoCH, not yet tapped); the chart marks each BOS / CHoCH.</>}</p>
         {edit && (
           <div style={{ display: 'flex', gap: 8, marginBottom: 10, alignItems: 'center', flexWrap: 'wrap', background: 'var(--bg-tertiary)', padding: 8, borderRadius: 8 }}>
             <b>Correct zone:</b>
@@ -321,7 +323,7 @@ function Zones({ symbol, tf, digits, data, flow, showRejected, setShowRejected, 
             {auto.map((z) => (
               <Row key={z.key} z={z} color={z.side === 'SELL' ? RED : GREEN}>
                 <td>{z.method_label}{z.flipped ? ' (flipped)' : ''}</td>
-                <td style={{ color: z.review === 'rejected' ? RED : z.review ? BLUE : undefined }}>{z.playbook ? 'VOL PLAYBOOK' : z.review || 'not reviewed'}</td>
+                <td style={{ color: z.review === 'rejected' ? RED : z.review ? BLUE : undefined }}>{z.method === 'smc_poi' ? 'SMC ZONES' : z.playbook ? 'VOL PLAYBOOK' : z.review || 'not reviewed'}</td>
                 <td style={{ display: 'flex', gap: 4, padding: 4 }}>
                   <CopyBtn z={z} source={`algorithm: ${z.method_label}`} />
                   {!z.playbook && <button className="btn btn-sm btn-secondary" title="Discuss" onClick={() => setDiscuss(z)}><MessageSquare size={13} /></button>}
@@ -414,6 +416,10 @@ function SettingsMenu({ strategies, strategyId, setStrategyId, status, qc }) {
             <div><span style={muted}>VOL PLAYBOOK alerts (Telegram + site) on</span>
               <PlaybookAlertsList strategy={(strategies || []).find((x) => x.id === 'playbook')} /></div>
           )}
+          {strategyId === 'smc' && (
+            <div><span style={muted}>SMC ZONES alerts (Telegram + site) on</span>
+              <SmcAlertsList strategy={(strategies || []).find((x) => x.id === 'smc')} /></div>
+          )}
           <label><span style={muted}>Morning brief (UTC)</span>
             <input style={{ ...input, width: '100%' }} defaultValue={status?.settings?.brief_utc || '06:30'} key={status?.settings?.brief_utc} onBlur={save('brief_utc')} /></label>
           <label><span style={muted}>Daily debrief (UTC): Claude writes the day's review</span>
@@ -468,7 +474,8 @@ export default function ManualTrading() {
   }, []);
   // history (big, fetched once per depth) + the live tail (small, every 15 s): one merged chart
   const pbOn = strategyId === 'playbook';
-  const chartStrategy = pbOn ? 'playbook' : 'wickwall';
+  const smcOn = strategyId === 'smc';
+  const chartStrategy = pbOn ? 'playbook' : smcOn ? 'smc' : 'wickwall';
   const { data: hist, isFetching: histBusy } = useQuery({ queryKey: qk('ww-chart-hist', symbol, tf, count, layers, chartStrategy), queryFn: () => wickwall.chart(symbol, tf, count, layers, chartStrategy).then((r) => r.data),
     staleTime: 300000, placeholderData: (prev) => (prev && prev.symbol && prev.tf === tf ? prev : undefined) });
   const { data: tail, isFetching } = useQuery({ queryKey: qk('ww-chart', symbol, tf, layers, chartStrategy), queryFn: () => wickwall.chart(symbol, tf, 300, layers, chartStrategy).then((r) => r.data), refetchInterval: 15000,
@@ -477,16 +484,18 @@ export default function ManualTrading() {
   const { data: positions } = useQuery({ queryKey: qk('ww-positions'), queryFn: () => wickwall.positions().then((r) => r.data), refetchInterval: 5000 });
   const strategy = useMemo(() => (strategies || []).find((s) => s.id === strategyId), [strategies, strategyId]);
   const pbSymbols = useMemo(() => new Set((strategy?.id === 'playbook' ? strategy.instruments : []).map((i) => i.symbol)), [strategy]);
+  const smcSymbols = useMemo(() => new Set((strategy?.id === 'smc' ? strategy.instruments : []).map((i) => i.symbol)), [strategy]);
   const quick = useMemo(() => (strategy?.id === 'playbook'
     ? strategy.instruments.filter((i) => i.grade === 2).slice(0, 7).map((i) => ({ symbol: i.symbol, label: i.label.replace('Volatility ', 'V') }))
-    : QUICK), [strategy]);
+    : strategy?.id === 'smc' ? strategy.instruments.map((i) => ({ symbol: i.symbol, label: i.label }))
+      : QUICK), [strategy]);
   // VOL PLAYBOOK lives on the volatility indices and the 4H chart: picking it opens Volatility 90 (1s), 4H
   const pickStrategy = (id) => {
     setStrategyId(id);
-    const pb = (strategies || []).find((x) => x.id === id && id === 'playbook');
+    const pb = (strategies || []).find((x) => x.id === id && (id === 'playbook' || id === 'smc'));
     if (pb) {
       if (!pb.instruments.some((i) => i.symbol === symbol)) { setSymbol(pb.instruments[0].symbol); setLevels(null); }
-      setTf('H4');
+      setTf(pb.chart_tf || 'H4');
     }
   };
   const chart = useMemo(() => {
@@ -501,6 +510,7 @@ export default function ManualTrading() {
   const digits = dp(chart?.symbol || symbol, lastPrice);
   const tradable = chart ? chart.wickwall : ['XAUUSD', 'US Tech 100'].includes(symbol);
   const pbHere = pbOn && pbSymbols.has(chart?.symbol || symbol);
+  const smcHere = smcOn && smcSymbols.has(chart?.symbol || symbol);
 
   const loadOlder = useCallback(() => {
     if (histBusy || !hist?.cap) return;
@@ -527,7 +537,12 @@ export default function ManualTrading() {
   const alertsOn = status?.settings?.alerts;
   const rulesRef = useRef(null);
 
-  const ticket = pbHere ? (
+  const ticket = smcHere ? (
+    <div>
+      <SmcPanel symbol={chart?.symbol || symbol} data={chart} strategy={strategy} />
+      <OpenTrades rows={(positions || []).filter((p) => p.symbol === (chart?.symbol || symbol))} onDone={refresh} />
+    </div>
+  ) : pbHere ? (
     <div>
       <PlaybookPanel symbol={chart?.symbol || symbol} data={chart} strategy={strategy} onDone={refresh} />
       <OpenTrades rows={(positions || []).filter((p) => p.symbol === (chart?.symbol || symbol))} onDone={refresh} />

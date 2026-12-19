@@ -33,6 +33,7 @@ from backend.wickwall import live as L
 from backend.wickwall import notify as N
 from backend.wickwall import orders as O
 from backend.wickwall import playbook as PB
+from backend.wickwall import smc as SMC
 from backend.wickwall import review as RV
 from backend.wickwall import strategy as S
 from backend.wickwall import tickets as TK
@@ -114,6 +115,8 @@ class WickwallEngine:
         self._zone_alerted: dict[str, float] = {}
         self._be_failed: set[int] = set()
         self._ds: dict[str, dict] = {}            # user -> today's rules state (discipline.py), refreshed each minute
+        self._smc_sent: dict[str, float] = {}     # SMC ZONES alerts already sent (key -> when)
+        self._started = time.time()
 
     def start(self):
         if self._task is None or self._task.done():
@@ -171,6 +174,10 @@ class WickwallEngine:
                 await self._manage_playbook(st)
             except Exception as e:
                 logger.warning(f"[WICKWALL] playbook trades: {e}")
+            try:
+                await self._smc(st)
+            except Exception as e:
+                logger.warning(f"[WICKWALL] smc zones: {e}")
             await self._journal(st)          # first, so a TP1 trade that just closed is known to _manage
             await self._manage(st)
             try:
@@ -306,6 +313,45 @@ class WickwallEngine:
                     await N.notify(st.user_id, "signal", title, body, "info", data, telegram=not carded)
                     row.alerted = True
                     await s.commit()
+
+    # ── SMC ZONES ────────────────────────────────────────────────────────────
+    @staticmethod
+    def smc_watch(st) -> list[str]:
+        """The volatility indices whose SMC ZONES taps and 5m confirmations alert you: the page's choice (ui value
+        "smcAlerts"), by default all of them."""
+        vals = ((st.ui or {}).get("values") or {}) if isinstance(st.ui, dict) else {}
+        w = vals.get("smcAlerts")
+        if isinstance(w, list):
+            return [x for x in w if isinstance(x, str) and SMC.has(x)]
+        return list(SMC.SYMBOLS)
+
+    async def _smc(self, st):
+        """Price tapped a fresh 1H zone (watch the 5m), or the 5m confirmed it (a limit plan): one short alert each."""
+        if not (st.alerts and sends_market_alerts()):
+            return
+        now = time.time()
+        for sym in self.smc_watch(st):
+            try:
+                res = await SMC.scan(sym)
+            except Exception as e:
+                logger.debug(f"[WICKWALL] smc {sym}: {e}")
+                continue
+            for a in SMC.alerts(res, now):
+                key = f"{st.user_id}:{a['key']}"
+                if key in self._smc_sent:
+                    continue
+                self._smc_sent[key] = now
+                if now - self._started < 180 and now - a["time"] > 180:
+                    continue          # just restarted: this one was most likely sent before the restart
+                title, body = SMC.alert_text(sym, a)
+                data = {"symbol": sym, "strategy": "smc", "side": a["side"]}
+                if a["kind"] == "tap":
+                    data["zone"] = [a["zone"]["bottom"], a["zone"]["top"]]
+                else:
+                    data.update({k: a["setup"][k] for k in ("entry", "sl", "tp", "tp2")})
+                await N.notify(st.user_id, "zone" if a["kind"] == "tap" else "signal", title, body, "info", data)
+        for k in [k for k, t in self._smc_sent.items() if now - t > 2 * 86400]:
+            self._smc_sent.pop(k, None)
 
     async def _manage_playbook(self, st):
         """Trades taken from VOL PLAYBOOK setups: breakeven at +1R where the index's setup uses it, and out when the
