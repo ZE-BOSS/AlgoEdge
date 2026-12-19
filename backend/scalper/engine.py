@@ -12,7 +12,10 @@ On the news MT5 account (or on paper), all the time except around news:
   * stands aside around news: while News Trading trades a release, and from 2 minutes before its grid goes in, every
     scalper position is closed and every order removed; it starts again once the release is over - which can be well
     before its 30 minutes (the spike's trailing exit, a hand close, nothing left). With News Trading off it stands
-    aside around every high-impact USD release from the calendar (`news_before_min` .. `news_after_min`)
+    aside around every high-impact USD release from the calendar (`news_before_min` .. `news_after_min`) - unless
+    `news_aside` says not to (by default Deriv synthetic indices, which US news does not move, keep trading)
+  * `relay_hours`: every that many hours on the UTC clock, a side holding no position has its unfilled grid laid
+    again at the price, so a 24/7 index does not leave the grid behind and stop trading for weeks
   * stops for the day (closes everything) once the day's result, open positions included, reaches `daily_loss_pct` of
     the day's start balance
   * a position closed by hand (on MT5 or with the page's close buttons) frees its side, which is laid again as usual;
@@ -54,7 +57,7 @@ class ScalperEngine:
         self.stood_aside = False
         self.last: dict[str, Any] = {}
         self.spec: dict | None = None
-        self._cal = (0.0, [])
+        self._cal: tuple[float | None, list] = (None, [])
         self._uid = ""
         self._aside_check = 0.0
         self._sums: dict[tuple, tuple[float, float]] = {}
@@ -62,6 +65,7 @@ class ScalperEngine:
         self.alerts = ScalperAlerts()
         self._notify = True
         self._summary_at = time.monotonic()
+        self._relay_period: int | None = None
 
     # ── lifecycle ────────────────────────────────────────────────────────────
     def start(self) -> None:
@@ -152,6 +156,7 @@ class ScalperEngine:
         if self.broker is None:
             self.broker = LiveBroker() if want_live else PaperBroker(float(r["contract"]))
             self.used, self.laid, self.spec = {"B": False, "S": False}, {"B": 0, "S": 0}, None
+            self._relay_period = None
         self.last["symbol"] = sym
         b = self.broker
         now = datetime.now(UTC)
@@ -234,6 +239,7 @@ class ScalperEngine:
                 self.laid[s] = n_mine            # orders found after a restart: adopt them
             if n_mine < self.laid[s]:
                 self.used[s] = True              # something on this side filled (or was removed)
+        self._relay(r, ps, os_)
         if can:
             done: set[str] = set()
             for s in ("B", "S"):
@@ -260,6 +266,26 @@ class ScalperEngine:
         await self._trail(r, sym, ps, q)
         self._set("trading" if can else "waiting", why)
         await self._maybe_summary(row.user_id, r, ps)
+
+    def _relay(self, r: dict, ps: list[dict], os_: list[dict]) -> None:
+        """relay_hours: at each new period of the UTC clock, a side holding no position but still holding its unfilled
+        grid is marked to be laid again at the price (the lay step below then removes and re-lays it). The first
+        period seen after a start only sets the clock."""
+        hrs = float(r.get("relay_hours") or 0)
+        if hrs <= 0:
+            self._relay_period = None
+            return
+        per = int(time.time() // (hrs * 3600))
+        if self._relay_period is None:
+            self._relay_period = per
+            return
+        if per == self._relay_period:
+            return
+        self._relay_period = per
+        for s in ("B", "S"):
+            if not any(p["side"] == s for p in ps) and any(o["side"] == s for o in os_) and not self.used[s]:
+                self.used[s] = True
+                self.note(f"re-lay: the unfilled {'buy' if s == 'B' else 'sell'} grid moves to the price")
 
     async def _trail(self, r: dict, sym: str, ps: list[dict], q) -> None:
         trd, trs, tst = float(r["trail_distance"]), float(r["trail_start"]), float(r["trail_step"])
@@ -342,10 +368,12 @@ class ScalperEngine:
             return why
         if news_engine.next_release is not None or news_engine.active:
             return None                          # News Trading is on: its own schedule decided
+        if not R.calendar_aside(r):
+            return None                          # e.g. synthetic indices: US news does not move them
         # News Trading off: stand aside around every high-impact USD release
         from backend.news import calendar
 
-        if time.monotonic() - self._cal[0] > 600:
+        if self._cal[0] is None or time.monotonic() - self._cal[0] > 600:
             try:
                 self._cal = (time.monotonic(), await calendar.upcoming())
             except Exception as e:  # noqa: BLE001

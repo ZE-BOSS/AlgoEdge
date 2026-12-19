@@ -8,6 +8,10 @@
  * that release is over (which can be well before its 30 minutes), everything of the scalper is closed and removed.
  *
  * Paper mode runs the same rules on the live prices and sends nothing. Live sends orders to the news account.
+ *
+ * Gold and Deriv synthetic indices: "Load a tested setup" fills the form with the researched settings (gold's grid
+ * research, the four synthetics that passed the 2026 tick test). Synthetics trade 24/7 and by default keep trading
+ * through US news; "Re-lay the unfilled grid" stops a 24/7 index leaving the grid behind the price.
  */
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -99,6 +103,15 @@ export default function ScalpingBot() {
   const rules = edits ?? cfg.data?.rules ?? null;
   const [msg, setMsg] = useState('');
   const [saving, setSaving] = useState(false);
+  const [preset, setPreset] = useState('');
+  const presets = cfg.data?.presets || {};
+  const loadPreset = (k) => {
+    setPreset(k);
+    const p = presets[k];
+    if (!p) return;
+    setRules((r) => ({ ...(r ?? cfg.data?.rules), ...p.rules, live: (r ?? cfg.data?.rules)?.live ?? false }));
+    setMsg(`Loaded "${p.label}" - check it, then Save`);
+  };
 
   const s = st.data;
   const e = s?.engine || {};
@@ -143,7 +156,8 @@ export default function ScalpingBot() {
         An always-on stop grid on the <b>news MT5 account</b> (the same account as News Trading, never this server's
         trading account). Both sides always hold stop orders; when a side's positions have closed, that side alone is
         laid again at the new price. It stands aside around news: everything of the scalper is closed from 2 minutes
-        before News Trading lays its grid until that release is over, then it starts again.
+        before News Trading lays its grid until that release is over, then it starts again. It trades gold and the
+        Deriv synthetic indices (24/7, not moved by US news) - load a tested setup below.
       </p>
 
       <div className="metrics-grid" style={{ marginBottom: 12 }}>
@@ -176,8 +190,19 @@ export default function ScalpingBot() {
 
       {rules && (
         <Section title="Settings" icon={Settings2}
-                 note="Defaults are the best always-on grid of the December research on Deriv's gold ticks: 20 flat levels of 0.01, $1.68 apart, a $6.72 trailing stop, re-open the side that was taken out, New York hours 12-21 UTC. Distances are in the instrument's own price."
+                 note="Defaults are the best always-on grid of the December research on Deriv's gold ticks: 20 flat levels of 0.01, $1.68 apart, a $6.72 trailing stop, re-open the side that was taken out, New York hours 12-21 UTC. Distances are in the instrument's own price (index points on synthetics). Synthetic setups come from the 2026 tick test (every tick, 1 Jan-18 Dec, Deriv minimum lot)."
                  right={<button className="btn btn-sm btn-primary" disabled={saving} onClick={() => save()}><Save size={14} /> Save</button>}>
+          {Object.keys(presets).length > 0 && (
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+              <Field label="Load a tested setup">
+                <select value={preset} style={{ ...input, minWidth: 280 }} onChange={(x) => loadPreset(x.target.value)}>
+                  <option value="">Choose…</option>
+                  {Object.entries(presets).map(([k, p]) => <option key={k} value={k}>{p.label}</option>)}
+                </select>
+              </Field>
+              {preset && presets[preset] && <span style={{ ...muted, fontSize: 12.5, maxWidth: 620 }}>{presets[preset].note}</span>}
+            </div>
+          )}
           <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
             <Field label="Symbol"><input style={{ ...input, width: 120 }} value={rules.symbol} onChange={(x) => set('symbol', x.target.value)} /></Field>
             <Field label="After a side is taken out" hint="reopen: only that side is laid again at the new price (the research's winner); both: the other side's unfilled orders move with it">
@@ -207,6 +232,17 @@ export default function ScalpingBot() {
               <select value={rules.pause_on_hand_close ? '1' : '0'} style={input} onChange={(x) => set('pause_on_hand_close', x.target.value === '1')}>
                 <option value="0">Frees that side: laid again</option><option value="1">Pauses the bot until Resume</option>
               </select>
+            </Field>
+            <Field label="Re-lay the unfilled grid every (h)" hint="a side holding no position has its unfilled orders moved to the price every this many hours on the UTC clock (24 = at midnight); keeps a 24/7 index from leaving the grid behind. 0 = never">
+              <Num value={rules.relay_hours} onChange={(x) => set('relay_hours', x)} step={1} width={70} />
+            </Field>
+            <Field label="Stand aside around US news" hint="auto: gold and FX yes, synthetic indices no (US news does not move them). While News Trading trades a release on this account the scalper always stands aside.">
+              <select value={rules.news_aside || 'auto'} style={input} onChange={(x) => set('news_aside', x.target.value)}>
+                <option value="auto">Auto (not on synthetics)</option><option value="on">Always</option><option value="off">Never</option>
+              </select>
+            </Field>
+            <Field label="Paper: money per point per lot" hint="the paper book's contract: 100 on gold, 1 on the synthetic indices; live uses the broker's own">
+              <Num value={rules.contract} onChange={(x) => set('contract', x)} width={80} />
             </Field>
             <Field label="News Trading off: aside from (min before)"><Num value={rules.news_before_min} onChange={(x) => set('news_before_min', x)} width={70} /></Field>
             <Field label="… to (min after)"><Num value={rules.news_after_min} onChange={(x) => set('news_after_min', x)} width={70} /></Field>

@@ -77,6 +77,8 @@ async def day_ticks(symbol: str, day: datetime, thr: float):
 async def ticks(symbol: str, start: datetime, end: datetime, thr: float, progress=None):
     import numpy as np
 
+    synth = R.is_synthetic(symbol)               # synthetic indices trade on Saturdays too
+
     parts = []
     d = start.replace(hour=0, minute=0, second=0, microsecond=0)
     n = max(1, (end - d).days + 1)
@@ -85,7 +87,7 @@ async def ticks(symbol: str, start: datetime, end: datetime, thr: float, progres
         k += 1
         if progress:
             progress(f"Ticks {symbol} {d:%d %b}", 0.5 * k / n)
-        if d.weekday() != 5:                       # Saturday: closed
+        if synth or d.weekday() != 5:              # Saturday: closed (not synthetics)
             got = await day_ticks(symbol, d, thr)
             if got is not None and len(got[0]):
                 parts.append(got)
@@ -219,7 +221,7 @@ async def run(user_id: str, rules: dict, news_rules: dict, start: datetime, end:
         spec = await NB.spec_of(sym)
         contract = float(spec.get("contract") or contract)
         alone = await asyncio.to_thread(sim.simulate, tk[0], tk[1], tk[2], rules, balance, contract, slippage,
-                                        calendar_pauses(rules, start, end), lot)
+                                        calendar_pauses(rules, start, end) if R.calendar_aside(rules) else [], lot)
         out["scalper"] = sim.stats(_scalper_events(alone), balance)
         out["scalper"].update({"max_dd_open": round(alone["max_dd"], 2), "max_dd_open_pct": round(alone["max_dd_pct"], 1),
                                "grids": alone["grids"], "max_open": alone["max_open"],

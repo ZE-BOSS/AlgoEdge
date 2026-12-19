@@ -295,3 +295,66 @@ def test_live_hand_close_pauses_until_resume(monkeypatch, db):
             return (await s.execute(select(ScalperTrade))).scalars().all()
     t = asyncio.run(rows())
     assert len(t) == 1 and t[0].reason == "hand" and t[0].mode == "live" and t[0].pnl == -0.5
+
+
+def test_presets_are_valid_and_synthetics_skip_the_news_calendar():
+    for k, p in R.PRESETS.items():
+        r = R.merge(p["rules"])
+        assert R.validate(r) == [], k
+        assert r["symbol"] == p["rules"]["symbol"]
+    assert R.is_synthetic("Volatility 10 (1s) Index") and R.is_synthetic("Jump 50 Index") and R.is_synthetic("Multi Step 4 Index")
+    assert not R.is_synthetic("XAUUSD") and not R.is_synthetic("US Tech 100")
+    assert R.calendar_aside(R.merge({"symbol": "XAUUSD"})) and not R.calendar_aside(R.merge({"symbol": "Volatility 25 Index"}))
+    assert R.calendar_aside(R.merge({"symbol": "Volatility 25 Index", "news_aside": "on"}))
+    assert not R.calendar_aside(R.merge({"symbol": "XAUUSD", "news_aside": "off"}))
+    assert R.validate(R.merge({"news_aside": "maybe"})) and R.validate(R.merge({"relay_hours": -1}))
+
+
+def test_relay_moves_the_unfilled_grid_to_the_price(monkeypatch, db):
+    from backend.scalper import engine as SE
+
+    px = [100.0, 100.5, 100.5, 100.5]
+    eng, _ = _engine(monkeypatch, px)
+    clock = {"t": 1_000_000 * 3600.0 + 60}
+    monkeypatch.setattr(SE.time, "time", lambda: clock["t"])
+    r = _rules(relay_hours=1)
+
+    async def go():
+        await eng.step((NS(user_id="u1"), r))            # lays both sides around 100.1
+        await eng.step((NS(user_id="u1"), r))            # nothing filled, same hour: nothing new
+        clock["t"] += 3600                               # the next hour: the unfilled grids move to the price
+        await eng.step((NS(user_id="u1"), r))
+        await eng.step((NS(user_id="u1"), r))
+    asyncio.run(go())
+    lays = [x["what"] for x in eng.log if x["what"].startswith("laid")]
+    assert len(lays) == 4 and lays[2].endswith("from 100.60") and lays[3].endswith("from 100.60")
+    assert sum(1 for x in eng.log if x["what"].startswith("re-lay")) == 2
+    assert len(eng.broker.ords) == 6
+
+
+def test_synthetic_keeps_trading_through_us_news(monkeypatch, db):
+    from backend.news import calendar
+
+    async def upcoming(*a, **kw):
+        return [{"time": datetime.now(UTC).isoformat(), "title": "CPI", "kind": "CPI"}]
+    monkeypatch.setattr(calendar, "upcoming", upcoming)
+    for sym, aside in (("XAUUSD", True), ("Volatility 25 Index", False)):
+        eng, ne = _engine(monkeypatch, [100.0])
+        ne.next_release = None                           # News Trading off: the calendar decides
+        asyncio.run(eng.step((NS(user_id="u1"), _rules(symbol=sym))))
+        assert (eng.state == "paused" and "CPI" in eng.reason) is aside, sym
+        assert bool(eng.broker.ords) is (not aside)
+
+
+def test_sim_relay_keeps_a_drifting_market_trading():
+    from backend.scalper import sim
+
+    # the price creeps up 0.4 an hour for two days: the sell grid is left behind, the buy grid fills slowly
+    t = [i * 60.0 for i in range(48 * 60)]
+    mid = [100.0 + 0.4 * (x / 3600.0) + (0.6 if (i // 7) % 2 else -0.6) for i, x in enumerate(t)]
+    bid = [m - 0.05 for m in mid]
+    ask = [m + 0.05 for m in mid]
+    base = _rules(levels=3, step=2.0, first_offset=2.4, initial_sl=4.0, trail_distance=4.0)
+    a = sim.simulate(t, bid, ask, base, 1000.0, 1.0)
+    b = sim.simulate(t, bid, ask, dict(base, relay_hours=6), 1000.0, 1.0)
+    assert b["grids"] > a["grids"]

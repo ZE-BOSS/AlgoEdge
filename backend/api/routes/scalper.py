@@ -83,7 +83,8 @@ async def status(user: User = Depends(get_current_user)):
 @router.get("/settings")
 async def get_settings(user: User = Depends(get_current_user)):
     row = await _row(user.id)
-    return {"enabled": bool(row.enabled), "rules": R.merge(row.rules), "defaults": R.DEFAULT_RULES}
+    return {"enabled": bool(row.enabled), "rules": R.merge(row.rules), "defaults": R.DEFAULT_RULES,
+            "presets": R.PRESETS, "synthetic": R.is_synthetic(R.merge(row.rules)["symbol"])}
 
 
 class SettingsIn(BaseModel):

@@ -16,6 +16,8 @@ Mirrors backend/scalper/engine.py so a backtest measures what the live bot does:
   * `daily_loss_pct`: the day's result, open positions included, reaches that share of the day's start balance ->
     everything closed, nothing more that UTC day
   * the balance hits zero (equity, open positions included) -> blown: everything closed, the test stops there
+  * `relay_hours`: at each new period of the UTC clock a side holding no position has its unfilled grid laid again at
+    the price (as the engine does)
 
 Money = price move x lots x `contract` (100 per lot on gold).
 """
@@ -36,6 +38,8 @@ def simulate(t, bid, ask, r: dict, balance: float, contract: float = 100.0, slip
     lim = float(r.get("daily_loss_pct") or 0) / 100.0
     s_a, s_b = int(r["session_start_utc"]) % 24, int(r["session_end_utc"]) % 24
     pv = lot * contract
+    relay_s = float(r.get("relay_hours") or 0) * 3600.0
+    rper = None
 
     def in_session(h: int) -> bool:
         if s_a == s_b:
@@ -91,6 +95,16 @@ def simulate(t, bid, ask, r: dict, balance: float, contract: float = 100.0, slip
                 paused = True
             continue
         paused = False
+        # ── re-lay the unfilled grid every relay_hours ──
+        if relay_s > 0:
+            per = int(tt // relay_s)
+            if rper is None:
+                rper = per
+            elif per != rper:
+                rper = per
+                for s in (0, 1):
+                    if orders[s] and not any(p[0] == s for p in pos):
+                        used[s] = True
         # ── fills ──
         bo, so = orders[0], orders[1]
         while bo and a >= bo[0]:

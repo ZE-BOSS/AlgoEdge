@@ -77,7 +77,7 @@ export default function ScalperBacktest({ rules }) {
     <div className="card" style={{ marginBottom: 16 }}>
       <h3 className="card-title" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}><FlaskConical size={16} />Backtest: scalper, news, or both together</h3>
       <p style={{ ...muted, fontSize: 13.5, lineHeight: 1.5, margin: '6px 0 12px', maxWidth: 1000 }}>
-        The scalper on this server's own gold ticks with the settings above (saved or not); News Trading on every past release in the period
+        The scalper on this server's own ticks of the symbol above - gold or a synthetic index - with the settings above (saved or not); News Trading on every past release in the period
         with its saved settings. <b>Together</b> runs both on one balance the way they share the news account live: the scalper closes
         everything 2 minutes before each release's grid and trades again once the release is over; each release is sized from the
         balance at that moment. A balance that reaches zero stops the test. First runs fetch ticks from MT5 (a few seconds per day), later runs reuse them.
