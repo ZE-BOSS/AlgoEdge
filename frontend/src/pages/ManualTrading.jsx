@@ -1,7 +1,8 @@
 /**
  * Manual Trading — trade a strategy by hand with the platform doing the arithmetic.
  *
- * Pick a strategy (WICKWALL v2 is the first), and its entry confirmations stand in bold at the top. The chart shows the
+ * Pick a strategy (WICKWALL v2 on gold / US Tech; VOL PLAYBOOK v2 on the Deriv volatility indices, 4H), and its entry
+ * confirmations stand in bold at the top. The chart shows the
  * zones the algorithm mapped (red = sell zones, green = buy zones) and yours (blue). Every zone can be accepted,
  * rejected, moved or resized, and discussed with Claude. The order panel takes only the direction and the lots: the
  * stop comes from the rejection and the targets from the zone map, both of which you can override. Positions can be
@@ -25,6 +26,7 @@ import Debrief from '../components/manual/Debrief';
 import RulesPanel, { RulesChip } from '../components/manual/RulesPanel';
 import NotificationBell from '../components/manual/NotificationBell';
 import TradeTicket from '../components/manual/TradeTicket';
+import PlaybookPanel, { PlaybookAlertsList } from '../components/manual/PlaybookPanel';
 import useNarrow from '../components/manual/useNarrow';
 import ZoneMethod from '../components/manual/ZoneMethod';
 import { AMBER, BLUE, GREEN, RED, copyText, dp, errText, fmt, input, money, muted, when } from '../components/manual/common';
@@ -51,18 +53,18 @@ function zoneForClaude({ symbol, tf, z, source, price, digits, flow }) {
 }
 
 // ── Market picker ────────────────────────────────────────────────────────
-function SymbolPicker({ symbol, onChange }) {
+function SymbolPicker({ symbol, onChange, quick = QUICK }) {
   const [q, setQ] = useState('');
   const { data: list = [] } = useQuery({ queryKey: qk('ww-symbols', q), queryFn: () => wickwall.symbols(q).then((r) => r.data), staleTime: 600000 });
   const go = (v) => { const x = (v || '').trim(); if (x) { onChange(x); setQ(''); } };
   return (
     <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-      {QUICK.map((i) => (
+      {quick.map((i) => (
         <button key={i.symbol} className={`btn btn-sm ${symbol === i.symbol ? 'btn-primary' : 'btn-secondary'}`} onClick={() => go(i.symbol)}>{i.label}</button>
       ))}
       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         <Search size={13} style={muted} />
-        <input list="ww-symbol-list" value={q} placeholder={QUICK.some((x) => x.symbol === symbol) ? 'other market…' : symbol}
+        <input list="ww-symbol-list" value={q} placeholder={quick.some((x) => x.symbol === symbol) ? 'other market…' : symbol}
                onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') go(q); }}
                onBlur={() => { if (list.some((x) => x.symbol === q)) go(q); }} style={{ ...input, width: 150 }} />
         <datalist id="ww-symbol-list">{list.map((x) => <option key={x.symbol} value={x.symbol}>{x.label}{x.flow ? ' · order flow' : ''}</option>)}</datalist>
@@ -94,8 +96,9 @@ function Confirmations({ strategy, symbol }) {
           {inst && (
             <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginTop: 8, fontSize: 13.5 }}>
               <div><span style={muted}>{inst.label} rules: </span><b>{inst.rules.join('  ·  ')}</b></div>
-              <div style={muted}>Tested Dec 2025 – Dec 2026: {inst.tested.trades} trades, {Math.round(inst.tested.win * 100)}% won,
+              {inst.tested ? <div style={muted}>Tested Dec 2025 – Dec 2026: {inst.tested.trades} trades, {Math.round(inst.tested.win * 100)}% won,
                 {' '}+{inst.tested.avg_r}R avg, PF {inst.tested.pf}, max DD {inst.tested.max_dd_r}R</div>
+                : inst.grade_note ? <div style={{ color: inst.grade === 2 ? GREEN : AMBER }}>{inst.grade_note}</div> : null}
             </div>
           )}
           {strategy.plan_differences?.length > 0 && (
@@ -288,7 +291,8 @@ function Zones({ symbol, tf, digits, data, flow, showRejected, setShowRejected, 
         <button className="btn btn-sm btn-secondary" onClick={copyAll} title="Copy all your zones to paste in your Claude chat">{copied === 'all' ? <Check size={13} /> : <Copy size={13} />} Copy my zones for Claude</button>
         <input type="checkbox" style={{ width: 'auto' }} checked={showRejected} onChange={(e) => setShowRejected(e.target.checked)} /> show rejected zones</span>}>
         <p style={{ ...muted, fontSize: 12, margin: '0 0 8px' }}>To discuss a zone in your Claude chat: press <Copy size={11} /> and paste it there, or just tell Claude “check my zones on {symbol}”: it reads them from here.
-          {data && !data.wickwall && <> · <b style={{ color: AMBER }}>WICKWALL is not tested on {symbol}</b>: the algorithm's zones here ({(data.zone_methods || []).join(', ')}) are a starting map only.</>}</p>
+          {data && !data.wickwall && !data.playbook && <> · <b style={{ color: AMBER }}>WICKWALL is not tested on {symbol}</b>: the algorithm's zones here ({(data.zone_methods || []).join(', ')}) are a starting map only.</>}
+          {data?.playbook && <> · These are VOL PLAYBOOK's zones on the 4H chart (the ones the setups use); the day/week levels are the lines on the chart.</>}</p>
         {edit && (
           <div style={{ display: 'flex', gap: 8, marginBottom: 10, alignItems: 'center', flexWrap: 'wrap', background: 'var(--bg-tertiary)', padding: 8, borderRadius: 8 }}>
             <b>Correct zone:</b>
@@ -317,12 +321,12 @@ function Zones({ symbol, tf, digits, data, flow, showRejected, setShowRejected, 
             {auto.map((z) => (
               <Row key={z.key} z={z} color={z.side === 'SELL' ? RED : GREEN}>
                 <td>{z.method_label}{z.flipped ? ' (flipped)' : ''}</td>
-                <td style={{ color: z.review === 'rejected' ? RED : z.review ? BLUE : undefined }}>{z.review || 'not reviewed'}</td>
+                <td style={{ color: z.review === 'rejected' ? RED : z.review ? BLUE : undefined }}>{z.playbook ? 'VOL PLAYBOOK' : z.review || 'not reviewed'}</td>
                 <td style={{ display: 'flex', gap: 4, padding: 4 }}>
                   <CopyBtn z={z} source={`algorithm: ${z.method_label}`} />
-                  <button className="btn btn-sm btn-secondary" title="Discuss" onClick={() => setDiscuss(z)}><MessageSquare size={13} /></button>
-                  <button className="btn btn-sm btn-secondary" title="Accept" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'accept', layers: data?.layers?.join(',') }))}><Check size={13} /></button>
-                  <button className="btn btn-sm btn-secondary" title="Reject" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'reject', layers: data?.layers?.join(',') }))}><X size={13} /></button>
+                  {!z.playbook && <button className="btn btn-sm btn-secondary" title="Discuss" onClick={() => setDiscuss(z)}><MessageSquare size={13} /></button>}
+                  {!z.playbook && <button className="btn btn-sm btn-secondary" title="Accept" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'accept', layers: data?.layers?.join(',') }))}><Check size={13} /></button>}
+                  {!z.playbook && <button className="btn btn-sm btn-secondary" title="Reject" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'reject', layers: data?.layers?.join(',') }))}><X size={13} /></button>}
                   <button className="btn btn-sm btn-secondary" title="Correct (move / resize)" onClick={() => setEdit({ auto_id: z.auto_id, side: z.side, top: z.top.toFixed(d), bottom: z.bottom.toFixed(d) })}><Pencil size={13} /></button>
                   {z.review && <button className="btn btn-sm btn-secondary" title="Undo review" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'reset' }))}>↺</button>}
                 </td>
@@ -406,6 +410,10 @@ function SettingsMenu({ strategies, strategyId, setStrategyId, status, qc }) {
             <select value={strategyId} onChange={(e) => setStrategyId(e.target.value)} style={{ ...input, width: '100%', fontWeight: 700 }}>
               {(strategies || [{ id: 'wickwall', name: 'WICKWALL v2' }]).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select></label>
+          {strategyId === 'playbook' && (
+            <div><span style={muted}>VOL PLAYBOOK alerts (Telegram + site) on</span>
+              <PlaybookAlertsList strategy={(strategies || []).find((x) => x.id === 'playbook')} /></div>
+          )}
           <label><span style={muted}>Morning brief (UTC)</span>
             <input style={{ ...input, width: '100%' }} defaultValue={status?.settings?.brief_utc || '06:30'} key={status?.settings?.brief_utc} onBlur={save('brief_utc')} /></label>
           <label><span style={muted}>Daily debrief (UTC): Claude writes the day's review</span>
@@ -459,13 +467,28 @@ export default function ManualTrading() {
     return () => setPrefsPusher(null);
   }, []);
   // history (big, fetched once per depth) + the live tail (small, every 15 s): one merged chart
-  const { data: hist, isFetching: histBusy } = useQuery({ queryKey: qk('ww-chart-hist', symbol, tf, count, layers), queryFn: () => wickwall.chart(symbol, tf, count, layers).then((r) => r.data),
+  const pbOn = strategyId === 'playbook';
+  const chartStrategy = pbOn ? 'playbook' : 'wickwall';
+  const { data: hist, isFetching: histBusy } = useQuery({ queryKey: qk('ww-chart-hist', symbol, tf, count, layers, chartStrategy), queryFn: () => wickwall.chart(symbol, tf, count, layers, chartStrategy).then((r) => r.data),
     staleTime: 300000, placeholderData: (prev) => (prev && prev.symbol && prev.tf === tf ? prev : undefined) });
-  const { data: tail, isFetching } = useQuery({ queryKey: qk('ww-chart', symbol, tf, layers), queryFn: () => wickwall.chart(symbol, tf, 300, layers).then((r) => r.data), refetchInterval: 15000,
+  const { data: tail, isFetching } = useQuery({ queryKey: qk('ww-chart', symbol, tf, layers, chartStrategy), queryFn: () => wickwall.chart(symbol, tf, 300, layers, chartStrategy).then((r) => r.data), refetchInterval: 15000,
     placeholderData: keepPreviousData });
   const { data: flow } = useQuery({ queryKey: qk('ww-flow', symbol, tf), queryFn: () => wickwall.orderflow(symbol, tf, 300).then((r) => r.data), refetchInterval: 10000 });
   const { data: positions } = useQuery({ queryKey: qk('ww-positions'), queryFn: () => wickwall.positions().then((r) => r.data), refetchInterval: 5000 });
   const strategy = useMemo(() => (strategies || []).find((s) => s.id === strategyId), [strategies, strategyId]);
+  const pbSymbols = useMemo(() => new Set((strategy?.id === 'playbook' ? strategy.instruments : []).map((i) => i.symbol)), [strategy]);
+  const quick = useMemo(() => (strategy?.id === 'playbook'
+    ? strategy.instruments.filter((i) => i.grade === 2).slice(0, 7).map((i) => ({ symbol: i.symbol, label: i.label.replace('Volatility ', 'V') }))
+    : QUICK), [strategy]);
+  // VOL PLAYBOOK lives on the volatility indices and the 4H chart: picking it opens Volatility 90 (1s), 4H
+  const pickStrategy = (id) => {
+    setStrategyId(id);
+    const pb = (strategies || []).find((x) => x.id === id && id === 'playbook');
+    if (pb) {
+      if (!pb.instruments.some((i) => i.symbol === symbol)) { setSymbol(pb.instruments[0].symbol); setLevels(null); }
+      setTf('H4');
+    }
+  };
   const chart = useMemo(() => {
     const live = tail && tail.symbol && (tail.symbol === hist?.symbol || !hist) && tail.tf === tf ? tail : null;
     if (!live) return hist && hist.tf === tf ? hist : null;
@@ -477,6 +500,7 @@ export default function ManualTrading() {
   const lastPrice = chart?.bars?.length ? chart.bars[chart.bars.length - 1].close : null;
   const digits = dp(chart?.symbol || symbol, lastPrice);
   const tradable = chart ? chart.wickwall : ['XAUUSD', 'US Tech 100'].includes(symbol);
+  const pbHere = pbOn && pbSymbols.has(chart?.symbol || symbol);
 
   const loadOlder = useCallback(() => {
     if (histBusy || !hist?.cap) return;
@@ -503,7 +527,12 @@ export default function ManualTrading() {
   const alertsOn = status?.settings?.alerts;
   const rulesRef = useRef(null);
 
-  const ticket = tradable ? (
+  const ticket = pbHere ? (
+    <div>
+      <PlaybookPanel symbol={chart?.symbol || symbol} data={chart} strategy={strategy} onDone={refresh} />
+      <OpenTrades rows={(positions || []).filter((p) => p.symbol === (chart?.symbol || symbol))} onDone={refresh} />
+    </div>
+  ) : tradable ? (
     <OrderPanel key={symbol} symbol={symbol} onLevels={setLevels} onDone={refresh} positions={positions} live={liveTick}
                 confirmations={strategy?.confirmation_options || []} checklist={strategy?.confirmations} />
   ) : (
@@ -580,7 +609,7 @@ export default function ManualTrading() {
       <div className="card" style={{ position: narrow ? 'static' : 'sticky', top: 0, zIndex: 40, padding: '8px 12px', marginBottom: 12,
                                      display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <b style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 15, marginRight: 4 }}><Crosshair size={17} /> Manual Trading</b>
-        <SymbolPicker symbol={symbol} onChange={changeSymbol} />
+        <SymbolPicker symbol={symbol} onChange={changeSymbol} quick={quick} />
         <div style={{ display: 'flex', gap: 2, background: 'var(--bg-tertiary)', borderRadius: 8, padding: 2 }}>
           {['M5', 'M15', 'H1', 'H4', 'D1'].map((t) => (
             <button key={t} className={`btn btn-sm ${tf === t ? 'btn-primary' : ''}`} onClick={() => setTf(t)}
@@ -594,7 +623,7 @@ export default function ManualTrading() {
         <button className="btn btn-sm btn-secondary" title={alertsOn ? 'Telegram alerts are on: click to turn off' : 'Telegram alerts are off: click to turn on'}
                 onClick={() => wickwall.saveSettings({ alerts: !alertsOn }).then(() => qc.invalidateQueries({ queryKey: qk('ww-status') }))}>
           {alertsOn ? <Bell size={14} /> : <BellOff size={14} />}{narrow ? null : alertsOn ? ' Telegram on' : ' Telegram off'}</button>
-        <SettingsMenu strategies={strategies} strategyId={strategyId} setStrategyId={setStrategyId} status={status} qc={qc} />
+        <SettingsMenu strategies={strategies} strategyId={strategyId} setStrategyId={pickStrategy} status={status} qc={qc} />
       </div>
 
       {narrow ? <>{chartCard}{rightCol}{analysis}</> : (

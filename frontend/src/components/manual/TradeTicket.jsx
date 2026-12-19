@@ -47,6 +47,7 @@ export default function TradeTicket({ token, onClose }) {
   const col = t?.side === 'BUY' ? GREEN : RED;
   const lab = t ? (LABEL[t.symbol] || t.symbol) : '';
   const live = t && t.status === 'open' && t.fresh !== false;
+  const pb = t?.default_exit === 'playbook';                   // a VOL PLAYBOOK setup: its own stop, target and exits
   return (
     <div role="dialog" aria-label="Trade this setup" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 80, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12 }}
          onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -59,7 +60,7 @@ export default function TradeTicket({ token, onClose }) {
         {t && (
           <>
             <div style={{ fontSize: 13, marginTop: 8, lineHeight: 1.6 }}>
-              {t.grade ? `WICKWALL ${t.grade}. ` : ''}Signal at {fmt(t.entry, d)}, stop {fmt(t.sl, d)}{t.tp2 ? `, next zone ${fmt(t.tp2, d)}` : ''}.<br />
+              {pb ? 'VOL PLAYBOOK. ' : t.grade ? `WICKWALL ${t.grade}. ` : ''}Signal at {fmt(t.entry, d)}, stop {fmt(t.sl, d)}{t.tp2 ? `, ${pb ? 'target' : 'next zone'} ${fmt(t.tp2, d)}` : ''}.<br />
               Price now {t.price != null ? fmt(t.price, d) : '—'}{t.status === 'open' ? ` · ${Math.floor(t.seconds_left / 60)} min left` : ''}
             </div>
             {!live && !done && <div style={{ color: AMBER, fontSize: 13, marginTop: 8 }}>Can't take it now: {t.why || `already ${t.status}`}</div>}
@@ -69,7 +70,8 @@ export default function TradeTicket({ token, onClose }) {
                   <span style={{ ...muted, fontSize: 12.5, width: 44 }}>Lots</span>
                   <input type="number" step="0.01" min="0" value={lots} onChange={(e) => setLots(e.target.value)} style={{ ...input, width: 110 }} autoFocus />
                 </div>
-                <div style={{ marginTop: 10 }}>
+                {pb && <div style={{ ...muted, fontSize: 12, marginTop: 10 }}>Exit: the setup's stop and target; breakeven at +1R and the time exit (a day or a week) as the index's setup was tested.</div>}
+                {!pb && <div style={{ marginTop: 10 }}>
                   <span style={{ ...muted, fontSize: 12.5 }}>Exit</span>
                   <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                     {EXITS.map((x) => (
@@ -84,7 +86,7 @@ export default function TradeTicket({ token, onClose }) {
                       {[2, 3].map((k) => <button key={k} className={`btn btn-sm ${Math.max(n || 2, 2) === k ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setN(k)}>{k}</button>)}
                     </div>
                   )}
-                </div>
+                </div>}
                 <button className="btn btn-primary" style={{ width: '100%', marginTop: 14, height: 44, background: col, borderColor: col, fontWeight: 700 }}
                         disabled={busy || !(+lots > 0)} onClick={fire}>
                   {busy ? <Loader2 size={16} className="spin" /> : `${t.side} ${+lots || ''} ${lab} now`}</button>
@@ -93,7 +95,7 @@ export default function TradeTicket({ token, onClose }) {
             )}
             {done && (
               <div style={{ color: GREEN, fontSize: 13.5, marginTop: 10 }}>
-                Placed: {(done.tickets || []).filter(Boolean).map((x) => `#${x}`).join(', ')} · exit {EXITS.find((x) => x.key === done.exit_mode)?.name || done.exit_mode}.
+                Placed: {(done.tickets || []).filter(Boolean).map((x) => `#${x}`).join(', ')} · exit {done.exit_mode === 'playbook' ? "the setup's stop and target" : EXITS.find((x) => x.key === done.exit_mode)?.name || done.exit_mode}.
                 {(done.warnings || []).length > 0 && <div style={{ color: AMBER }}>{done.warnings.join('; ')}</div>}
               </div>
             )}

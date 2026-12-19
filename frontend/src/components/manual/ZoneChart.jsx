@@ -192,6 +192,12 @@ export default function ZoneChart({ data, symbol, tf, digits, showRejected, onPi
       if (price == null) return;
       decor.current.lines.push(series.createPriceLine({ price: +price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title }));
     };
+    (data.lines || []).forEach((l) => line(l.price, l.color || '#94a3b8', l.title, l.style ?? 0));
+    const pbOpen = data.playbook?.open;
+    if (pbOpen) {
+      line(pbOpen.stop, 'rgba(239,68,68,0.65)', 'setup SL', 1);
+      line(pbOpen.tgt, 'rgba(34,197,94,0.65)', 'setup TP', 1);
+    }
     (data.positions || []).forEach((p) => {
       line(p.entry, '#e2e8f0', `${p.side} ${p.lots}`, 2);
       if (p.sl) line(p.sl, RED, 'SL');

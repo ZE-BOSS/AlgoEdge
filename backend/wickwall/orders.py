@@ -208,6 +208,18 @@ async def close(ticket: int, volume: float | None = None, comment: str = "WICKWA
     return {"success": True, "closed": vol, "remaining": round(float(p.volume) - vol, 8)}
 
 
+async def platform_positions(symbols: set[str]) -> list[dict[str, Any]]:
+    """The platform's own positions (magic WICKWALL_MAGIC) on any of `symbols`, in one terminal call."""
+    if mt5 is None or not symbols:
+        return []
+    ps = await run_mt5(mt5.positions_get) or []
+    return [{"ticket": int(p.ticket), "symbol": p.symbol, "side": "BUY" if p.type == 0 else "SELL",
+             "lots": float(p.volume), "entry": float(p.price_open), "sl": float(p.sl), "tp": float(p.tp),
+             "price": float(p.price_current), "profit": float(p.profit), "magic": int(p.magic), "time": int(p.time),
+             "comment": p.comment, "source": "platform"}
+            for p in ps if int(p.magic) == WICKWALL_MAGIC and p.symbol in symbols]
+
+
 async def positions(symbols: list[str]) -> list[dict[str, Any]]:
     if mt5 is None:
         return []

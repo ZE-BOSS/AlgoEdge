@@ -39,6 +39,7 @@ from backend.wickwall import notify as NT
 from backend.wickwall import flow as F
 from backend.wickwall import live as L
 from backend.wickwall import orders as O
+from backend.wickwall import playbook as PB
 from backend.wickwall import review as RV
 from backend.wickwall import strategy as S
 from backend.wickwall.engine import user_zone_objects, wickwall_engine, zone_dicts
@@ -152,7 +153,15 @@ async def strategies(user: User = Depends(get_current_user)):
     return [{"id": "wickwall", "name": "WICKWALL v2", "summary": "Rejection at a zone that already turned price; "
              "half off early, runner to the next zone.", "confirmations": S.CONFIRMATIONS, "confirmation_options": S.CONFIRMATION_OPTIONS, "plan_differences": S.PLAN_DIFFERENCES,
              "instruments": [{"symbol": k, "label": v["label"], "rules": S.PROFILE_RULES[k], "tested": v["tested"],
-                              "zones": [S.ZONE_METHOD_LABEL[m] for m in v["zones"]]} for k, v in S.PROFILES.items()]}]
+                              "zones": [S.ZONE_METHOD_LABEL[m] for m in v["zones"]]} for k, v in S.PROFILES.items()]},
+            {"id": "playbook", "name": "VOL PLAYBOOK v2", "summary": "The Dec 2026 research's winners on the Deriv "
+             "volatility indices, on the 4-hour chart: each index with its own tested setup (as on TradingView).",
+             "confirmations": PB.CONFIRMATIONS, "confirmation_options": [], "plan_differences": [],
+             "chart_tf": "H4",
+             "instruments": [{"symbol": x["symbol"], "label": x["symbol"].replace(" Index", ""), "rules": [x["name"]],
+                              "grade": x["grade"], "grade_note": x["grade_note"], "lot_min": x["lot_min"],
+                              "tested": None, "zones": ["4H swing highs/lows", "previous day/week high-low", "4H OB+FVG"]}
+                             for x in PB.instruments()]}]
 
 
 @router.get("/status")
@@ -226,7 +235,8 @@ async def symbols(q: str = "", user: User = Depends(get_current_user)):
 
 
 @router.get("/chart")
-async def chart(symbol: str, tf: str = "M15", count: int = 400, layers: str = "", user: User = Depends(get_current_user)):
+async def chart(symbol: str, tf: str = "M15", count: int = 400, layers: str = "", strategy: str = "wickwall",
+                user: User = Depends(get_current_user)):
     """Candles, zones, setups and positions for any market. `count` goes up to about a year of M15 (CHART_CAP):
     the page asks for more as you scroll back."""
     sym = await _chart_sym(symbol)
@@ -249,12 +259,88 @@ async def chart(symbol: str, tf: str = "M15", count: int = 400, layers: str = ""
             sigs = list((await s.execute(select(WickwallSignal).where(
                 WickwallSignal.user_id == user.id, WickwallSignal.symbol == sym, WickwallSignal.bar_time >= since)
                 .order_by(desc(WickwallSignal.bar_time)).limit(50))).scalars().all())
+    pb = None
+    if strategy == "playbook" and PB.has_setup(sym):
+        try:
+            res = await PB.scan(sym)
+            pb = _playbook_view(res)
+            zm = {**zm, "auto": res["zones"]}
+            sigs = []
+        except Exception as e:
+            pb = {"error": str(e)[:200]}
+    out_signals = [{"id": x.id, **(x.payload or {})} for x in sigs]
+    if pb and not pb.get("error"):
+        out_signals = pb.pop("markers")
     return {"symbol": sym, "tf": tf, "bars": bars, "count": n, "cap": CHART_CAP[tf], "wickwall": sym in S.PROFILES,
+            "playbook": pb, "lines": (pb or {}).get("lines") or [],
             "flow": F.source_of(sym) is not None, "zones": zm["auto"], "my_zones": zm["mine"],
             "zone_methods": [S.ZONE_METHOD_LABEL[m] for m in _profile(sym)["zones"]], "layers": _layers(layers),
-            "signals": [{"id": x.id, **(x.payload or {})} for x in sigs],
+            "signals": out_signals,
             "positions": [] if sym == F.USDX else [p for p in await O.positions([sym])],
             "tick": None if sym == F.USDX else await L.tick(sym)}
+
+
+def _playbook_view(res: dict) -> dict:
+    """What the page shows for VOL PLAYBOOK on one index: the setup, the direction, the open (script) trade, the
+    last setups and how the script's trades went on this history, plus chart marks for every setup."""
+    st = res["setup"]
+    sigs = res["signals"]
+    markers = [{"time": x["time"], "side": x["side"], "valid": bool(x["valid"] and x["taken"]),
+                "grade": "PB" if x["taken"] else "PB·", "entry": x["entry"], "sl": x["sl"], "tp1": x["tp"]}
+               for x in sigs[-150:]]
+    last = sigs[-1] if sigs else None
+    return {"setup": {k: st[k] for k in ("name", "grade", "grade_note", "hold", "be", "tp_r", "lot_min", "lot_step")},
+            "direction": res["direction"], "bar_close": res["bar_close"], "open": res["open"],
+            "stats": res.get("stats") or PB.stats(res["trades"]),
+            "recent": [{k: x[k] for k in ("side", "entry_time", "exit_time", "entry", "exit", "sl", "tp", "how", "r", "win")}
+                       for x in res["trades"][-12:]][::-1],
+            "last_signal": None if last is None else {k: last[k] for k in ("time", "side", "entry", "sl", "tp", "valid",
+                                                                           "taken", "skip_reasons")},
+            "lines": res["lines"], "markers": markers}
+
+
+@router.get("/playbook")
+async def playbook(symbol: str, user: User = Depends(get_current_user)):
+    """VOL PLAYBOOK on one volatility index (the same as the chart's `playbook`, without candles)."""
+    if not PB.has_setup(symbol):
+        raise HTTPException(400, f"no VOL PLAYBOOK setup for {symbol}")
+    st = await _settings(user.id)
+    v = _playbook_view(await PB.scan(PB.setup(symbol)["symbol"]))
+    v.pop("markers", None)
+    v["alerts_on"] = PB.setup(symbol)["symbol"] in wickwall_engine.playbook_watch(st)
+    return v
+
+
+class PlaybookOrderIn(BaseModel):
+    symbol: str
+    lots: float
+
+
+@router.post("/playbook/order")
+async def playbook_order(body: PlaybookOrderIn, user: User = Depends(get_current_user)):
+    """Take the VOL PLAYBOOK setup that confirmed on the 4H candle that just closed: one position at the setup's stop
+    and target, managed like a tap-to-trade (breakeven at +1R where used, the time exit). Same freshness checks as a
+    ticket: refused once price has gone through the stop or run 0.5R past the entry."""
+    from backend.wickwall import tickets as TKT
+    if not PB.has_setup(body.symbol):
+        raise HTTPException(400, f"no VOL PLAYBOOK setup for {body.symbol}")
+    if body.lots <= 0:
+        raise HTTPException(400, "lots must be above zero")
+    sym = PB.setup(body.symbol)["symbol"]
+    res = await PB.scan(sym)
+    now_sigs = [x for x in res["signals"] if x["time"] == res["bar_close"] and x["valid"] and x["taken"]]
+    if not now_sigs:
+        raise HTTPException(400, "no setup on the 4H candle that just closed - wait for the next one")
+    sig = now_sigs[-1]
+    payload = PB.signal_payload(sym, res, sig)
+    meta = {"exit_by": payload["exit_by"], "rr": sig["risk"], "entry_signal": sig["entry"], "setup": payload["setup"]}
+    token = await TKT.create(user.id, sym, payload, source="PLAYBOOK", meta=meta)
+    if not token:
+        raise HTTPException(500, "could not record the setup")
+    out = await TKT.fire(token, float(body.lots), user.id, via="site")
+    if not out.get("ok"):
+        raise HTTPException(400, out.get("error") or "order refused")
+    return out
 
 
 def _ws_user_id(token: str | None) -> str | None:
@@ -522,7 +608,7 @@ async def signals(symbol: str | None = None, limit: int = 50, user: User = Depen
     async with async_session() as s:
         q = select(WickwallSignal).where(WickwallSignal.user_id == user.id)
         if symbol:
-            q = q.where(WickwallSignal.symbol == _sym(symbol))
+            q = q.where(WickwallSignal.symbol == (PB.setup(symbol)["symbol"] if PB.has_setup(symbol) else _sym(symbol)))
         rows = list((await s.execute(q.order_by(desc(WickwallSignal.bar_time)).limit(min(limit, 500)))).scalars().all())
     return [{"id": r.id, "symbol": r.symbol, **(r.payload or {})} for r in rows]
 
@@ -792,6 +878,10 @@ async def modify(body: ModifyIn, user: User = Depends(get_current_user)):
 @router.get("/positions")
 async def positions(user: User = Depends(get_current_user)):
     pos = await O.positions(list(S.PROFILES))
+    try:
+        pos += await O.platform_positions({x["symbol"] for x in PB.instruments()})     # VOL PLAYBOOK trades
+    except Exception as e:
+        logger.debug(f"[WICKWALL] playbook positions: {e}")
     async with async_session() as s:
         rows = {r.ticket: r for r in (await s.execute(select(WickwallTrade).where(
             WickwallTrade.user_id == user.id, WickwallTrade.status == "OPEN"))).scalars().all()}

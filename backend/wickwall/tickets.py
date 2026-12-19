@@ -14,6 +14,9 @@ Exit modes (chosen per order, default per market from the Dec 2026 research, res
     smart  one target at the next zone (or your TPs); breakeven once price is +1R; and the moment the opposite
            setup confirms on that market (a 15m rejection the other way), the rest is closed at market
     zone   one target at the next zone, nothing else (gold tested best this way)
+    playbook  VOL PLAYBOOK setups (backend/wickwall/playbook.py): one position at the setup's own stop and target;
+           the engine moves the stop to breakeven at +1R where the index's setup uses it and closes the trade when
+           its day / week is up, as the tested script does
 """
 from __future__ import annotations
 
@@ -30,7 +33,7 @@ logger = get_logger(__name__)
 
 TICKET_MINUTES = int(os.getenv("WICKWALL_TICKET_MINUTES", "30"))
 CHASE_R = float(os.getenv("WICKWALL_TICKET_CHASE_R", "0.5"))
-EXIT_MODES = ("plan", "smart", "zone")
+EXIT_MODES = ("plan", "smart", "zone", "playbook")
 # What the research found best for each market (research/wickwall_fx/out/v2_exits_gold_nas.csv):
 #   US Tech 100: one TP at the next zone, breakeven at +1R, out on the opposite setup: +0.18R/trade 2024, +0.09R
 #                2025-26 (the 50/50 split: +0.02R / +0.02R)
@@ -105,10 +108,13 @@ async def user_lots(user_id: str, sym: str) -> float | None:
 
 
 def default_exit(sym: str) -> tuple[str, int]:
+    from backend.wickwall import playbook as PB
+    if sym not in DEFAULT_EXIT and PB.has_setup(sym):
+        return ("playbook", 1)
     return DEFAULT_EXIT.get(sym, ("plan", 2))
 
 
-async def create(user_id: str, sym: str, sig: dict, source: str = "WICKWALL") -> str | None:
+async def create(user_id: str, sym: str, sig: dict, source: str = "WICKWALL", meta: dict | None = None) -> str | None:
     from backend.data.database import async_session
     from backend.wickwall.models import WickwallTicket
     try:
@@ -116,7 +122,8 @@ async def create(user_id: str, sym: str, sig: dict, source: str = "WICKWALL") ->
         async with async_session() as s:
             s.add(WickwallTicket(token=tok, user_id=user_id, symbol=sym, side=sig["side"], grade=sig.get("grade"),
                                  entry=float(sig["entry"]), sl=float(sig["sl"]), tp1=sig.get("tp1"), tp2=sig.get("tp2"),
-                                 source=source, expires_at=int(time.time()) + TICKET_MINUTES * 60))
+                                 source=source, expires_at=int(time.time()) + TICKET_MINUTES * 60,
+                                 result=dict(meta) if meta else None))
             await s.commit()
         return tok
     except Exception as e:
@@ -193,6 +200,8 @@ async def fire(token: str, lots: float, user_id: str | None = None, n_tps: int |
     d_exit, d_n = default_exit(sym)
     mode = exit_mode if exit_mode in EXIT_MODES else d_exit
     n = int(n_tps or d_n)
+    if t.source == "PLAYBOOK" or mode == "playbook":
+        return await _fire_playbook(token, uid, sym, side, float(lots), sl, via)
     try:
         from backend.api.routes.wickwall import OrderIn, place_order
         body = OrderIn(symbol=sym, side=side, lots=float(lots), sl=sl, n_tps=n, exit_mode=mode,
@@ -211,5 +220,39 @@ async def fire(token: str, lots: float, user_id: str | None = None, n_tps: int |
         t = (await s.execute(select(WickwallTicket).where(WickwallTicket.token == token))).scalars().first()
         if t:
             t.result = {"tickets": out.get("tickets"), "lots": lots, "exit_mode": mode, "n_tps": n}
+            await s.commit()
+    return out
+
+
+async def _fire_playbook(token: str, uid: str, sym: str, side: str, lots: float, sl: float, via: str) -> dict:
+    """A VOL PLAYBOOK setup: one market position with the setup's stop and target. The ticket's result keeps what
+    the engine needs to manage it (breakeven at +1R, the time exit)."""
+    from backend.data.database import async_session
+    from backend.wickwall import orders as O
+    from backend.wickwall import playbook as PB
+    from backend.wickwall.models import WickwallTicket
+    async with async_session() as s:
+        t = (await s.execute(select(WickwallTicket).where(WickwallTicket.token == token))).scalars().first()
+        tp = t.tp2 if t else None
+        meta = dict((t.result or {}) if t else {})
+    st = PB.setup(sym) or {}
+    res = await O.place_legs(sym, side, [lots], sl, [tp])
+    legs = [x for x in res.get("legs") or [] if x.get("success")]
+    if not res.get("success") or not legs:
+        async with async_session() as s:
+            t = (await s.execute(select(WickwallTicket).where(WickwallTicket.token == token))).scalars().first()
+            if t:
+                t.status, t.fired_at, t.fired_from = "open", None, None
+                await s.commit()
+        return {"ok": False, "error": res.get("error") or "order rejected"}
+    fill = float(legs[0].get("price") or 0.0)
+    out = {"ok": True, "exit_mode": "playbook", "n_tps": 1, "tickets": [x.get("ticket") for x in legs], "legs": res["legs"],
+           "warnings": list(res.get("notes") or [])}
+    async with async_session() as s:
+        t = (await s.execute(select(WickwallTicket).where(WickwallTicket.token == token))).scalars().first()
+        if t:
+            meta.update({"tickets": out["tickets"], "lots": lots, "exit_mode": "playbook", "n_tps": 1, "fill": fill,
+                         "be": bool(st.get("be")), "cost": float(st.get("cost") or 0.0), "managed": True})
+            t.result = meta
             await s.commit()
     return out

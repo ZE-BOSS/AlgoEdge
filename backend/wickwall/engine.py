@@ -10,6 +10,9 @@ backend/wickwall/engine.py - the Manual Trading loop (every 60 s).
    journal row with the entry rule check; when it closes, the result, the exit check, and a request for the reason
    if it was closed by hand.
 5. Morning brief at the configured UTC time on weekdays: price, trend, the nearest zones and today's news.
+6. VOL PLAYBOOK v2 (playbook.py) on the volatility indices you watch: a setup confirmed on the 4H candle that just
+   closed is stored and alerted once, with a one-tap trade; trades taken from it get the setup's breakeven at +1R
+   and its time exit (a day or a week).
 
 Alerts follow the platform rule: concise, only when something happened. Market alerts (setups, zone reached, the
 morning brief) are the same on every server, so only one server sends them: WICKWALL_ALERT_SERVER (default "live").
@@ -29,6 +32,7 @@ from backend.wickwall import discipline as D
 from backend.wickwall import live as L
 from backend.wickwall import notify as N
 from backend.wickwall import orders as O
+from backend.wickwall import playbook as PB
 from backend.wickwall import review as RV
 from backend.wickwall import strategy as S
 from backend.wickwall import tickets as TK
@@ -159,6 +163,14 @@ class WickwallEngine:
                     await self._symbol(st, sym)
                 except Exception as e:
                     logger.warning(f"[WICKWALL] {sym}: {e}")
+            try:
+                await self._playbook(st)
+            except Exception as e:
+                logger.warning(f"[WICKWALL] playbook: {e}")
+            try:
+                await self._manage_playbook(st)
+            except Exception as e:
+                logger.warning(f"[WICKWALL] playbook trades: {e}")
             await self._journal(st)          # first, so a TP1 trade that just closed is known to _manage
             await self._manage(st)
             try:
@@ -237,6 +249,104 @@ class WickwallEngine:
                     body += ("\nYour rules say no trade now: " + "; ".join(why)) if why else ("\n" + rules_line(self._ds.get(st.user_id), sym))
                     await N.notify(st.user_id, "zone", f"{lab} at your {z['side']} zone", body, "warning" if why else "info",
                                    {"symbol": sym, "zone": [z["bottom"], z["top"]], "price": px})
+
+    # ── VOL PLAYBOOK ─────────────────────────────────────────────────────────
+    @staticmethod
+    def playbook_watch(st) -> list[str]:
+        """The volatility indices whose VOL PLAYBOOK setups are scanned and alerted: the page's choice (ui value
+        "pbAlerts"), by default every index whose setup passed the test (grade 2)."""
+        vals = ((st.ui or {}).get("values") or {}) if isinstance(st.ui, dict) else {}
+        w = vals.get("pbAlerts")
+        if isinstance(w, list):
+            return [PB.setup(x)["symbol"] for x in w if isinstance(x, str) and PB.has_setup(x)]
+        return [x["symbol"] for x in PB.instruments() if x["grade"] == 2]
+
+    async def _playbook(self, st):
+        from backend.data.database import async_session
+        from backend.wickwall.models import WickwallSignal
+        for sym in self.playbook_watch(st):
+            try:
+                res = await PB.scan(sym)
+            except Exception as e:
+                logger.debug(f"[WICKWALL] playbook {sym}: {e}")
+                continue
+            self.last[sym] = {"bar_close": res["bar_close"], "signals": [], "n_zones": len(res["zones"])}
+            for sig in [x for x in res["signals"] if x["time"] == res["bar_close"]]:
+                payload = PB.signal_payload(sym, res, sig)
+                self.last[sym]["signals"].append(payload)
+                async with async_session() as s:
+                    dup = (await s.execute(select(WickwallSignal.id).where(
+                        WickwallSignal.user_id == st.user_id, WickwallSignal.symbol == sym,
+                        WickwallSignal.bar_time == sig["time"], WickwallSignal.side == sig["side"]))).first()
+                    if dup:
+                        continue
+                    row = WickwallSignal(user_id=st.user_id, symbol=sym, bar_time=sig["time"], side=sig["side"],
+                                         grade="PB", valid=payload["valid"], payload=payload, alerted=False)
+                    s.add(row)
+                    await s.commit()
+                    fresh = time.time() - sig["time"] < 900          # not a candle hours old (after a restart)
+                    if not (payload["valid"] and fresh and st.alerts and sends_market_alerts()):
+                        continue
+                    meta = {"exit_by": payload["exit_by"], "rr": sig["risk"], "entry_signal": sig["entry"],
+                            "setup": payload["setup"]}
+                    token = await TK.create(st.user_id, sym, payload, source="PLAYBOOK", meta=meta)
+                    title, body, data = playbook_card(sym, payload, res)
+                    carded = False
+                    if token:
+                        data["ticket"] = token
+                        body += "\nTap Trade to place it at your lots."
+                        try:
+                            vmin = float((PB.setup(sym) or {}).get("lot_min") or 0.01)
+                            carded = await tap_trade_bot.send_ticket(title, body, token, sig["side"],
+                                                                     TK.lot_choices(TK.saved_lots(st.ui, sym), vmin))
+                        except Exception as e:
+                            logger.warning(f"[WICKWALL] playbook tap-to-trade card: {e}")
+                    await N.notify(st.user_id, "signal", title, body, "info", data, telegram=not carded)
+                    row.alerted = True
+                    await s.commit()
+
+    async def _manage_playbook(self, st):
+        """Trades taken from VOL PLAYBOOK setups: breakeven at +1R where the index's setup uses it, and out when the
+        setup's day / week is up (the script's time exit)."""
+        from backend.data.database import async_session
+        from backend.wickwall.models import WickwallTicket
+        async with async_session() as s:
+            rows = list((await s.execute(select(WickwallTicket).where(
+                WickwallTicket.user_id == st.user_id, WickwallTicket.source == "PLAYBOOK",
+                WickwallTicket.status == "fired"))).scalars().all())
+        for t in rows:
+            r = dict(t.result or {})
+            if not r.get("managed") or r.get("done"):
+                continue
+            tks = {int(x) for x in r.get("tickets") or [] if x}
+            pos = [p for p in await O.platform_positions({t.symbol}) if p["ticket"] in tks]
+            note = None
+            if not pos:
+                r["done"] = True
+            elif r.get("exit_by") and time.time() >= float(r["exit_by"]):
+                for p in pos:
+                    await O.close(p["ticket"], None, comment="PLAYBOOK time exit")
+                r["done"], r["closed_by"] = True, "time"
+                note = (f"{t.symbol} {t.side}: the setup's {'day' if (PB.setup(t.symbol) or {}).get('hold') == 6 else 'week'} "
+                        f"is up, closed at {pos[0]['price']:g} ({sum(p['profit'] for p in pos):+.2f}).")
+            elif r.get("be") and not r.get("be_done"):
+                sgn = 1 if t.side == "BUY" else -1
+                entry = float(r.get("fill") or t.entry)
+                rr = float(r.get("rr") or abs(t.entry - t.sl))
+                if rr > 0 and sgn * (float(pos[0]["price"]) - entry) >= rr:
+                    new_sl = entry + sgn * float(r.get("cost") or 0.0)
+                    oks = [await O.set_sltp(p["ticket"], new_sl, None) for p in pos]
+                    if all(x.get("success") for x in oks):
+                        r["be_done"] = True
+                        note = f"{t.symbol} {t.side}: +1R reached, stop moved to breakeven {new_sl:g}."
+            if r != (t.result or {}):
+                async with async_session() as s:
+                    row = await s.get(WickwallTicket, t.id)
+                    if row is not None:
+                        row.result = r
+                        await s.commit()
+            if note and st.alerts:
+                await N.notify(st.user_id, "trade", "VOL PLAYBOOK trade", note, "info", {"symbol": t.symbol})
 
     async def _manage(self, st):
         """Runner trades: once their TP1 trade has closed at TP1 (or price is past TP1), stop to breakeven + spread.
@@ -631,6 +741,24 @@ def signal_card(sym: str, sig: dict, ds: dict | None) -> tuple[str, str, dict]:
     return (f"WICKWALL {sig['grade']}: {lab} {sig['side']}", "\n".join(lines),
             {"symbol": sym, "side": sig["side"], "entry": sig["entry"], "sl": sig["sl"], "tp1": sig["tp1"],
              "tp2": sig["tp2"], "grade": sig["grade"], "skip": why})
+
+
+def playbook_card(sym: str, sig: dict, res: dict) -> tuple[str, str, dict]:
+    """A VOL PLAYBOOK setup alert: levels, the setup, when it ends."""
+    from datetime import datetime as _dt
+    f = PB.fmt_price
+    st = res["setup"]
+    risk = abs(sig["entry"] - sig["sl"])
+    end = _dt.fromtimestamp(sig["exit_by"], UTC).strftime("%a %d %b %H:%M UTC")
+    lines = [f"Entry about {f(sig['entry'])}, stop {f(sig['sl'])} ({f(risk)} away)",
+             f"Target {f(sig['tp1'])}" + (f" ({st['tp_r']:g}R)" if st["tp_r"] > 0 else " (next zone)"),
+             f"Setup: {st['name']}",
+             f"Out by {end} if neither is hit" + ("; breakeven at +1R" if st["be"] else ""),
+             f"Direction now: {res['direction']} · {st['grade_note']}",
+             "4H candle just closed. An area to act on with a stop, not a certainty."]
+    return (f"VOL PLAYBOOK: {sym} {sig['side']}", "\n".join(lines),
+            {"symbol": sym, "side": sig["side"], "entry": sig["entry"], "sl": sig["sl"], "tp1": sig["tp1"],
+             "tp2": sig["tp2"], "grade": "PB", "skip": [], "strategy": "playbook"})
 
 
 def brief_message(b: dict) -> str:
