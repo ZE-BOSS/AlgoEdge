@@ -111,13 +111,23 @@ def verdict(sym):
     on500 = lo and lo['blown'] == 0 and lo['h1'] > 0 and lo['h2'] > 0
     frag = p['npos'] <= 3
     held = o is not None and o['h2'] > 0
-    if on500 and not frag and held:
+    nz, alt, rs, nw = idle(sym)
+    sits = nz >= 20 and alt is not None and not rs and alt[6] <= 0
+    if on500 and not frag and held and not sits:
         return 'good', 'Worked on $500 at the minimum lot in both halves of the year, several settings work, and the setting picked in June kept making money.'
     why = []
     if not on500: why.append('$500 at the minimum lot blew or lost a half-year')
     if frag: why.append(f'only {p["npos"]} of {p["nall"]} settings worked, so it is fragile')
     if not held: why.append('the setting that looked best in June lost money afterwards')
+    if sits: why.append(f'it sat idle {nz} of {nw} weeks with its grid left behind the price; made to keep trading (grid re-laid daily) it lost ${abs(alt[6]):,.0f}')
     return 'warn', 'Made money in both halves on $1,000 at the minimum lot with its best setting, but ' + '; '.join(why) + '.'
+
+def idle(sym):
+    """Weeks with no result for the best setting ($500, minimum lot), and the same setting with the other re-lay choice (from the $1,000 grid)."""
+    p = P[sym]; lo = R(sym, 'best|500|low'); wk = (lo or {}).get('wk') or []
+    k, m, lv, b, rs = p['sets']['best']
+    alt = [x for x in p['s1'] if x[0] == k and x[1] == m and x[2] == lv and x[3] == int(b) and x[4] != rs]
+    return sum(1 for x in wk if x == 0), (alt[0] if alt else None), rs, len(wk)
 
 def oos(sym):
     """Pick the setting with the best January-June result (minimum lot, $1,000), then see what it did July-December."""
@@ -214,7 +224,8 @@ weekly and monthly results, worst day, week and month, and how often each accoun
 <div style="margin-top:30mm;font-size:10pt;color:#aab6c8">Prepared for Chris · 18 December 2026 · Deriv MT5 ticks (demo terminal), real bid/ask spreads</div></div>"""]
     H.append(f"""<div class="page"><div class="hdr"><h2>The short answer</h2><span>Summary</span></div>
 <div class="box {'good' if good else 'bad'}"><b>{len(good)} of {len(syms)} indices</b> passed every check: money in both halves of 2026 on a $500 account at the
-minimum lot without a blow, more than three of the 96 settings working, and the setting picked in June still making money afterwards{': <b>' + ', '.join(short(s) for s in good) + '</b>' if good else ''}.</div>
+minimum lot without a blow, more than three of the 96 settings working, the setting picked in June still making money afterwards, and no profit that came only from
+the grid sitting idle{': <b>' + ', '.join(short(s) for s in good) + '</b>' if good else ''}.</div>
 {SUMMARY_TXT}
 <table class="small"><thead><tr><th rowspan="2">Index</th><th rowspan="2">Verdict</th><th rowspan="2">Best setting<br/>step · stop · levels</th><th class="n" rowspan="2">Settings<br/>that worked</th><th class="n" rowspan="2">Min lot</th>
 <th class="n" colspan="4" style="text-align:center">Best · $1,000 · min lot</th><th class="n" colspan="3" style="text-align:center">Best · $500 · min lot</th><th class="n">$200</th><th class="n" colspan="2" style="text-align:center">Default · $1,000</th><th class="n">Picked in June</th></tr>

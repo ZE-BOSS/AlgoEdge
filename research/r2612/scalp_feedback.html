@@ -1,0 +1,48 @@
+<div class="page"><div class="hdr"><h2>My feedback, and what to run this weekend</h2><span>Feedback</span></div>
+<div class="box bad"><b>Bottom line.</b> The Scalping Bot is not a money-maker you can put on any synthetic index. Of the 4,992 index-and-setting runs
+(52 indices x 96 settings, $1,000, minimum lot), only 821 made money over the year, and only 236 made money in both halves without blowing the account.
+Gold's settings scaled to each index lost on 36 of the 52. It does work on a short list of indices, with wide settings, at the minimum lot, on $500 or more.</div>
+
+<h3>What decides it</h3>
+<table class="small"><tr><th>Finding</th><th>Evidence (all 52 indices, $1,000, minimum lot)</th></tr>
+<tr><td><b>The spread kills tight grids.</b> Deriv's bid/ask spread is 2% to 31% of a normal 1-minute move (median 17%), and the bot pays it on every fill.</td>
+<td>Grid every 0.5x the 1-minute range: 39 of 1,248 runs made money (3%). 1x: 11%. 2x: 21%. 4x: 385 of 1,248 (31%).</td></tr>
+<tr><td><b>Give trades room.</b> A wider stop and trail won more often.</td><td>Stop 2 steps: 183 of 1,664 made money. 4 steps: 274. 8 steps: 364.</td></tr>
+<tr><td><b>It wins by catching runs, not by scalping.</b> It loses 55-62% of trades and makes its money on a few long trailing moves.</td>
+<td>Win rate 38-45% on every index that worked; most weeks are small losses, a few weeks pay for them.</td></tr>
+<tr><td><b>"Both sides move together" and the daily re-lay are not general fixes.</b></td>
+<td>Re-lay daily: 291 profitable runs vs 530 without. "Both": 255 vs 566. They help on a few indices only (V10 (1s), V25, V75 (1s), Boom 100/150, Jump 25).</td></tr>
+<tr><td><b>Some "winners" only win by sitting still.</b> On a 24/7 index the unfilled grid can be left far behind the price, and the bot stops trading for weeks.</td>
+<td>Crash 300 traded in only 12 of 51 weeks; made to keep trading (grid re-laid daily) it lost $3,416 and blew 3 times. Same story on Crash 900, Jump 75 and Multi Step 2.
+Volatility 10 (1s) and Volatility 25 traded every week and made money either way.</td></tr>
+<tr><td><b>Lot size is what blows accounts.</b></td><td>See the blow count below. On the four indices that pass, nothing blew on $500 at the minimum lot.</td></tr></table>
+
+<h3>How often accounts blew, all 52 indices added up (best setting / gold default)</h3>
+<table class="small"><tr><th>Lot</th><th class="n">$200</th><th class="n">$500</th><th class="n">$700</th><th class="n">$1,000</th></tr>
+<tr><td>Low: minimum lot</td><td class="n">139 / 295</td><td class="n">70 / 109</td><td class="n">32 / 82</td><td class="n">22 / 43</td></tr>
+<tr><td>Medium: 2x minimum</td><td class="n">251 / 443</td><td class="n">113 / 237</td><td class="n">82 / 157</td><td class="n">70 / 109</td></tr>
+<tr><td>High: 5x minimum</td><td class="n">496 / 800</td><td class="n">251 / 443</td><td class="n">193 / 341</td><td class="n">139 / 296</td></tr>
+<tr><td>Very high: 10x minimum</td><td class="n">861 / 1,169</td><td class="n">419 / 681</td><td class="n">352 / 529</td><td class="n">251 / 443</td></tr></table>
+<p class="small muted">Each blow is a lost deposit; the test refills the account and carries on. A $200 account is too small for this bot on almost every index:
+Deriv's minimum lot alone produced drawdowns of $330 to $1,900 on the four indices that passed.</p>
+
+<h3>Weekend demo: what I would run (one index per bot, minimum lot, session 24 hours)</h3>
+<table class="small"><tr><th>Index</th><th class="n">Lot</th><th class="n">Step</th><th class="n">First order</th><th class="n">Stop / trail</th><th class="n">Levels</th><th>Mode</th>
+<th class="n">2026 on $1,000</th><th class="n">Max DD</th><th class="n">Average week</th><th class="n">Median losing week</th><th class="n">Worst week</th></tr>
+<tr><td><b>Volatility 10 (1s)</b></td><td class="n">0.5</td><td class="n">7.24</td><td class="n">8.69</td><td class="n">28.96</td><td class="n">20</td><td>both</td><td class="n pos">+$5,577</td><td class="n">$1,736</td><td class="n pos">+$103</td><td class="n">-$242</td><td class="n neg">-$713</td></tr>
+<tr><td><b>Volatility 25</b></td><td class="n">0.5</td><td class="n">4.96</td><td class="n">5.96</td><td class="n">19.86</td><td class="n">20</td><td>both, daily re-lay</td><td class="n pos">+$3,220</td><td class="n">$1,882</td><td class="n pos">+$63</td><td class="n">-$270</td><td class="n neg">-$506</td></tr>
+<tr><td><b>Multi Step 4</b></td><td class="n">0.1</td><td class="n">5.2</td><td class="n">6.24</td><td class="n">41.6</td><td class="n">20</td><td>reopen</td><td class="n pos">+$1,204</td><td class="n">$457</td><td class="n pos">+$24</td><td class="n">-$34</td><td class="n neg">-$75</td></tr>
+<tr><td><b>Jump 50</b></td><td class="n">0.01</td><td class="n">97.7</td><td class="n">117.2</td><td class="n">781.6</td><td class="n">5</td><td>reopen</td><td class="n pos">+$889</td><td class="n">$334</td><td class="n pos">+$17</td><td class="n">-$60</td><td class="n neg">-$226</td></tr></table>
+<p class="small">These four are the only indices that passed every check. Volatility 10 (1s) and Volatility 25 are the strongest; Multi Step 4 and Jump 50 are smaller and calmer. Step, first order and stop are in
+index points, as the bot takes them. Weekly figures are from the $500 test at the minimum lot. About half the weeks lose; judge the demo over several weeks, and if a week loses more than the worst week here, stop it and look.</p>
+
+<div class="grid2"><div class="box warn"><b>Before Monday, in the bot's settings.</b> (1) Session: set start and end to the same hour (all day); gold's 12-21 UTC would skip most of the day.
+(2) News pause: set both news minutes to 0; US news does not move synthetics. (3) Initial stop = trail distance, trail start 0, trail step about a tenth of the step
+(V10 (1s) 0.72, V25 0.50, Multi Step 4 0.52, Jump 50 9.8), as tested. (4) <b>Max spread: Jump 50 quotes about 6.6 points, so raise it to 10 there</b>, or the bot never lays a
+grid; 0.5 is fine for the other three. (5) In paper mode set contract to 1 for all four. (6) V10 (1s) and V25 need about $3,500-$3,800 per minimum lot to keep the
+worst drawdown under half the account; on $500 they survived 2026 only because profit came before the drawdown, and V10 (1s) blew a $200 account 6 times.
+(7) The daily re-lay (V25) is not in the bot yet; without it V25 still made $3,200. I can add the option if you want it.</div>
+<div class="box bad"><b>Leave alone.</b> Volatility 100, 150 (1s), 30 (1s), 50 and 75: no setting made money. Volatility 90, Step 500 and Volatility 100 (1s):
+big swings and repeated blows. Crash 300, Crash 900, Jump 75, Multi Step 2: profit came from sitting idle. Volatility 90 (1s), which you asked about first: +$1,310 on $1,000 with its best setting, but only 2 of 96 settings worked and the
+setting that led in June lost $8,203 from July to December. Too fragile to trust with money.</div></div>
+</div>
