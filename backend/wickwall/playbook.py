@@ -517,13 +517,24 @@ def tv_candles(h1: pd.DataFrame, now: float | None = None) -> tuple[pd.DataFrame
         x = h1.assign(k=k).groupby("k", sort=True).agg(o=("o", "first"), h=("h", "max"), l=("l", "min"), c=("c", "last"))
         x.index.name = "t"
         x = x.reset_index()
-        if len(x) and int(x.t.iloc[-1]) + g > now:           # the candle still forming
+        if len(x) and _local_end(int(x.t.iloc[-1]), g) > now:     # the candle still forming
             x = x.iloc[:-1]
         out.append(x.reset_index(drop=True))
     return out[0], out[1]
 
 
+def _local_end(t: int, g: int) -> int:
+    """When a TV_TZ candle that opened at UTC epoch t closes: its local open + 4h / 1 day on the local clock (a
+    candle over a clock change is 3 or 5 hours long, or a 23/25-hour day)."""
+    a = pd.Timestamp(t, unit="s", tz="UTC").tz_convert(TV_TZ).tz_localize(None)
+    b = a + pd.Timedelta(hours=4 if g == H4 else 24)
+    b = b.tz_localize(TV_TZ, ambiguous=False, nonexistent="shift_forward")
+    return int(b.tz_convert("UTC").timestamp())
+
+
 _cache: dict[str, tuple[int, dict]] = {}
+_failed: dict[str, tuple[float, str]] = {}      # symbol -> (retry after, why): an index this server's MT5 lacks
+FAIL_RETRY_S = 1800
 
 
 async def scan(symbol: str, use_cache: bool = True) -> dict:
@@ -535,14 +546,23 @@ async def scan(symbol: str, use_cache: bool = True) -> dict:
     hit = _cache.get(sym)
     if use_cache and hit and time.time() < hit[0]:
         return hit[1]
+    bad = _failed.get(sym)
+    if use_cache and bad and time.time() < bad[0]:
+        raise ValueError(bad[1])
     from backend.mt5.data_fetcher import DataFetcher
-    df = await DataFetcher.get_historical_data(sym, "H1", count=H1_COUNT, _mt5_only=True)
+    try:
+        df = await DataFetcher.get_historical_data(sym, "H1", count=H1_COUNT, _mt5_only=True)
+    except Exception as e:                      # not offered on this account / no terminal: ask again in 30 min
+        _failed[sym] = (time.time() + FAIL_RETRY_S, f"{sym}: no 1-hour bars on this server ({str(e)[:120]})")
+        raise ValueError(_failed[sym][1]) from e
     h1 = pd.DataFrame({"t": df["time"].astype("int64"), "o": df["open"].astype(float), "h": df["high"].astype(float),
                        "l": df["low"].astype(float), "c": df["close"].astype(float)})
     h1 = h1.drop_duplicates("t").sort_values("t").reset_index(drop=True)
     h4, d1 = tv_candles(h1)
     if len(h4) < 80 or len(d1) < 25:
-        raise ValueError(f"not enough history for {sym} ({len(h4)} 4H candles)")
+        _failed[sym] = (time.time() + FAIL_RETRY_S, f"not enough history for {sym} ({len(h4)} 4H candles)")
+        raise ValueError(_failed[sym][1])
+    _failed.pop(sym, None)
     import asyncio
     res = await asyncio.to_thread(run, sym, h4, d1, st)
     res["symbol"] = sym

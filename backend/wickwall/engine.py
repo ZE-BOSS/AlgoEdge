@@ -264,6 +264,8 @@ class WickwallEngine:
     async def _playbook(self, st):
         from backend.data.database import async_session
         from backend.wickwall.models import WickwallSignal
+        if not sends_market_alerts():
+            return                    # setups are alerted from one server; the page scans on demand everywhere
         for sym in self.playbook_watch(st):
             try:
                 res = await PB.scan(sym)
@@ -288,7 +290,7 @@ class WickwallEngine:
                     if not (payload["valid"] and fresh and st.alerts and sends_market_alerts()):
                         continue
                     meta = {"exit_by": payload["exit_by"], "rr": sig["risk"], "entry_signal": sig["entry"],
-                            "setup": payload["setup"]}
+                            "setup": payload["setup"], "signal_time": sig["time"]}
                     token = await TK.create(st.user_id, sym, payload, source="PLAYBOOK", meta=meta)
                     title, body, data = playbook_card(sym, payload, res)
                     carded = False
@@ -296,9 +298,9 @@ class WickwallEngine:
                         data["ticket"] = token
                         body += "\nTap Trade to place it at your lots."
                         try:
-                            vmin = float((PB.setup(sym) or {}).get("lot_min") or 0.01)
                             carded = await tap_trade_bot.send_ticket(title, body, token, sig["side"],
-                                                                     TK.lot_choices(TK.saved_lots(st.ui, sym), vmin))
+                                                                     TK.lot_choices(TK.saved_lots(st.ui, sym),
+                                                                                    TK.min_lot(sym)))
                         except Exception as e:
                             logger.warning(f"[WICKWALL] playbook tap-to-trade card: {e}")
                     await N.notify(st.user_id, "signal", title, body, "info", data, telegram=not carded)
@@ -319,16 +321,25 @@ class WickwallEngine:
             if not r.get("managed") or r.get("done"):
                 continue
             tks = {int(x) for x in r.get("tickets") or [] if x}
-            pos = [p for p in await O.platform_positions({t.symbol}) if p["ticket"] in tks]
+            got = await O.platform_positions({t.symbol})
+            if got is None:                                     # the terminal did not answer: try next minute
+                continue
+            pos = [p for p in got if p["ticket"] in tks]
             note = None
             if not pos:
                 r["done"] = True
             elif r.get("exit_by") and time.time() >= float(r["exit_by"]):
-                for p in pos:
-                    await O.close(p["ticket"], None, comment="PLAYBOOK time exit")
-                r["done"], r["closed_by"] = True, "time"
-                note = (f"{t.symbol} {t.side}: the setup's {'day' if (PB.setup(t.symbol) or {}).get('hold') == 6 else 'week'} "
-                        f"is up, closed at {pos[0]['price']:g} ({sum(p['profit'] for p in pos):+.2f}).")
+                res = [await O.close(p["ticket"], None, comment="PLAYBOOK time exit") for p in pos]
+                if all(x.get("success") for x in res):
+                    r["done"], r["closed_by"] = True, "time"
+                    note = (f"{t.symbol} {t.side}: the setup's {'day' if (PB.setup(t.symbol) or {}).get('hold') == 6 else 'week'} "
+                            f"is up, closed at {pos[0]['price']:g} ({sum(p['profit'] for p in pos):+.2f}).")
+                else:
+                    fails = r.get("close_fails", 0) + 1
+                    r["close_fails"] = fails
+                    if fails in (1, 10):                          # say so once, and again if it keeps failing
+                        err = "; ".join(str(x.get("error")) for x in res if not x.get("success"))
+                        note = f"{t.symbol} {t.side}: the time exit could not close it yet ({err}); trying again every minute."
             elif r.get("be") and not r.get("be_done"):
                 sgn = 1 if t.side == "BUY" else -1
                 entry = float(r.get("fill") or t.entry)

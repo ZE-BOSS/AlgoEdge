@@ -75,9 +75,16 @@ def closes_on(trade_side: str, signal_side: str) -> bool:
     return trade_side.upper() != signal_side.upper()
 
 
+def min_lot(sym: str) -> float:
+    """The smallest lot to offer on a card: the VOL PLAYBOOK index's Deriv minimum, else 0.01."""
+    from backend.wickwall import playbook as PB
+    st = PB.setup(sym) if PB.has_setup(sym) else None
+    return float(st["lot_min"]) if st else 0.01
+
+
 def lot_choices(saved: float | None, vmin: float = 0.01) -> list[float]:
-    """The lot buttons on a Telegram card: half, your usual, double."""
-    base = float(saved) if saved and saved > 0 else 0.1
+    """The lot buttons on a Telegram card: half, your usual, double (never below the minimum)."""
+    base = float(saved) if saved and saved > 0 else max(0.1, vmin)
     out = []
     for x in (base / 2, base, base * 2):
         v = max(round(x, 2), vmin)
@@ -133,10 +140,11 @@ async def create(user_id: str, sym: str, sig: dict, source: str = "WICKWALL", me
 
 def as_dict(t) -> dict:
     exit_mode, n_tps = default_exit(t.symbol)
+    lot_min = min_lot(t.symbol)
     return {"token": t.token, "symbol": t.symbol, "side": t.side, "grade": t.grade, "entry": t.entry, "sl": t.sl,
             "tp1": t.tp1, "tp2": t.tp2, "source": t.source, "expires_at": t.expires_at, "status": t.status,
             "fired_from": t.fired_from, "result": t.result, "default_exit": exit_mode, "default_tps": n_tps,
-            "seconds_left": max(0, int(t.expires_at) - int(time.time()))}
+            "seconds_left": max(0, int(t.expires_at) - int(time.time())), "lot_min": lot_min}
 
 
 async def get(token: str, user_id: str | None = None):
@@ -224,6 +232,37 @@ async def fire(token: str, lots: float, user_id: str | None = None, n_tps: int |
     return out
 
 
+async def playbook_block(uid: str, sym: str, lots: float, signal_time: int | None, token: str | None = None) -> str | None:
+    """Why a VOL PLAYBOOK trade may not go on now (None = it may): one trade at a time per index (as the script
+    trades), one trade per setup, the day's rules (the day-level locks: they hold for every market), and never
+    a lot below the broker's minimum - it is refused, not quietly raised (V50's minimum is 4 lots)."""
+    from backend.data.database import async_session
+    from backend.wickwall import discipline as DSC
+    from backend.wickwall import orders as O
+    from backend.wickwall.models import WickwallSettings, WickwallTicket
+    vmin, _ = await O.volume_limits(sym)
+    if lots + 1e-9 < float(vmin):
+        return f"the minimum lot on {sym} is {vmin:g} - {lots:g} is below it"
+    open_ = await O.platform_positions({sym})
+    if open_ is None:
+        return "the terminal did not answer: try again in a moment"
+    if open_:
+        return f"a platform trade is already open on {sym}: VOL PLAYBOOK takes one at a time"
+    async with async_session() as s:
+        q = select(WickwallTicket).where(WickwallTicket.user_id == uid, WickwallTicket.symbol == sym,
+                                         WickwallTicket.source == "PLAYBOOK", WickwallTicket.status == "fired")
+        for t in (await s.execute(q)).scalars().all():
+            if t.token != token and signal_time and (t.result or {}).get("signal_time") == signal_time:
+                return "this setup was already taken"
+        st = await s.get(WickwallSettings, uid)
+    try:
+        why = DSC.check(await DSC.state(uid, DSC.rules(st)), sym, None) if st else []
+    except Exception as e:                       # the rules could not be read: do not block the trade over it
+        logger.warning(f"[PLAYBOOK] rules check failed: {e}")
+        why = []
+    return ("Your rules say no trade now: " + "; ".join(why)) if why else None
+
+
 async def _fire_playbook(token: str, uid: str, sym: str, side: str, lots: float, sl: float, via: str) -> dict:
     """A VOL PLAYBOOK setup: one market position with the setup's stop and target. The ticket's result keeps what
     the engine needs to manage it (breakeven at +1R, the time exit)."""
@@ -236,15 +275,22 @@ async def _fire_playbook(token: str, uid: str, sym: str, side: str, lots: float,
         tp = t.tp2 if t else None
         meta = dict((t.result or {}) if t else {})
     st = PB.setup(sym) or {}
-    res = await O.place_legs(sym, side, [lots], sl, [tp])
-    legs = [x for x in res.get("legs") or [] if x.get("success")]
-    if not res.get("success") or not legs:
+
+    async def reopen(why: str) -> dict:
         async with async_session() as s:
             t = (await s.execute(select(WickwallTicket).where(WickwallTicket.token == token))).scalars().first()
             if t:
                 t.status, t.fired_at, t.fired_from = "open", None, None
                 await s.commit()
-        return {"ok": False, "error": res.get("error") or "order rejected"}
+        return {"ok": False, "error": why}
+
+    why = await playbook_block(uid, sym, lots, meta.get("signal_time"), token)
+    if why:
+        return await reopen(why)
+    res = await O.place_legs(sym, side, [lots], sl, [tp])
+    legs = [x for x in res.get("legs") or [] if x.get("success")]
+    if not res.get("success") or not legs:
+        return await reopen(res.get("error") or "order rejected")
     fill = float(legs[0].get("price") or 0.0)
     out = {"ok": True, "exit_mode": "playbook", "n_tps": 1, "tickets": [x.get("ticket") for x in legs], "legs": res["legs"],
            "warnings": list(res.get("notes") or [])}

@@ -26,7 +26,7 @@ export default function TradeTicket({ token, onClose }) {
       setT(data);
       setMode((m) => m || data.default_exit);
       setN((k) => k ?? (data.default_tps || 1));
-      setLots((l) => (l !== '' ? l : String(getPref(`lots:${data.symbol}`) ?? getPref('lots') ?? 0.1)));
+      setLots((l) => (l !== '' ? l : String(Math.max(+(getPref(`lots:${data.symbol}`) ?? (data.lot_min > 0.01 ? data.lot_min : getPref('lots')) ?? 0.1), data.lot_min || 0))));
     }).catch((e) => alive && setErr(errText(e)));
     load();
     const id = setInterval(load, 5000);           // the live price and whether it is still fresh
@@ -68,7 +68,8 @@ export default function TradeTicket({ token, onClose }) {
               <>
                 <div style={{ marginTop: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
                   <span style={{ ...muted, fontSize: 12.5, width: 44 }}>Lots</span>
-                  <input type="number" step="0.01" min="0" value={lots} onChange={(e) => setLots(e.target.value)} style={{ ...input, width: 110 }} autoFocus />
+                  <input type="number" step="0.01" min={t.lot_min || 0} value={lots} onChange={(e) => setLots(e.target.value)} style={{ ...input, width: 110 }} autoFocus />
+                  {t.lot_min > 0.01 && <span style={{ ...muted, fontSize: 12 }}>minimum {t.lot_min}</span>}
                 </div>
                 {pb && <div style={{ ...muted, fontSize: 12, marginTop: 10 }}>Exit: the setup's stop and target; breakeven at +1R and the time exit (a day or a week) as the index's setup was tested.</div>}
                 {!pb && <div style={{ marginTop: 10 }}>
@@ -88,7 +89,7 @@ export default function TradeTicket({ token, onClose }) {
                   )}
                 </div>}
                 <button className="btn btn-primary" style={{ width: '100%', marginTop: 14, height: 44, background: col, borderColor: col, fontWeight: 700 }}
-                        disabled={busy || !(+lots > 0)} onClick={fire}>
+                        disabled={busy || !(+lots > 0) || +lots < (t.lot_min || 0)} onClick={fire}>
                   {busy ? <Loader2 size={16} className="spin" /> : `${t.side} ${+lots || ''} ${lab} now`}</button>
                 <button className="btn btn-sm btn-secondary" style={{ width: '100%', marginTop: 6 }} onClick={skip}>Skip this setup</button>
               </>

@@ -7,7 +7,8 @@ backend/wickwall/tg_trade.py - tap-to-trade on Telegram: the setup card comes wi
 A lot button asks once more ("Confirm BUY 0.10 Gold at market?") before anything is sent; "Other lots" asks you to
 reply with a number. Only the chats configured for the alerts bot can use the buttons, a ticket fires once, and the
 order goes through the same checks as the Manual Trading page (tickets.fire -> place_order): today's rules, the stop,
-the targets, the journal.
+the targets, the journal. VOL PLAYBOOK cards (volatility indices) place the setup's own stop and target after the day's
+rules, one trade per index and the index's minimum lot (tickets.playbook_block); they are not journaled.
 
 Runs on the server that sends market alerts (engine.sends_market_alerts), with the alerts bot's token, by long-polling
 getUpdates. It stays off when that token is the group bot's (GROUP_BOT_TOKEN) - one bot can only have one reader - or
@@ -28,7 +29,8 @@ logger = get_logger(__name__)
 NUM = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*(?:lots?)?\s*$", re.I)
 PENDING_S = 300
 LABEL = {"XAUUSD": "Gold", "US Tech 100": "US Tech 100"}
-EXIT_TXT = {"plan": "your take-profit plan, breakeven after TP1",
+EXIT_TXT = {"playbook": "the setup's stop and target; breakeven at +1R and the time exit where the index's setup uses them",
+            "plan": "your take-profit plan, breakeven after TP1",
             "smart": "one target at the next zone, breakeven at +1R, out on the next opposite setup",
             "zone": "one target at the next zone"}
 
@@ -181,7 +183,8 @@ class TapTradeBot:
         elif act == "tn":
             await api.answer_callback(cq["id"], "Cancelled")
             await api.edit(chat_id, msg["message_id"], html.escape(msg.get("text") or ""),
-                           buttons=ticket_buttons(token, t.side, TK.lot_choices(await TK.user_lots(t.user_id, t.symbol))))
+                           buttons=ticket_buttons(token, t.side, TK.lot_choices(await TK.user_lots(t.user_id, t.symbol),
+                                                                                TK.min_lot(t.symbol))))
         elif act == "tt":
             await api.answer_callback(cq["id"])
             await api.edit(chat_id, msg["message_id"],

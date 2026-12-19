@@ -44,7 +44,9 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
   const tpsKey = tps.join('|');
   const lotsKey = legLots.join('|');
 
-  const changeN = (k) => { setN(k); setTps(blank(k)); };
+  // Smart and One TP are one trade to one target; 2-3 take-profits are the Plan exit
+  const changeN = (k) => { setN(k); setTps(blank(k)); if (k > 1 && exitMode !== 'plan') setExitMode('plan'); };
+  const pickExit = (m) => { setExitMode(m); if (m !== 'plan' && n !== 1) { setN(1); setTps(blank(1)); } };
 
   useEffect(() => {
     let alive = true;
@@ -126,7 +128,7 @@ export default function OrderPanel({ symbol, onLevels, onDone, confirmations = [
           {lab('Exit')}
           <div style={{ display: 'flex', gap: 4, marginTop: 3, flexWrap: 'wrap' }}>
             {EXITS.map((x) => (
-              <button key={x.key} title={x.text} className={`btn btn-sm ${exitMode === x.key ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setExitMode(x.key)}>{x.name}</button>
+              <button key={x.key} title={x.text} className={`btn btn-sm ${exitMode === x.key ? 'btn-primary' : 'btn-secondary'}`} onClick={() => pickExit(x.key)}>{x.name}</button>
             ))}
           </div>
           <div style={{ ...muted, fontSize: 11.5, marginTop: 3 }}>{EXITS.find((x) => x.key === exitMode)?.text}</div>

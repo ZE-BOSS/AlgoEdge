@@ -327,7 +327,7 @@ function Zones({ symbol, tf, digits, data, flow, showRejected, setShowRejected, 
                   {!z.playbook && <button className="btn btn-sm btn-secondary" title="Discuss" onClick={() => setDiscuss(z)}><MessageSquare size={13} /></button>}
                   {!z.playbook && <button className="btn btn-sm btn-secondary" title="Accept" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'accept', layers: data?.layers?.join(',') }))}><Check size={13} /></button>}
                   {!z.playbook && <button className="btn btn-sm btn-secondary" title="Reject" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'reject', layers: data?.layers?.join(',') }))}><X size={13} /></button>}
-                  <button className="btn btn-sm btn-secondary" title="Correct (move / resize)" onClick={() => setEdit({ auto_id: z.auto_id, side: z.side, top: z.top.toFixed(d), bottom: z.bottom.toFixed(d) })}><Pencil size={13} /></button>
+                  {!z.playbook && <button className="btn btn-sm btn-secondary" title="Correct (move / resize)" onClick={() => setEdit({ auto_id: z.auto_id, side: z.side, top: z.top.toFixed(d), bottom: z.bottom.toFixed(d) })}><Pencil size={13} /></button>}
                   {z.review && <button className="btn btn-sm btn-secondary" title="Undo review" onClick={() => run(() => wickwall.reviewZone({ symbol, auto_id: z.auto_id, action: 'reset' }))}>↺</button>}
                 </td>
               </Row>

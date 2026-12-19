@@ -332,8 +332,12 @@ async def playbook_order(body: PlaybookOrderIn, user: User = Depends(get_current
     if not now_sigs:
         raise HTTPException(400, "no setup on the 4H candle that just closed - wait for the next one")
     sig = now_sigs[-1]
+    if time.time() - sig["time"] > TKT.TICKET_MINUTES * 60:
+        raise HTTPException(400, f"the setup is {int((time.time() - sig['time']) // 60)} minutes old: it is taken only in "
+                                 f"the first {TKT.TICKET_MINUTES} minutes after its candle closes, as tested")
     payload = PB.signal_payload(sym, res, sig)
-    meta = {"exit_by": payload["exit_by"], "rr": sig["risk"], "entry_signal": sig["entry"], "setup": payload["setup"]}
+    meta = {"exit_by": payload["exit_by"], "rr": sig["risk"], "entry_signal": sig["entry"], "setup": payload["setup"],
+            "signal_time": sig["time"]}
     token = await TKT.create(user.id, sym, payload, source="PLAYBOOK", meta=meta)
     if not token:
         raise HTTPException(500, "could not record the setup")
@@ -753,6 +757,10 @@ async def place_order(user_id: str, body: OrderIn) -> dict:
     sym = _sym(body.symbol)
     if body.lots <= 0:
         raise HTTPException(400, "lots must be above zero")
+    if body.exit_mode in ("smart", "zone") and body.n_tps != 1:
+        # Smart and One TP are one trade to one target (the research's test, and what manages them)
+        given = [x for x in (body.tps or []) if x not in (None, "")]
+        body = body.model_copy(update={"n_tps": 1, "tps": [given[-1]] if given else None, "leg_lots": None})
     side = body.side.upper()
     rules_warn = None
     try:
@@ -879,7 +887,7 @@ async def modify(body: ModifyIn, user: User = Depends(get_current_user)):
 async def positions(user: User = Depends(get_current_user)):
     pos = await O.positions(list(S.PROFILES))
     try:
-        pos += await O.platform_positions({x["symbol"] for x in PB.instruments()})     # VOL PLAYBOOK trades
+        pos += await O.platform_positions({x["symbol"] for x in PB.instruments()}) or []   # VOL PLAYBOOK trades
     except Exception as e:
         logger.debug(f"[WICKWALL] playbook positions: {e}")
     async with async_session() as s:

@@ -208,11 +208,18 @@ async def close(ticket: int, volume: float | None = None, comment: str = "WICKWA
     return {"success": True, "closed": vol, "remaining": round(float(p.volume) - vol, 8)}
 
 
-async def platform_positions(symbols: set[str]) -> list[dict[str, Any]]:
-    """The platform's own positions (magic WICKWALL_MAGIC) on any of `symbols`, in one terminal call."""
+async def platform_positions(symbols: set[str]) -> list[dict[str, Any]] | None:
+    """The platform's own positions (magic WICKWALL_MAGIC) on any of `symbols`, in one terminal call. None when the
+    terminal did not answer (an empty list means there are none)."""
     if mt5 is None or not symbols:
         return []
-    ps = await run_mt5(mt5.positions_get) or []
+    try:
+        ps = await run_mt5(mt5.positions_get)
+    except Exception as e:
+        logger.warning(f"[WICKWALL] positions_get failed: {e}")
+        return None
+    if ps is None:
+        return None
     return [{"ticket": int(p.ticket), "symbol": p.symbol, "side": "BUY" if p.type == 0 else "SELL",
              "lots": float(p.volume), "entry": float(p.price_open), "sl": float(p.sl), "tp": float(p.tp),
              "price": float(p.price_current), "profit": float(p.profit), "magic": int(p.magic), "time": int(p.time),

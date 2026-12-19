@@ -40,6 +40,11 @@ def test_tradingview_candles_start_at_athens_midnight():
     # winter: 4H candles open at 22:00, 02:00, 06:00 ... UTC; days at 22:00 UTC
     assert {int(x) % 86400 // 3600 for x in h4.t} == {22, 2, 6, 10, 14, 18}
     assert {int(x) % 86400 // 3600 for x in d1.t} == {22}
+    # a candle over the October clock change (Athens 04:00 -> 03:00) is 5 hours long: not closed after 4
+    t0 = int(pd.Timestamp("2026-10-24 21:00", tz="UTC").timestamp())          # Sun 25 Oct 00:00 Athens (EEST)
+    assert PB._local_end(t0, PB.H4) - t0 == 5 * 3600
+    assert PB._local_end(int(pd.Timestamp("2026-03-28 22:00", tz="UTC").timestamp()), PB.D1) - \
+        int(pd.Timestamp("2026-03-28 22:00", tz="UTC").timestamp()) == 23 * 3600
     # a candle is built from its four hours
     k = 3
     a = int(h4.t.iloc[k])
@@ -161,6 +166,9 @@ def test_engine_stores_and_alerts_a_new_setup_once(db, monkeypatch):
     assert len(sigs) == 1 and sigs[0].grade == "PB" and sigs[0].alerted and sigs[0].payload["strategy"] == "playbook"
     assert len(tks) == 1 and tks[0].source == "PLAYBOOK" and tks[0].result["exit_by"] == res["bar_close"] + 30 * PB.H4
     assert len(cards) == 1 and cards[0][2] == "BUY" and cards[0][3] == [0.1, 0.2, 0.4]
+    from backend.wickwall import tickets as TK
+    assert TK.lot_choices(None, TK.min_lot("Volatility 50 Index")) == [4.0, 8.0]
+    assert TK.lot_choices(0.1, TK.min_lot("Volatility 10 (1s) Index")) == [0.5]
     assert len(sent) == 1 and sent[0][4] is False and "VOL PLAYBOOK" in sent[0][1] and "Target" in sent[0][2]
 
 
@@ -205,23 +213,36 @@ def test_playbook_ticket_places_one_position_and_the_engine_manages_it(db, monke
 
     async def place_legs(symbol, side, lots, sl, targets):
         placed.append((symbol, side, lots, sl, targets))
+        pos.append(dict(the_pos))
         return {"success": True, "legs": [{"leg": None, "lots": lots[0], "tp": targets[0], "success": True, "ticket": 901,
                                            "price": 70.02}]}
     monkeypatch.setattr(O, "place_legs", place_legs)
-    pos = [{"ticket": 901, "symbol": sym, "side": "BUY", "lots": 4.0, "entry": 70.02, "sl": 69.0, "tp": 72.0,
-            "price": 70.5, "profit": 1.0, "magic": O.WICKWALL_MAGIC, "time": 0, "comment": "", "source": "platform"}]
+    pos = []
+    the_pos = {"ticket": 901, "symbol": sym, "side": "BUY", "lots": 4.0, "entry": 70.02, "sl": 69.0, "tp": 72.0,
+               "price": 70.5, "profit": 1.0, "magic": O.WICKWALL_MAGIC, "time": 0, "comment": "", "source": "platform"}
+    terminal = {"up": True}
 
     async def platform_positions(syms):
+        if not terminal["up"]:
+            return None
         return [dict(p, price=price["p"]) for p in pos if p["symbol"] in syms]
     monkeypatch.setattr(O, "platform_positions", platform_positions)
+
+    async def volume_limits(symbol):
+        return 4.0, 0.01
+    monkeypatch.setattr(O, "volume_limits", volume_limits)
 
     async def set_sltp(ticket, sl, tp):
         moved.append((ticket, sl, tp))
         return {"success": True, "sl": sl, "tp": tp}
     monkeypatch.setattr(O, "set_sltp", set_sltp)
 
+    broker = {"closes": True}
+
     async def close(ticket, volume=None, comment=""):
         closed.append((ticket, comment))
+        if not broker["closes"]:
+            return {"success": False, "error": "off quotes"}
         pos.clear()
         return {"success": True}
     monkeypatch.setattr(O, "close", close)
@@ -234,15 +255,26 @@ def test_playbook_ticket_places_one_position_and_the_engine_manages_it(db, monke
     async def go():
         payload = {"side": "BUY", "grade": "PB", "entry": 70.0, "sl": 69.0, "tp1": 72.0, "tp2": 72.0}
         exit_by = int(time.time()) + 3600
-        tok = await TK.create("u1", sym, payload, source="PLAYBOOK", meta={"exit_by": exit_by, "rr": 1.01})
-        assert TK.as_dict(await TK.get(tok))["default_exit"] == "playbook"
+        tok = await TK.create("u1", sym, payload, source="PLAYBOOK", meta={"exit_by": exit_by, "rr": 1.01, "signal_time": 777})
+        d = TK.as_dict(await TK.get(tok))
+        assert d["default_exit"] == "playbook" and d["lot_min"] == 4.0
+        below = await TK.fire(tok, 0.1, "u1", via="telegram")      # below V50's 4-lot minimum: refused, not raised
+        assert not below["ok"] and "minimum lot" in below["error"] and not placed and (await TK.get(tok)).status == "open"
         out = await TK.fire(tok, 4.0, "u1", via="site")
         assert out["ok"] and out["exit_mode"] == "playbook" and out["tickets"] == [901]
         assert placed == [(sym, "BUY", [4.0], 69.0, [72.0])]
         t = await TK.get(tok)
         assert t.status == "fired" and t.result["managed"] and t.result["be"] and t.result["fill"] == 70.02
+        # the same setup again (another ticket, e.g. the page and Telegram): refused, one trade at a time
+        tok2 = await TK.create("u1", sym, payload, source="PLAYBOOK", meta={"exit_by": exit_by, "rr": 1.01, "signal_time": 777})
+        again = await TK.fire(tok2, 4.0, "u1")
+        assert not again["ok"] and "already open" in again["error"] and len(placed) == 1
         eng = E.WickwallEngine()
         st = NS(user_id="u1", alerts=True)
+        terminal["up"] = False                                     # the terminal does not answer: nothing is given up
+        await eng._manage_playbook(st)
+        assert not (await TK.get(tok)).result.get("done")
+        terminal["up"] = True
         price["p"] = 70.6                                          # not +1R yet
         await eng._manage_playbook(st)
         assert not moved
@@ -257,8 +289,12 @@ def test_playbook_ticket_places_one_position_and_the_engine_manages_it(db, monke
             row = await s.get(WickwallTicket, t.id)
             row.result = {**row.result, "exit_by": int(time.time()) - 1}
             await s.commit()
-        await eng._manage_playbook(st)                             # the day is up: closed
-        assert closed == [(901, "PLAYBOOK time exit")] and (await TK.get(tok)).result["done"]
+        broker["closes"] = False                                   # the day is up but the close is refused: retried
+        await eng._manage_playbook(st)
+        assert not (await TK.get(tok)).result.get("done") and any("could not close" in n for n in notes)
+        broker["closes"] = True
+        await eng._manage_playbook(st)                             # closed now
+        assert closed[-1] == (901, "PLAYBOOK time exit") and (await TK.get(tok)).result["done"]
         assert any("is up" in n for n in notes) and any("breakeven" in n for n in notes)
     asyncio.run(go())
 
@@ -267,3 +303,29 @@ def test_routes_for_the_playbook_are_registered():
     from backend.api.routes.wickwall import router
     paths = {r.path for r in router.routes}
     assert {"/api/wickwall/playbook", "/api/wickwall/playbook/order"} <= paths
+
+
+def test_smart_and_one_tp_orders_are_one_trade(monkeypatch):
+    from backend.api.routes import wickwall as R
+    seen = {}
+
+    async def levels(user_id, sym, side, sl):
+        seen["called"] = True
+        raise R.HTTPException(400, "stop here")
+    monkeypatch.setattr(R, "_levels", levels)
+
+    async def settings(uid):
+        return None
+    monkeypatch.setattr(R, "_settings", settings)
+    monkeypatch.setattr(R.DSC, "rules", lambda st: {"require_reason": False})
+
+    async def state(uid, rules):
+        return {}
+    monkeypatch.setattr(R.DSC, "state", state)
+    monkeypatch.setattr(R.DSC, "check", lambda ds, sym, side: [])
+    body = R.OrderIn(symbol="XAUUSD", side="BUY", lots=0.1, n_tps=3, exit_mode="smart", tps=[1.0, 2.0, 3.0])
+    with pytest.raises(R.HTTPException):
+        asyncio.run(R.place_order("u1", body))
+    assert seen["called"]
+    fixed = body.model_copy(update={"n_tps": 1, "tps": [3.0], "leg_lots": None})
+    assert fixed.n_tps == 1 and fixed.tps == [3.0]

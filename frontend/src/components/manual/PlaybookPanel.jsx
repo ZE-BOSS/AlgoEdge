@@ -1,7 +1,7 @@
 // VOL PLAYBOOK v2 on one volatility index (backend/wickwall/playbook.py): the index's tested setup, the direction,
 // the setup on the 4H candle that just closed (take it from here), the script's own open trade, its recent trades
 // and how they went, and whether this index alerts you.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, BellOff, Gauge, Loader2 } from 'lucide-react';
 import { wickwall } from '../../services/api';
@@ -21,6 +21,9 @@ export default function PlaybookPanel({ symbol, data, strategy, onDone }) {
   const [lots, setLots] = usePref(`lots:${symbol}`, inst?.lot_min ?? 0.1);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
+  const [takenAt, setTakenAt] = useState(null);                 // the candle whose setup you took from here
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const id = setInterval(() => setNow(Date.now()), 20000); return () => clearInterval(id); }, []);
   const { data: sigs } = useQuery({ queryKey: qk('ww-signals', symbol), queryFn: () => wickwall.signals(symbol, 10).then((r) => r.data), refetchInterval: 60000 });
   const d = dp(symbol, data?.bars?.length ? data.bars[data.bars.length - 1].close : null);
 
@@ -28,7 +31,8 @@ export default function PlaybookPanel({ symbol, data, strategy, onDone }) {
   if (pb.error) return <Card title="VOL PLAYBOOK v2" icon={Gauge}><p style={{ color: AMBER, fontSize: 13 }}>Could not run it on {symbol}: {pb.error}</p></Card>;
   const st = pb.setup;
   const last = pb.last_signal;
-  const fresh = last && last.time === pb.bar_close && last.valid && last.taken;
+  const ageMin = last ? (now / 1000 - last.time) / 60 : null;
+  const fresh = last && last.time === pb.bar_close && last.valid && last.taken && ageMin <= 30 && takenAt !== last.time;
   const dirCol = pb.direction === 'UP' ? GREEN : pb.direction === 'DOWN' ? RED : AMBER;
   const s = pb.stats || {};
   const on = alertsOn.includes(symbol);
@@ -38,6 +42,7 @@ export default function PlaybookPanel({ symbol, data, strategy, onDone }) {
     setBusy(true); setMsg(null);
     try {
       const { data: out } = await wickwall.playbookOrder({ symbol, lots: +lots });
+      setTakenAt(last.time);
       setMsg({ ok: true, text: `Placed #${(out.tickets || []).join(', #')}: stop ${fmt(last.sl, d)}, target ${fmt(last.tp, d)}.${(out.warnings || []).length ? ` ${out.warnings.join('; ')}` : ''}` });
       onDone?.();
       qc.invalidateQueries({ queryKey: qk('ww-positions') });
@@ -67,10 +72,13 @@ export default function PlaybookPanel({ symbol, data, strategy, onDone }) {
                       disabled={busy || !(+lots >= st.lot_min)} onClick={take}>
                 {busy ? <Loader2 size={13} className="spin" /> : `${last.side} ${lots}`}</button>
             </div>
-            <div style={{ ...muted, fontSize: 11.5, marginTop: 4 }}>Minimum lot {st.lot_min}. Refused if price has gone through the stop or run 0.5R past the entry.</div>
+            <div style={{ ...muted, fontSize: 11.5, marginTop: 4 }}>Minimum lot {st.lot_min} (smaller is refused, not raised). One trade at a time on this index. Refused if price has gone through the stop or run 0.5R past the entry.</div>
           </>
         ) : (
-          <div style={muted}>No setup on the candle that just closed. {last ? <>Last: <b>{last.side}</b> at {fmt(last.entry, d)} ({day(last.time)}){last.taken ? '' : ' — skipped, a trade was open'}.</> : ''}</div>
+          <div style={muted}>{last && takenAt === last.time ? 'You took this setup.' : last && last.time === pb.bar_close && last.valid && last.taken
+            ? `The setup on this candle is ${Math.round(ageMin)} minutes old: it is taken only in the first 30 minutes after the candle closes.`
+            : 'No setup on the candle that just closed.'}{' '}
+            {last ? <>Last: <b>{last.side}</b> at {fmt(last.entry, d)} ({day(last.time)}){last.taken ? '' : ' — skipped, a trade was open'}.</> : ''}</div>
         )}
         {msg && <div style={{ color: msg.ok ? GREEN : RED, marginTop: 6 }}>{msg.text}</div>}
       </div>
