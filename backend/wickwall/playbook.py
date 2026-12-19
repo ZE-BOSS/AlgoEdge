@@ -526,8 +526,8 @@ def tv_candles(h1: pd.DataFrame, now: float | None = None) -> tuple[pd.DataFrame
 def _local_end(t: int, g: int) -> int:
     """When a TV_TZ candle that opened at UTC epoch t closes: its local open + 4h / 1 day on the local clock (a
     candle over a clock change is 3 or 5 hours long, or a 23/25-hour day)."""
-    a = pd.Timestamp(t, unit="s", tz="UTC").tz_convert(TV_TZ).tz_localize(None)
-    b = a + pd.Timedelta(hours=4 if g == H4 else 24)
+    a = pd.Timestamp(int(t) * 10**9, tz="UTC").tz_convert(TV_TZ).tz_localize(None)
+    b = a + pd.Timedelta(4 if g == H4 else 24, unit="h")
     b = b.tz_localize(TV_TZ, ambiguous=False, nonexistent="shift_forward")
     return int(b.tz_convert("UTC").timestamp())
 
